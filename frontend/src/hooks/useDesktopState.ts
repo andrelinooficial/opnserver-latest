@@ -165,46 +165,39 @@ export function useDesktopState() {
   const hasLocalMutationRef = useRef(false);
 
   // Carrega o layout salvo no SQLite ao iniciar ou trocar de usuário
-  useEffect(() => {
-    let cancelled = false;
+  const refreshDesktopState = useCallback(async () => {
+    try {
+      const res = await apiRequest<UserPreferenceApiResponse>(
+        `/system/preferences?username=${encodeURIComponent(username)}`
+      );
+      prefsMetaRef.current = {
+        wallpaper_url: res.wallpaper_url || '/images/background.jpg',
+        theme_mode: res.theme_mode === 'dark' ? 'dark' : 'light',
+      };
 
-    async function hydrateFromBackend() {
-      try {
-        const res = await apiRequest<UserPreferenceApiResponse>(
-          `/system/preferences?username=${encodeURIComponent(username)}`
-        );
-        if (cancelled) {
-          return;
+      if (res.desktop_layout_json) {
+        const parsed = JSON.parse(
+          res.desktop_layout_json
+        ) as PersistedDesktopLayout;
+        hasLocalMutationRef.current = false;
+        if (Array.isArray(parsed.shortcuts)) {
+          setDesktopShortcutIds(parsed.shortcuts);
         }
-        prefsMetaRef.current = {
-          wallpaper_url: res.wallpaper_url || '/images/background.jpg',
-          theme_mode: res.theme_mode === 'dark' ? 'dark' : 'light',
-        };
-
-        if (res.desktop_layout_json) {
-          const parsed = JSON.parse(
-            res.desktop_layout_json
-          ) as PersistedDesktopLayout;
-          if (Array.isArray(parsed.shortcuts)) {
-            setDesktopShortcutIds(parsed.shortcuts);
-          }
-          if (parsed.positions && typeof parsed.positions === 'object') {
-            setPositions({ ...buildDefaultPositions(), ...parsed.positions });
-          }
-          if (Array.isArray(parsed.pinned)) {
-            setPinnedModules(parsed.pinned);
-          }
+        if (parsed.positions && typeof parsed.positions === 'object') {
+          setPositions({ ...buildDefaultPositions(), ...parsed.positions });
         }
-      } catch {
-        // Fallback silencioso para localStorage caso o backend esteja indisponível
+        if (Array.isArray(parsed.pinned)) {
+          setPinnedModules(parsed.pinned);
+        }
       }
+    } catch {
+      // Fallback silencioso para localStorage caso o backend esteja indisponível
     }
-
-    void hydrateFromBackend();
-    return () => {
-      cancelled = true;
-    };
   }, [username]);
+
+  useEffect(() => {
+    void refreshDesktopState();
+  }, [refreshDesktopState]);
 
   // Persiste alterações reais no SQLite com debounce para evitar excesso de requisições durante arraste
   useEffect(() => {
@@ -338,5 +331,6 @@ export function useDesktopState() {
     removeDesktopShortcut,
     pinToTaskbar,
     unpinFromTaskbar,
+    refreshDesktopState,
   };
 }

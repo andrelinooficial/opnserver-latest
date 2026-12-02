@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Menu,
+  MenuDivider,
   MenuItem,
   MenuList,
   MenuPopover,
@@ -11,10 +12,15 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import {
+  ArrowClockwise20Regular,
+  ClipboardPaste20Regular,
+  Copy20Regular,
+  Cut20Regular,
   DataTrending20Regular,
   Delete20Regular,
   Desktop20Regular,
   FolderAdd20Regular,
+  FolderOpen20Regular,
   Image20Regular,
   Pin20Regular,
   PinOff20Regular,
@@ -292,6 +298,11 @@ export function DesktopLayout() {
     x: number;
     y: number;
   } | null>(null);
+  const [desktopClipboard, setDesktopClipboard] = useState<{
+    operation: 'copy' | 'cut';
+    moduleId: OpnModuleId;
+    title: string;
+  } | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [serverIpSummary, setServerIpSummary] = useState<string>(
     'Consultando IP do servidor...'
@@ -342,6 +353,7 @@ export function DesktopLayout() {
     removeDesktopShortcut,
     pinToTaskbar,
     unpinFromTaskbar,
+    refreshDesktopState,
   } = useDesktopState();
 
   const desktopShortcuts = useMemo(
@@ -676,7 +688,15 @@ export function DesktopLayout() {
               <MenuTrigger disableButtonEnhancement>
                 <button
                   type="button"
-                  style={{ left: `${coords.x}px`, top: `${coords.y}px` }}
+                  style={{
+                    left: `${coords.x}px`,
+                    top: `${coords.y}px`,
+                    opacity:
+                      desktopClipboard?.operation === 'cut' &&
+                      desktopClipboard.moduleId === shortcut.id
+                        ? 0.55
+                        : undefined,
+                  }}
                   className={`${styles.desktopShortcut} ${
                     isSelected ? styles.desktopShortcutSelected : ''
                   } ${isBeingDragged ? styles.desktopShortcutDragging : ''}`}
@@ -720,19 +740,55 @@ export function DesktopLayout() {
               <MenuPopover>
                 <MenuList>
                   <MenuItem
-                    icon={<Pin20Regular />}
-                    disabled={isPinned}
-                    onClick={() => pinToTaskbar(shortcut.id)}
+                    icon={<FolderOpen20Regular />}
+                    onClick={() => handleOpenModule(shortcut.id)}
+                  >
+                    Abrir
+                  </MenuItem>
+                  <MenuDivider />
+                  <MenuItem
+                    icon={isPinned ? <PinOff20Regular /> : <Pin20Regular />}
+                    onClick={() =>
+                      isPinned
+                        ? unpinFromTaskbar(shortcut.id)
+                        : pinToTaskbar(shortcut.id)
+                    }
                   >
                     {isPinned
-                      ? 'Já fixado na barra de tarefas'
+                      ? 'Desafixar da barra de tarefas'
                       : 'Fixar na barra de tarefas'}
                   </MenuItem>
+                  <MenuDivider />
+                  <MenuItem
+                    icon={<Cut20Regular />}
+                    onClick={() =>
+                      setDesktopClipboard({
+                        operation: 'cut',
+                        moduleId: shortcut.id,
+                        title: shortcut.title,
+                      })
+                    }
+                  >
+                    Recortar
+                  </MenuItem>
+                  <MenuItem
+                    icon={<Copy20Regular />}
+                    onClick={() =>
+                      setDesktopClipboard({
+                        operation: 'copy',
+                        moduleId: shortcut.id,
+                        title: shortcut.title,
+                      })
+                    }
+                  >
+                    Copiar
+                  </MenuItem>
+                  <MenuDivider />
                   <MenuItem
                     icon={<Delete20Regular />}
                     onClick={() => removeDesktopShortcut(shortcut.id)}
                   >
-                    Remover atalho da área de trabalho
+                    Remover atalho
                   </MenuItem>
                 </MenuList>
               </MenuPopover>
@@ -805,6 +861,43 @@ export function DesktopLayout() {
           onClick={(event) => event.stopPropagation()}
         >
           <MenuList>
+            <MenuItem
+              icon={<ArrowClockwise20Regular />}
+              onClick={() => {
+                setDesktopMenuPos(null);
+                void refreshDesktopState();
+              }}
+            >
+              Atualizar
+            </MenuItem>
+            <MenuItem
+              icon={<ClipboardPaste20Regular />}
+              disabled={!desktopClipboard}
+              onClick={() => {
+                if (!desktopClipboard || !workspaceRef.current) {
+                  setDesktopMenuPos(null);
+                  return;
+                }
+                const rect = workspaceRef.current.getBoundingClientRect();
+                const targetCell = pixelsToGrid(
+                  desktopMenuPos.x - rect.left,
+                  desktopMenuPos.y - rect.top,
+                  rect.width,
+                  rect.height
+                );
+                addDesktopShortcut(desktopClipboard.moduleId);
+                moveIcon(desktopClipboard.moduleId, targetCell);
+                if (desktopClipboard.operation === 'cut') {
+                  setDesktopClipboard(null);
+                }
+                setDesktopMenuPos(null);
+              }}
+            >
+              {desktopClipboard
+                ? `Colar (${desktopClipboard.title})`
+                : 'Colar'}
+            </MenuItem>
+            <MenuDivider />
             <MenuItem
               icon={<Image20Regular />}
               onClick={() => handleOpenModule('system')}

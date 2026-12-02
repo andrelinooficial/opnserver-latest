@@ -725,7 +725,7 @@ export function ExplorerView({
 }: ExplorerViewProps) {
   const styles = useStyles();
   const { session } = useAuth();
-  const { desktopShortcutIds } = useDesktopState();
+  const { desktopShortcutIds, refreshDesktopState } = useDesktopState();
   const [section, setSection] = useState<ExplorerSection>(initialSection);
   const [currentPath, setCurrentPath] = useState<string>('');
   const [userFolderNotice, setUserFolderNotice] = useState<string | null>(null);
@@ -912,6 +912,7 @@ export function ExplorerView({
       setUserFolderNotice(null);
       try {
         if (targetSection === 'desktop') {
+          await refreshDesktopState();
           setError(null);
           return;
         }
@@ -952,7 +953,7 @@ export function ExplorerView({
         setLoading(false);
       }
     },
-    [session?.username]
+    [session?.username, refreshDesktopState]
   );
 
   useEffect(() => {
@@ -1836,13 +1837,11 @@ export function ExplorerView({
           }}
           onContextMenu={(event) => {
             event.preventDefault();
-            if (section === 'directory') {
-              setExplorerContextMenu({
-                kind: 'directory-empty',
-                x: event.clientX,
-                y: event.clientY,
-              });
-            }
+            setExplorerContextMenu({
+              kind: 'directory-empty',
+              x: event.clientX,
+              y: event.clientY,
+            });
           }}
         >
           {selectionBox && (
@@ -2496,27 +2495,29 @@ export function ExplorerView({
                 <ArrowClockwise20Regular />
                 <span>Atualizar</span>
               </button>
-              <button
-                type="button"
-                className={styles.contextMenuItem}
-                disabled={!clipboard}
-                style={{ opacity: clipboard ? 1 : 0.45 }}
-                onClick={() => {
-                  setExplorerContextMenu(null);
-                  void handlePaste();
-                }}
-              >
-                <ClipboardPaste20Regular />
-                <span>
-                  {clipboard
-                    ? `Colar (${
-                        clipboard.entries.length === 1
-                          ? clipboard.entries[0].name
-                          : `${clipboard.entries.length} itens`
-                      })`
-                    : 'Colar'}
-                </span>
-              </button>
+              {section === 'directory' && (
+                <button
+                  type="button"
+                  className={styles.contextMenuItem}
+                  disabled={!clipboard}
+                  style={{ opacity: clipboard ? 1 : 0.45 }}
+                  onClick={() => {
+                    setExplorerContextMenu(null);
+                    void handlePaste();
+                  }}
+                >
+                  <ClipboardPaste20Regular />
+                  <span>
+                    {clipboard
+                      ? `Colar (${
+                          clipboard.entries.length === 1
+                            ? clipboard.entries[0].name
+                            : `${clipboard.entries.length} itens`
+                        })`
+                      : 'Colar'}
+                  </span>
+                </button>
+              )}
             </>
           )}
         </div>
