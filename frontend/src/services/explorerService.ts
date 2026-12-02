@@ -21,10 +21,39 @@ export interface ExplorerEntry {
   modifiedAt: string;
 }
 
+export type UserFolderKey =
+  | 'desktop'
+  | 'documents'
+  | 'downloads'
+  | 'pictures'
+  | 'videos';
+
 export interface ExplorerDirectoryResponse {
   currentPath: string;
   authorizedRoots: string[];
   entries: ExplorerEntry[];
+}
+
+export interface UserFolderResponse extends ExplorerDirectoryResponse {
+  folderKey: UserFolderKey;
+  label: string;
+  username: string;
+  provisioned: boolean;
+}
+
+export type ExplorerClipboardOperation = 'copy' | 'cut';
+
+export interface ExplorerPasteRequest {
+  operation: ExplorerClipboardOperation;
+  sourcePaths: string[];
+  destinationDir: string;
+}
+
+export interface ExplorerPasteResponse {
+  operation: ExplorerClipboardOperation;
+  processedCount: number;
+  destinationDir: string;
+  message: string;
 }
 
 export interface SmbShareInfo {
@@ -47,6 +76,21 @@ export function fetchLinuxDisks() {
 export function fetchExplorerDirectory(path: string) {
   const query = encodeURIComponent(path);
   return apiRequest<ExplorerDirectoryResponse>(`/explorer/list?path=${query}`);
+}
+
+export function fetchUserFolder(folder: UserFolderKey, username?: string) {
+  const params = new URLSearchParams({ folder });
+  if (username) {
+    params.set('username', username);
+  }
+  return apiRequest<UserFolderResponse>(`/explorer/user-folder?${params.toString()}`);
+}
+
+export function pasteExplorerEntries(payload: ExplorerPasteRequest) {
+  return apiRequest<ExplorerPasteResponse>('/explorer/paste', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export function fetchFileServerOverview() {

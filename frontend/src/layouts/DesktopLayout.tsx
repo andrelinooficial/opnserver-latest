@@ -6,6 +6,7 @@ import {
   MenuPopover,
   MenuTrigger,
   Text,
+  Tooltip,
   makeStyles,
   tokens,
 } from '@fluentui/react-components';
@@ -23,6 +24,7 @@ import { ModuleIcon } from '../components/ModuleIcon';
 import { StartMenu } from '../components/StartMenu';
 import { ModuleWindow } from '../components/ModuleWindow';
 import { OPN_MODULES, type OpnModuleId } from '../modules/registry';
+import { fetchNetworkInterfaces } from '../services/networkService';
 import { useAuth } from '../hooks/useAuth';
 import {
   gridToPixels,
@@ -291,6 +293,44 @@ export function DesktopLayout() {
     y: number;
   } | null>(null);
   const [now, setNow] = useState(() => new Date());
+  const [serverIpSummary, setServerIpSummary] = useState<string>(
+    'Consultando IP do servidor...'
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    async function refreshNetworkIp() {
+      try {
+        const list = await fetchNetworkInterfaces();
+        if (cancelled) {
+          return;
+        }
+        const active = list.filter((i) => i.connected && i.ipAddress);
+        if (active.length > 0) {
+          setServerIpSummary(
+            `IP do servidor: ${active
+              .map((i) => `${i.ipAddress} (${i.name})`)
+              .join(' • ')}`
+          );
+        } else {
+          setServerIpSummary('Rede desconectada (sem IPv4 ativo)');
+        }
+      } catch {
+        if (!cancelled) {
+          setServerIpSummary('Configurações de Rede');
+        }
+      }
+    }
+
+    void refreshNetworkIp();
+    const timer = window.setInterval(() => {
+      void refreshNetworkIp();
+    }, 30000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
 
   const { session, logout } = useAuth();
   const {
@@ -910,20 +950,38 @@ export function DesktopLayout() {
         </div>
 
         <div className={styles.taskbarRight}>
-          <button
-            type="button"
-            className={styles.trayButton}
-            aria-label="Configurações de Rede"
-            title="Configurações de Rede"
-            onClick={() => handleOpenModule('network')}
-          >
-            <img
-              src="/images/icons/icon-rede-opnserver.svg"
-              alt="Rede"
-              className={styles.taskbarIcon}
-              draggable={false}
-            />
-          </button>
+          <Menu openOnContext>
+            <MenuTrigger disableButtonEnhancement>
+              <Tooltip content={serverIpSummary} relationship="label">
+                <button
+                  type="button"
+                  className={styles.trayButton}
+                  aria-label={serverIpSummary}
+                  onClick={() => handleOpenModule('network')}
+                  onContextMenu={(event) => {
+                    event.stopPropagation();
+                  }}
+                >
+                  <img
+                    src="/images/icons/icon-rede-opnserver.svg"
+                    alt="Rede"
+                    className={styles.taskbarIcon}
+                    draggable={false}
+                  />
+                </button>
+              </Tooltip>
+            </MenuTrigger>
+            <MenuPopover>
+              <MenuList>
+                <MenuItem
+                  icon={<Settings20Regular />}
+                  onClick={() => handleOpenModule('network')}
+                >
+                  Abrir configurações de rede
+                </MenuItem>
+              </MenuList>
+            </MenuPopover>
+          </Menu>
 
           <div className={styles.clock} aria-label="Data e hora do servidor">
             <span>{time}</span>

@@ -177,6 +177,23 @@ const useStyles = makeStyles({
   },
 });
 
+function WinNetworkAdapterIcon({ connected }: { connected: boolean }) {
+  return (
+    <svg width="40" height="40" viewBox="0 0 40 40" fill="none">
+      {/* Monitor */}
+      <rect x="7" y="4" width="26" height="19" rx="2" fill="#2B579A" stroke="#1E3F73" strokeWidth="1.2" />
+      <rect x="9.5" y="6.5" width="21" height="14" rx="1" fill={connected ? '#50B0F0' : '#94A3B8'} />
+      {/* Suporte */}
+      <rect x="17" y="23" width="6" height="4" fill="#6B7280" />
+      <rect x="13" y="26.5" width="14" height="2.2" rx="1" fill="#4B5563" />
+      {/* Cabo de rede / placa */}
+      <path d="M4 33H36" stroke="#64748B" strokeWidth="2.2" strokeLinecap="round" />
+      <rect x="14" y="30.5" width="12" height="5" rx="1" fill="#9CA3AF" stroke="#4B5563" strokeWidth="1" />
+      <circle cx="17" cy="33" r="1.1" fill={connected ? '#22C55E' : '#94A3B8'} />
+    </svg>
+  );
+}
+
 export function NetworkView() {
   const styles = useStyles();
   const [interfaces, setInterfaces] = useState<NetworkInterfaceItem[]>([]);
@@ -358,12 +375,7 @@ export function NetworkView() {
                     onDoubleClick={() => openConfigureDialog(iface)}
                   >
                     <div className={styles.adapterIconWrap}>
-                      <img
-                        src="/images/icons/icon-rede-opnserver.png"
-                        alt={iface.name}
-                        className={styles.adapterIconImg}
-                        draggable={false}
-                      />
+                      <WinNetworkAdapterIcon connected={iface.connected} />
                       {!iface.connected && (
                         <DismissCircle16Filled
                           className={styles.disconnectedBadge}
@@ -391,7 +403,7 @@ export function NetworkView() {
                       icon={<Settings20Regular />}
                       onClick={() => openConfigureDialog(iface)}
                     >
-                      Configurar interface
+                      Configurar IP, Máscara, Gateway e DNS
                     </MenuItem>
                     <MenuItem
                       icon={<ArrowClockwise20Regular />}

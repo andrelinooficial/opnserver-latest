@@ -15,7 +15,6 @@ import {
   MenuTrigger,
   MessageBar,
   MessageBarBody,
-  ProgressBar,
   Spinner,
   Table,
   TableBody,
@@ -58,6 +57,7 @@ import {
 } from '@fluentui/react-icons';
 import { ServiceStatusBadge } from '../../components/ServiceStatusBadge';
 import { ModuleIcon } from '../../components/ModuleIcon';
+import { useAuth } from '../../hooks/useAuth';
 import { useDesktopState } from '../../hooks/useDesktopState';
 import {
   OPN_MODULES,
@@ -68,9 +68,13 @@ import {
   fetchExplorerDirectory,
   fetchFileServerOverview,
   fetchLinuxDisks,
+  fetchUserFolder,
+  pasteExplorerEntries,
+  type ExplorerClipboardOperation,
   type ExplorerEntry,
   type FileServerOverviewResponse,
   type LinuxDiskInfo,
+  type UserFolderKey,
 } from '../../services/explorerService';
 
 export type ExplorerSection = 'this-pc' | 'desktop' | 'directory' | 'fileserver';
@@ -132,6 +136,26 @@ const useStyles = makeStyles({
     display: 'inline-flex',
     alignItems: 'center',
     flexShrink: 0,
+  },
+  addressCrumb: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    height: '24px',
+    padding: '0 6px',
+    border: 'none',
+    borderRadius: '4px',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    fontSize: '12px',
+    fontFamily: tokens.fontFamilyBase,
+    color: tokens.colorNeutralForeground1,
+    whiteSpace: 'nowrap',
+    ':hover': {
+      backgroundColor: '#F3F4F6',
+    },
+  },
+  addressCrumbCurrent: {
+    fontWeight: 600,
   },
   searchBox: {
     width: '270px',
@@ -257,7 +281,15 @@ const useStyles = makeStyles({
     color: tokens.colorNeutralForeground3,
     display: 'inline-flex',
     alignItems: 'center',
+    justifyContent: 'center',
+    width: '18px',
+    height: '18px',
+    borderRadius: '4px',
     flexShrink: 0,
+    ':hover': {
+      backgroundColor: tokens.colorNeutralBackground1Pressed,
+      color: tokens.colorNeutralForeground1,
+    },
   },
   sidebarItemActive: {
     backgroundColor: tokens.colorNeutralBackground1,
@@ -280,34 +312,80 @@ const useStyles = makeStyles({
   },
   disksGrid: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))',
-    gap: '12px',
+    gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 285px))',
+    gap: '8px',
   },
   diskCard: {
     display: 'flex',
-    alignItems: 'flex-start',
-    gap: '12px',
-    padding: '12px',
-    borderRadius: tokens.borderRadiusMedium,
-    border: `1px solid ${tokens.colorNeutralStroke1}`,
-    backgroundColor: tokens.colorNeutralBackground1,
+    alignItems: 'center',
+    gap: '10px',
+    padding: '6px 10px',
+    borderRadius: '2px',
+    border: '1px solid transparent',
+    backgroundColor: 'transparent',
     cursor: 'pointer',
     textAlign: 'left',
     ':hover': {
-      backgroundColor: tokens.colorNeutralBackground2,
+      backgroundColor: '#E5F3FF',
+      borderTopColor: '#CCE8FF',
+      borderRightColor: '#CCE8FF',
+      borderBottomColor: '#CCE8FF',
+      borderLeftColor: '#CCE8FF',
     },
   },
-  diskIcon: {
-    color: tokens.colorBrandForeground1,
-    marginTop: '2px',
+  diskCardSelected: {
+    backgroundColor: '#CCE8FF',
+    borderTopColor: '#99D1FF',
+    borderRightColor: '#99D1FF',
+    borderBottomColor: '#99D1FF',
+    borderLeftColor: '#99D1FF',
+    ':hover': {
+      backgroundColor: '#CCE8FF',
+    },
+  },
+  diskIconWrap: {
+    width: '44px',
+    height: '44px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
     flexShrink: 0,
   },
   diskInfo: {
     flex: 1,
+    minWidth: 0,
     display: 'flex',
     flexDirection: 'column',
-    gap: '6px',
-    minWidth: 0,
+    gap: '3px',
+  },
+  diskTitle: {
+    fontSize: '13px',
+    lineHeight: '16px',
+    fontWeight: 400,
+    color: '#111827',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  diskBarTrack: {
+    width: '100%',
+    height: '14px',
+    backgroundColor: '#E6E6E6',
+    border: '1px solid #BCBCBC',
+    boxSizing: 'border-box',
+    overflow: 'hidden',
+  },
+  diskBarFill: {
+    height: '100%',
+    transition: 'width 200ms ease',
+  },
+  diskSubtext: {
+    fontSize: '12px',
+    lineHeight: '15px',
+    color: '#595959',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
   },
   emptyState: {
     padding: '28px 16px',
@@ -457,6 +535,21 @@ function WinPicturesIcon() {
   );
 }
 
+function WinVideosIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" style={{ flexShrink: 0 }}>
+      <rect x="2" y="3.5" width="16" height="13" rx="2" fill="#6D4AFF" />
+      <path d="M8 7L13.5 10L8 13V7Z" fill="#FFFFFF" />
+      <rect x="3.5" y="5" width="1.5" height="2" rx="0.4" fill="#C4B5FD" />
+      <rect x="3.5" y="9" width="1.5" height="2" rx="0.4" fill="#C4B5FD" />
+      <rect x="3.5" y="13" width="1.5" height="2" rx="0.4" fill="#C4B5FD" />
+      <rect x="15" y="5" width="1.5" height="2" rx="0.4" fill="#C4B5FD" />
+      <rect x="15" y="9" width="1.5" height="2" rx="0.4" fill="#C4B5FD" />
+      <rect x="15" y="13" width="1.5" height="2" rx="0.4" fill="#C4B5FD" />
+    </svg>
+  );
+}
+
 function WinThisPcIcon() {
   return (
     <svg width="20" height="20" viewBox="0 0 20 20" fill="none" style={{ flexShrink: 0 }}>
@@ -482,17 +575,42 @@ function WinDriveIcon() {
   );
 }
 
+interface HistoryLocation {
+  section: ExplorerSection;
+  path: string;
+}
+
+interface ExplorerClipboardState {
+  operation: ExplorerClipboardOperation;
+  entry: ExplorerEntry;
+}
+
+type ExplorerContextMenuState =
+  | { kind: 'this-pc'; x: number; y: number }
+  | { kind: 'disk'; x: number; y: number; mountpoint: string; label: string }
+  | { kind: 'entry'; x: number; y: number; entry: ExplorerEntry }
+  | { kind: 'directory-empty'; x: number; y: number };
+
 export function ExplorerView({
   initialSection = 'this-pc',
   onOpenModule,
 }: ExplorerViewProps) {
   const styles = useStyles();
+  const { session } = useAuth();
   const { desktopShortcutIds } = useDesktopState();
   const [section, setSection] = useState<ExplorerSection>(initialSection);
   const [currentPath, setCurrentPath] = useState<string>('');
-  const [authorizedRoots, setAuthorizedRoots] = useState<string[]>([]);
+  const [userFolderNotice, setUserFolderNotice] = useState<string | null>(null);
+  const [history, setHistory] = useState<HistoryLocation[]>([
+    { section: initialSection, path: '' },
+  ]);
+  const [historyIndex, setHistoryIndex] = useState(0);
   const [disks, setDisks] = useState<LinuxDiskInfo[]>([]);
   const [entries, setEntries] = useState<ExplorerEntry[]>([]);
+  const [expandedTreePaths, setExpandedTreePaths] = useState<Record<string, boolean>>({});
+  const [treeChildrenByPath, setTreeChildrenByPath] = useState<
+    Record<string, ExplorerEntry[]>
+  >({});
   const [fileServer, setFileServer] = useState<FileServerOverviewResponse | null>(
     null
   );
@@ -512,10 +630,10 @@ export function ExplorerView({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [thisPcContextMenu, setThisPcContextMenu] = useState<{
-    x: number;
-    y: number;
-  } | null>(null);
+  const [clipboard, setClipboard] = useState<ExplorerClipboardState | null>(null);
+  const [clipboardFeedback, setClipboardFeedback] = useState<string | null>(null);
+  const [explorerContextMenu, setExplorerContextMenu] =
+    useState<ExplorerContextMenuState | null>(null);
   const [thisPcExpanded, setThisPcExpanded] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(220);
   const [resizingSidebar, setResizingSidebar] = useState<{
@@ -524,13 +642,13 @@ export function ExplorerView({
   } | null>(null);
 
   useEffect(() => {
-    if (!thisPcContextMenu) {
+    if (!explorerContextMenu) {
       return;
     }
-    const close = () => setThisPcContextMenu(null);
+    const close = () => setExplorerContextMenu(null);
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setThisPcContextMenu(null);
+        setExplorerContextMenu(null);
       }
     };
     window.addEventListener('click', close);
@@ -539,7 +657,7 @@ export function ExplorerView({
       window.removeEventListener('click', close);
       window.removeEventListener('keydown', onKey);
     };
-  }, [thisPcContextMenu]);
+  }, [explorerContextMenu]);
 
   useEffect(() => {
     if (!resizingSidebar) {
@@ -571,14 +689,23 @@ export function ExplorerView({
     };
   }, [resizingSidebar !== null]);
 
+  const USER_FOLDER_PREFIX = 'user-folder:';
+  const USER_FOLDER_LABELS: Record<UserFolderKey, string> = {
+    desktop: 'Área de Trabalho',
+    documents: 'Documentos',
+    downloads: 'Downloads',
+    pictures: 'Imagens',
+    videos: 'Vídeos',
+  };
+
   const loadSectionData = useCallback(
-    async (targetSection: ExplorerSection, path?: string) => {
+    async (targetSection: ExplorerSection, targetPath = '') => {
       setLoading(true);
       setSelectedItemName(null);
+      setUserFolderNotice(null);
       try {
         if (targetSection === 'desktop') {
           setError(null);
-          setLoading(false);
           return;
         }
         if (targetSection === 'this-pc') {
@@ -586,12 +713,23 @@ export function ExplorerView({
           setDisks(diskList);
           setError(null);
         } else if (targetSection === 'directory') {
-          const targetPath = path ?? currentPath;
-          const res = await fetchExplorerDirectory(targetPath);
-          setCurrentPath(res.currentPath);
-          setAuthorizedRoots(res.authorizedRoots);
-          setEntries(res.entries);
-          setError(null);
+          if (targetPath.startsWith(USER_FOLDER_PREFIX)) {
+            const folderKey = targetPath.slice(
+              USER_FOLDER_PREFIX.length
+            ) as UserFolderKey;
+            const res = await fetchUserFolder(folderKey, session?.username);
+            setEntries(res.entries);
+            if (!res.provisioned) {
+              setUserFolderNotice(
+                `Pasta pessoal "${res.label}" (${res.currentPath}) ainda não provisionada no Linux.`
+              );
+            }
+            setError(null);
+          } else {
+            const res = await fetchExplorerDirectory(targetPath || '/');
+            setEntries(res.entries);
+            setError(null);
+          }
         } else {
           const fsOverview = await fetchFileServerOverview();
           setFileServer(fsOverview);
@@ -607,12 +745,12 @@ export function ExplorerView({
         setLoading(false);
       }
     },
-    [currentPath]
+    [session?.username]
   );
 
   useEffect(() => {
-    void loadSectionData(section);
-  }, [section, loadSectionData]);
+    void loadSectionData(section, currentPath);
+  }, [section, currentPath, loadSectionData]);
 
   const query = search.trim().toLowerCase();
 
@@ -636,6 +774,7 @@ export function ExplorerView({
   const showRootDiskCard =
     !query ||
     '/'.includes(query) ||
+    'disco raiz (/)'.includes(query) ||
     'sistema (/)'.includes(query) ||
     'raiz'.includes(query) ||
     Boolean(rootDisk?.device.toLowerCase().includes(query));
@@ -685,12 +824,218 @@ export function ExplorerView({
           ? filteredEntries.length
           : filteredShares.length;
 
-  function navigateToSection(next: ExplorerSection, path?: string) {
-    setSection(next);
-    if (path !== undefined) {
-      setCurrentPath(path);
+  const selectedEntry = useMemo(() => {
+    if (section !== 'directory' || !selectedItemName) {
+      return null;
+    }
+    return entries.find((e) => e.name === selectedItemName) ?? null;
+  }, [section, selectedItemName, entries]);
+
+  function handleCopyEntry(entry: ExplorerEntry) {
+    setClipboard({ operation: 'copy', entry });
+    setClipboardFeedback(`Copiado: "${entry.name}"`);
+  }
+
+  function handleCutEntry(entry: ExplorerEntry) {
+    setClipboard({ operation: 'cut', entry });
+    setClipboardFeedback(`Recortado: "${entry.name}"`);
+  }
+
+  async function handlePaste(destinationOverride?: string) {
+    if (!clipboard) {
+      return;
+    }
+    const destinationDir = destinationOverride ?? currentPath;
+    if (!destinationDir) {
+      return;
+    }
+    const opLabel = clipboard.operation === 'copy' ? 'Copiado' : 'Movido';
+    try {
+      const res = await pasteExplorerEntries({
+        operation: clipboard.operation,
+        sourcePaths: [clipboard.entry.path],
+        destinationDir,
+      });
+      setClipboardFeedback(res.message);
+      if (clipboard.operation === 'cut') {
+        setClipboard(null);
+      }
+      await loadSectionData(section, currentPath);
+    } catch (err) {
+      const detail =
+        err instanceof Error
+          ? err.message
+          : `${opLabel} de "${clipboard.entry.name}" para "${destinationDir}" preparado para integração Linux.`;
+      setClipboardFeedback(detail);
     }
   }
+
+  function navigateToSection(next: ExplorerSection, path = '') {
+    if (next === section && path === currentPath) {
+      return;
+    }
+    const nextHistory = history.slice(0, historyIndex + 1);
+    nextHistory.push({ section: next, path });
+    setHistory(nextHistory);
+    setHistoryIndex(nextHistory.length - 1);
+    setSection(next);
+    setCurrentPath(path);
+  }
+
+  const canGoBack = historyIndex > 0;
+  const canGoForward = historyIndex < history.length - 1;
+  const canGoUp =
+    section === 'directory' || section === 'fileserver';
+
+  function handleGoBack() {
+    if (!canGoBack) {
+      return;
+    }
+    const nextIdx = historyIndex - 1;
+    const target = history[nextIdx];
+    setHistoryIndex(nextIdx);
+    setSection(target.section);
+    setCurrentPath(target.path);
+  }
+
+  function handleGoForward() {
+    if (!canGoForward) {
+      return;
+    }
+    const nextIdx = historyIndex + 1;
+    const target = history[nextIdx];
+    setHistoryIndex(nextIdx);
+    setSection(target.section);
+    setCurrentPath(target.path);
+  }
+
+  function handleGoUp() {
+    if (section === 'fileserver') {
+      navigateToSection('this-pc');
+      return;
+    }
+    if (section !== 'directory') {
+      return;
+    }
+    if (!currentPath || currentPath === '/' || !currentPath.startsWith('/')) {
+      navigateToSection('this-pc');
+      return;
+    }
+    const lastSlash = currentPath.lastIndexOf('/');
+    const parentPath = lastSlash <= 0 ? '/' : currentPath.slice(0, lastSlash);
+    navigateToSection('directory', parentPath);
+  }
+
+  async function toggleTreeNode(nodePath: string) {
+    const isCurrentlyExpanded = Boolean(expandedTreePaths[nodePath]);
+    setExpandedTreePaths((prev) => ({
+      ...prev,
+      [nodePath]: !isCurrentlyExpanded,
+    }));
+
+    if (!isCurrentlyExpanded && !treeChildrenByPath[nodePath]) {
+      try {
+        const res = await fetchExplorerDirectory(nodePath);
+        setTreeChildrenByPath((prev) => ({
+          ...prev,
+          [nodePath]: res.entries.filter((e) => e.isDirectory),
+        }));
+      } catch {
+        setTreeChildrenByPath((prev) => ({
+          ...prev,
+          [nodePath]: [],
+        }));
+      }
+    }
+  }
+
+  function renderTreeBranch(
+    nodePath: string,
+    label: string,
+    depth: number,
+    isDrive = false
+  ) {
+    const isExpanded = Boolean(expandedTreePaths[nodePath]);
+    const children = treeChildrenByPath[nodePath] ?? [];
+    const isActive = section === 'directory' && currentPath === nodePath;
+
+    return (
+      <div key={nodePath} style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+        <button
+          type="button"
+          className={`${styles.sidebarItem} ${
+            isActive ? styles.sidebarItemActive : ''
+          }`}
+          style={{ paddingLeft: `${10 + depth * 14}px` }}
+          onClick={() => navigateToSection('directory', nodePath)}
+        >
+          <span
+            role="button"
+            tabIndex={-1}
+            aria-label={isExpanded ? `Recolher ${label}` : `Expandir ${label}`}
+            className={styles.sidebarChevron}
+            onClick={(event) => {
+              event.stopPropagation();
+              void toggleTreeNode(nodePath);
+            }}
+          >
+            {isExpanded ? <ChevronDown16Regular /> : <ChevronRight16Regular />}
+          </span>
+          {isDrive ? (
+            <WinDriveIcon />
+          ) : (
+            <Folder20Filled style={{ color: '#e6a817', flexShrink: 0 }} />
+          )}
+          <Text
+            size={200}
+            style={{
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {label}
+          </Text>
+        </button>
+
+        {isExpanded &&
+          children.map((child) =>
+            renderTreeBranch(child.path, child.name, depth + 1, false)
+          )}
+      </div>
+    );
+  }
+
+  const directoryBreadcrumbs = useMemo(() => {
+    if (section !== 'directory' || !currentPath) {
+      return [];
+    }
+    if (currentPath.startsWith(USER_FOLDER_PREFIX)) {
+      const folderKey = currentPath.slice(
+        USER_FOLDER_PREFIX.length
+      ) as UserFolderKey;
+      return [
+        {
+          label: USER_FOLDER_LABELS[folderKey] ?? folderKey,
+          path: currentPath,
+        },
+      ];
+    }
+    if (!currentPath.startsWith('/')) {
+      return [{ label: currentPath, path: currentPath }];
+    }
+    const segments = currentPath.split('/').filter(Boolean);
+    const crumbs: { label: string; path: string }[] = [
+      { label: 'Sistema (/)', path: '/' },
+    ];
+    segments.forEach((seg, index) => {
+      crumbs.push({
+        label: seg,
+        path: `/${segments.slice(0, index + 1).join('/')}`,
+      });
+    });
+    return crumbs;
+  }, [section, currentPath]);
 
   return (
     <div className={styles.root}>
@@ -702,22 +1047,27 @@ export function ExplorerView({
             appearance="subtle"
             icon={<ArrowLeft20Regular />}
             aria-label="Voltar"
-            onClick={() => navigateToSection('this-pc')}
+            title="Voltar"
+            disabled={!canGoBack}
+            onClick={handleGoBack}
           />
           <Button
             size="small"
             appearance="subtle"
             icon={<ArrowRight20Regular />}
             aria-label="Avançar"
-            disabled
+            title="Avançar"
+            disabled={!canGoForward}
+            onClick={handleGoForward}
           />
           <Button
             size="small"
             appearance="subtle"
             icon={<ArrowUp20Regular />}
             aria-label="Acima"
-            disabled={section !== 'directory'}
-            onClick={() => navigateToSection('this-pc')}
+            title="Subir um nível"
+            disabled={!canGoUp}
+            onClick={handleGoUp}
           />
           <Button
             size="small"
@@ -726,7 +1076,8 @@ export function ExplorerView({
               loading ? <Spinner size="tiny" /> : <ArrowClockwise20Regular />
             }
             aria-label="Atualizar"
-            onClick={() => void loadSectionData(section)}
+            title="Atualizar"
+            onClick={() => void loadSectionData(section, currentPath)}
           />
         </div>
 
@@ -735,18 +1086,82 @@ export function ExplorerView({
           {section === 'desktop' && <WinDesktopIcon />}
           {section === 'directory' && <Folder20Regular />}
           {section === 'fileserver' && <Server20Regular />}
-          <span className={styles.addressSeparator}>
-            <ChevronRight16Regular />
-          </span>
-          <Text size={200} weight="regular">
-            {section === 'this-pc' && 'Este Computador'}
-            {section === 'desktop' && 'Área de Trabalho'}
-            {section === 'directory' && (currentPath || 'Diretórios autorizados')}
-            {section === 'fileserver' && 'File Server (Compartilhamentos SMB)'}
-          </Text>
-          <span className={styles.addressSeparator}>
-            <ChevronRight16Regular />
-          </span>
+
+          {section === 'this-pc' && (
+            <button
+              type="button"
+              className={`${styles.addressCrumb} ${styles.addressCrumbCurrent}`}
+              onClick={() => navigateToSection('this-pc')}
+            >
+              Este Computador
+            </button>
+          )}
+
+          {section === 'desktop' && (
+            <button
+              type="button"
+              className={`${styles.addressCrumb} ${styles.addressCrumbCurrent}`}
+              onClick={() => navigateToSection('desktop')}
+            >
+              Área de Trabalho
+            </button>
+          )}
+
+          {section === 'fileserver' && (
+            <>
+              <button
+                type="button"
+                className={styles.addressCrumb}
+                onClick={() => navigateToSection('this-pc')}
+              >
+                Este Computador
+              </button>
+              <span className={styles.addressSeparator}>
+                <ChevronRight16Regular />
+              </span>
+              <button
+                type="button"
+                className={`${styles.addressCrumb} ${styles.addressCrumbCurrent}`}
+                onClick={() => navigateToSection('fileserver')}
+              >
+                File Server (Compartilhamentos SMB)
+              </button>
+            </>
+          )}
+
+          {section === 'directory' && (
+            <>
+              <button
+                type="button"
+                className={styles.addressCrumb}
+                onClick={() => navigateToSection('this-pc')}
+              >
+                Este Computador
+              </button>
+              {directoryBreadcrumbs.map((crumb, index) => {
+                const isLast = index === directoryBreadcrumbs.length - 1;
+                return (
+                  <span
+                    key={crumb.path}
+                    style={{ display: 'inline-flex', alignItems: 'center' }}
+                  >
+                    <span className={styles.addressSeparator}>
+                      <ChevronRight16Regular />
+                    </span>
+                    <button
+                      type="button"
+                      className={`${styles.addressCrumb} ${
+                        isLast ? styles.addressCrumbCurrent : ''
+                      }`}
+                      onClick={() => navigateToSection('directory', crumb.path)}
+                    >
+                      {crumb.label}
+                    </button>
+                  </span>
+                );
+              })}
+            </>
+          )}
         </div>
 
         <div className={styles.searchBox}>
@@ -798,7 +1213,12 @@ export function ExplorerView({
             icon={<Cut20Regular />}
             aria-label="Recortar"
             title="Recortar"
-            disabled={!selectedItemName || section === 'this-pc'}
+            disabled={!selectedEntry || section !== 'directory'}
+            onClick={() => {
+              if (selectedEntry) {
+                handleCutEntry(selectedEntry);
+              }
+            }}
           />
           <Button
             size="small"
@@ -807,7 +1227,12 @@ export function ExplorerView({
             icon={<Copy20Regular />}
             aria-label="Copiar"
             title="Copiar"
-            disabled={!selectedItemName || section === 'this-pc'}
+            disabled={!selectedEntry || section !== 'directory'}
+            onClick={() => {
+              if (selectedEntry) {
+                handleCopyEntry(selectedEntry);
+              }
+            }}
           />
           <Button
             size="small"
@@ -815,8 +1240,13 @@ export function ExplorerView({
             className={styles.commandIconButton}
             icon={<ClipboardPaste20Regular />}
             aria-label="Colar"
-            title="Colar"
-            disabled={section === 'this-pc'}
+            title={
+              clipboard
+                ? `Colar "${clipboard.entry.name}"`
+                : 'Área de transferência vazia'
+            }
+            disabled={!clipboard || section !== 'directory'}
+            onClick={() => void handlePaste()}
           />
           <Button
             size="small"
@@ -947,11 +1377,14 @@ export function ExplorerView({
           <button
             type="button"
             className={`${styles.sidebarItem} ${
-              section === 'directory' && currentPath === 'Documentos'
+              section === 'directory' &&
+              currentPath === `${USER_FOLDER_PREFIX}documents`
                 ? styles.sidebarItemActive
                 : ''
             }`}
-            onClick={() => navigateToSection('directory', 'Documentos')}
+            onClick={() =>
+              navigateToSection('directory', `${USER_FOLDER_PREFIX}documents`)
+            }
           >
             <WinDocumentsIcon />
             <Text size={200}>Documentos</Text>
@@ -960,11 +1393,14 @@ export function ExplorerView({
           <button
             type="button"
             className={`${styles.sidebarItem} ${
-              section === 'directory' && currentPath === 'Downloads'
+              section === 'directory' &&
+              currentPath === `${USER_FOLDER_PREFIX}downloads`
                 ? styles.sidebarItemActive
                 : ''
             }`}
-            onClick={() => navigateToSection('directory', 'Downloads')}
+            onClick={() =>
+              navigateToSection('directory', `${USER_FOLDER_PREFIX}downloads`)
+            }
           >
             <WinDownloadsIcon />
             <Text size={200}>Downloads</Text>
@@ -973,14 +1409,33 @@ export function ExplorerView({
           <button
             type="button"
             className={`${styles.sidebarItem} ${
-              section === 'directory' && currentPath === 'Imagens'
+              section === 'directory' &&
+              currentPath === `${USER_FOLDER_PREFIX}pictures`
                 ? styles.sidebarItemActive
                 : ''
             }`}
-            onClick={() => navigateToSection('directory', 'Imagens')}
+            onClick={() =>
+              navigateToSection('directory', `${USER_FOLDER_PREFIX}pictures`)
+            }
           >
             <WinPicturesIcon />
             <Text size={200}>Imagens</Text>
+          </button>
+
+          <button
+            type="button"
+            className={`${styles.sidebarItem} ${
+              section === 'directory' &&
+              currentPath === `${USER_FOLDER_PREFIX}videos`
+                ? styles.sidebarItemActive
+                : ''
+            }`}
+            onClick={() =>
+              navigateToSection('directory', `${USER_FOLDER_PREFIX}videos`)
+            }
+          >
+            <WinVideosIcon />
+            <Text size={200}>Vídeos</Text>
           </button>
 
           <div className={styles.sidebarDivider} />
@@ -990,23 +1445,31 @@ export function ExplorerView({
             className={`${styles.sidebarItem} ${
               section === 'this-pc' ? styles.sidebarItemActive : ''
             }`}
-            onClick={() => {
-              if (section === 'this-pc') {
-                setThisPcExpanded((prev) => !prev);
-              } else {
-                setThisPcExpanded(true);
-                navigateToSection('this-pc');
-              }
-            }}
+            onClick={() => navigateToSection('this-pc')}
             onContextMenu={(event) => {
               event.preventDefault();
-              setThisPcContextMenu({
+              event.stopPropagation();
+              setExplorerContextMenu({
+                kind: 'this-pc',
                 x: event.clientX,
                 y: event.clientY,
               });
             }}
           >
-            <span className={styles.sidebarChevron}>
+            <span
+              role="button"
+              tabIndex={-1}
+              aria-label={
+                thisPcExpanded
+                  ? 'Recolher Este Computador'
+                  : 'Expandir Este Computador'
+              }
+              className={styles.sidebarChevron}
+              onClick={(event) => {
+                event.stopPropagation();
+                setThisPcExpanded((prev) => !prev);
+              }}
+            >
               {thisPcExpanded ? (
                 <ChevronDown16Regular />
               ) : (
@@ -1017,65 +1480,14 @@ export function ExplorerView({
             <Text size={200}>Este Computador</Text>
           </button>
 
-          {thisPcExpanded && (
-            <button
-              type="button"
-              className={`${styles.sidebarItem} ${styles.sidebarSubItem} ${
-                section === 'directory' && currentPath === '/'
-                  ? styles.sidebarItemActive
-                  : ''
-              }`}
-              onClick={() => navigateToSection('directory', '/')}
-            >
-              <span className={styles.sidebarChevron}>
-                <ChevronRight16Regular />
-              </span>
-              <WinDriveIcon />
-              <Text size={200}>Sistema (/)</Text>
-            </button>
-          )}
+          {thisPcExpanded && renderTreeBranch('/', 'Sistema (/)', 1, true)}
 
           {thisPcExpanded &&
             disks
               .filter((disk) => disk.mountpoint !== '/')
-              .map((disk) => (
-                <button
-                  key={disk.mountpoint}
-                  type="button"
-                  className={`${styles.sidebarItem} ${styles.sidebarSubItem} ${
-                    section === 'directory' && currentPath === disk.mountpoint
-                      ? styles.sidebarItemActive
-                      : ''
-                  }`}
-                  onClick={() => navigateToSection('directory', disk.mountpoint)}
-                >
-                  <span className={styles.sidebarChevron}>
-                    <ChevronRight16Regular />
-                  </span>
-                  <WinDriveIcon />
-                  <Text size={200}>{disk.mountpoint}</Text>
-                </button>
-              ))}
-
-          {thisPcExpanded &&
-            authorizedRoots.map((rootPath) => (
-              <button
-                key={rootPath}
-                type="button"
-                className={`${styles.sidebarItem} ${styles.sidebarSubItem} ${
-                  section === 'directory' && currentPath === rootPath
-                    ? styles.sidebarItemActive
-                    : ''
-                }`}
-                onClick={() => navigateToSection('directory', rootPath)}
-              >
-                <span className={styles.sidebarChevron}>
-                  <ChevronRight16Regular />
-                </span>
-                <Folder20Filled style={{ color: '#e6a817', flexShrink: 0 }} />
-                <Text size={200}>{rootPath}</Text>
-              </button>
-            ))}
+              .map((disk) =>
+                renderTreeBranch(disk.mountpoint, disk.mountpoint, 1, true)
+              )}
 
           <div className={styles.sidebarFooter}>
             <div className={styles.sidebarDivider} />
@@ -1107,7 +1519,19 @@ export function ExplorerView({
           }}
         />
 
-        <main className={styles.content}>
+        <main
+          className={styles.content}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            if (section === 'directory') {
+              setExplorerContextMenu({
+                kind: 'directory-empty',
+                x: event.clientX,
+                y: event.clientY,
+              });
+            }
+          }}
+        >
           {error && (
             <MessageBar intent="warning">
               <MessageBarBody>
@@ -1129,35 +1553,57 @@ export function ExplorerView({
                 {showRootDiskCard && (
                   <button
                     type="button"
-                    className={styles.diskCard}
+                    className={`${styles.diskCard} ${
+                      selectedItemName === 'Disco Raiz (/)'
+                        ? styles.diskCardSelected
+                        : ''
+                    }`}
+                    onClick={() => setSelectedItemName('Disco Raiz (/)')}
                     onDoubleClick={() => navigateToSection('directory', '/')}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setSelectedItemName('Disco Raiz (/)');
+                      setExplorerContextMenu({
+                        kind: 'disk',
+                        x: event.clientX,
+                        y: event.clientY,
+                        mountpoint: '/',
+                        label: 'Disco Raiz (/)',
+                      });
+                    }}
                   >
-                    <div style={{ transform: 'scale(1.5)', transformOrigin: 'top left', marginRight: '10px', marginTop: '4px' }}>
-                      <WinDriveIcon />
+                    <div className={styles.diskIconWrap}>
+                      <div style={{ transform: 'scale(1.85)' }}>
+                        <WinDriveIcon />
+                      </div>
                     </div>
                     <div className={styles.diskInfo}>
-                      <Text weight="semibold" size={200}>
+                      <span className={styles.diskTitle}>Disco Raiz (/)</span>
+                      <div className={styles.diskBarTrack}>
+                        <div
+                          className={styles.diskBarFill}
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.max(0, rootDisk ? rootDisk.usagePercent : 0)
+                            )}%`,
+                            backgroundColor:
+                              rootDisk && rootDisk.usagePercent >= 90
+                                ? '#C42B1C'
+                                : '#0070C0',
+                          }}
+                        />
+                      </div>
+                      <span className={styles.diskSubtext}>
                         {rootDisk
-                          ? `Sistema (/) (${rootDisk.device})`
-                          : 'Sistema (/)'}
-                      </Text>
-                      <ProgressBar
-                        thickness="large"
-                        value={rootDisk ? rootDisk.usagePercent / 100 : 0}
-                        color={
-                          rootDisk && rootDisk.usagePercent >= 90
-                            ? 'error'
-                            : 'brand'
-                        }
-                      />
-                      <Text
-                        size={100}
-                        style={{ color: tokens.colorNeutralForeground3 }}
-                      >
-                        {rootDisk
-                          ? `${rootDisk.freeGb.toFixed(1)} GB livres de ${rootDisk.totalGb.toFixed(1)} GB (${rootDisk.filesystem})`
-                          : 'Raiz do sistema Linux (aguardando /api/explorer/disks)'}
-                      </Text>
+                          ? `${rootDisk.freeGb
+                              .toFixed(1)
+                              .replace('.', ',')} GB livre(s) de ${rootDisk.totalGb
+                              .toFixed(1)
+                              .replace('.', ',')} GB`
+                          : 'Aguardando /api/explorer/disks'}
+                      </span>
                     </div>
                   </button>
                 )}
@@ -1166,30 +1612,54 @@ export function ExplorerView({
                   <button
                     key={disk.mountpoint}
                     type="button"
-                    className={styles.diskCard}
+                    className={`${styles.diskCard} ${
+                      selectedItemName === disk.mountpoint
+                        ? styles.diskCardSelected
+                        : ''
+                    }`}
+                    onClick={() => setSelectedItemName(disk.mountpoint)}
                     onDoubleClick={() =>
                       navigateToSection('directory', disk.mountpoint)
                     }
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setSelectedItemName(disk.mountpoint);
+                      setExplorerContextMenu({
+                        kind: 'disk',
+                        x: event.clientX,
+                        y: event.clientY,
+                        mountpoint: disk.mountpoint,
+                        label: `Disco (${disk.mountpoint})`,
+                      });
+                    }}
                   >
-                    <div style={{ transform: 'scale(1.5)', transformOrigin: 'top left', marginRight: '10px', marginTop: '4px' }}>
-                      <WinDriveIcon />
+                    <div className={styles.diskIconWrap}>
+                      <div style={{ transform: 'scale(1.85)' }}>
+                        <WinDriveIcon />
+                      </div>
                     </div>
                     <div className={styles.diskInfo}>
-                      <Text weight="semibold" size={200}>
-                        {disk.mountpoint} ({disk.device})
-                      </Text>
-                      <ProgressBar
-                        thickness="large"
-                        value={disk.usagePercent / 100}
-                        color={disk.usagePercent >= 90 ? 'error' : 'brand'}
-                      />
-                      <Text
-                        size={100}
-                        style={{ color: tokens.colorNeutralForeground3 }}
-                      >
-                        {disk.freeGb.toFixed(1)} GB livres de{' '}
-                        {disk.totalGb.toFixed(1)} GB ({disk.filesystem})
-                      </Text>
+                      <span className={styles.diskTitle}>
+                        Disco ({disk.mountpoint})
+                      </span>
+                      <div className={styles.diskBarTrack}>
+                        <div
+                          className={styles.diskBarFill}
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.max(0, disk.usagePercent)
+                            )}%`,
+                            backgroundColor:
+                              disk.usagePercent >= 90 ? '#C42B1C' : '#0070C0',
+                          }}
+                        />
+                      </div>
+                      <span className={styles.diskSubtext}>
+                        {disk.freeGb.toFixed(1).replace('.', ',')} GB livre(s) de{' '}
+                        {disk.totalGb.toFixed(1).replace('.', ',')} GB
+                      </span>
                     </div>
                   </button>
                 ))}
@@ -1287,11 +1757,29 @@ export function ExplorerView({
                           ? styles.largeIconTileSelected
                           : ''
                       }`}
+                      style={{
+                        opacity:
+                          clipboard?.operation === 'cut' &&
+                          clipboard.entry.path === entry.path
+                            ? 0.55
+                            : 1,
+                      }}
                       onClick={() => setSelectedItemName(entry.name)}
                       onDoubleClick={() => {
                         if (entry.isDirectory) {
-                          void loadSectionData('directory', entry.path);
+                          navigateToSection('directory', entry.path);
                         }
+                      }}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setSelectedItemName(entry.name);
+                        setExplorerContextMenu({
+                          kind: 'entry',
+                          x: event.clientX,
+                          y: event.clientY,
+                          entry,
+                        });
                       }}
                     >
                       {entry.isDirectory ? (
@@ -1310,7 +1798,8 @@ export function ExplorerView({
               ) : (
                 <div className={styles.emptyState}>
                   <Text size={200}>
-                    Nenhum arquivo ou diretório autorizado carregado.
+                    {userFolderNotice ??
+                      'Nenhum arquivo ou diretório autorizado carregado.'}
                   </Text>
                 </div>
               )
@@ -1328,11 +1817,31 @@ export function ExplorerView({
                   {filteredEntries.map((entry) => (
                     <TableRow
                       key={entry.path}
+                      style={{
+                        backgroundColor:
+                          selectedItemName === entry.name ? '#E5F1FB' : undefined,
+                        opacity:
+                          clipboard?.operation === 'cut' &&
+                          clipboard.entry.path === entry.path
+                            ? 0.55
+                            : 1,
+                      }}
                       onClick={() => setSelectedItemName(entry.name)}
                       onDoubleClick={() => {
                         if (entry.isDirectory) {
-                          void loadSectionData('directory', entry.path);
+                          navigateToSection('directory', entry.path);
                         }
+                      }}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setSelectedItemName(entry.name);
+                        setExplorerContextMenu({
+                          kind: 'entry',
+                          x: event.clientX,
+                          y: event.clientY,
+                          entry,
+                        });
                       }}
                     >
                       <TableCell>
@@ -1363,7 +1872,8 @@ export function ExplorerView({
                   {filteredEntries.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={4}>
-                        Nenhum arquivo ou diretório autorizado carregado.
+                        {userFolderNotice ??
+                          'Nenhum arquivo ou diretório autorizado carregado.'}
                       </TableCell>
                     </TableRow>
                   )}
@@ -1425,47 +1935,188 @@ export function ExplorerView({
       <div className={styles.statusBar}>
         <Text size={100}>
           {itemCount} {itemCount === 1 ? 'item' : 'itens'}
+          {clipboard
+            ? ` • Área de transferência (${clipboard.operation === 'copy' ? 'Copiar' : 'Recortar'}): ${clipboard.entry.name}`
+            : ''}
         </Text>
         <Text size={100}>
-          {section === 'fileserver'
-            ? 'Samba SMB/CIFS'
-            : 'Acesso restrito a diretórios autorizados'}
+          {clipboardFeedback ??
+            (section === 'fileserver'
+              ? 'Samba SMB/CIFS'
+              : 'Acesso restrito a diretórios autorizados')}
         </Text>
       </div>
 
-      {thisPcContextMenu && (
+      {explorerContextMenu && (
         <div
           className={styles.contextMenu}
           style={{
-            left: `${Math.min(thisPcContextMenu.x, window.innerWidth - 230)}px`,
-            top: `${Math.min(thisPcContextMenu.y, window.innerHeight - 120)}px`,
+            left: `${Math.min(explorerContextMenu.x, window.innerWidth - 230)}px`,
+            top: `${Math.min(explorerContextMenu.y, window.innerHeight - 220)}px`,
           }}
           onClick={(event) => event.stopPropagation()}
         >
-          <button
-            type="button"
-            className={styles.contextMenuItem}
-            onClick={() => {
-              setThisPcContextMenu(null);
-              setThisPcExpanded(true);
-              navigateToSection('this-pc');
-            }}
-          >
-            <WinThisPcIcon />
-            <span>Abrir</span>
-          </button>
-          <div className={styles.sidebarDivider} />
-          <button
-            type="button"
-            className={styles.contextMenuItem}
-            onClick={() => {
-              setThisPcContextMenu(null);
-              onOpenModule?.('system');
-            }}
-          >
-            <Settings20Regular style={{ color: '#0078D4' }} />
-            <span>Configurações do sistema</span>
-          </button>
+          {explorerContextMenu.kind === 'this-pc' && (
+            <>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  setThisPcExpanded(true);
+                  navigateToSection('this-pc');
+                }}
+              >
+                <WinThisPcIcon />
+                <span>Abrir</span>
+              </button>
+              <div className={styles.sidebarDivider} />
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  onOpenModule?.('system');
+                }}
+              >
+                <Settings20Regular style={{ color: '#0078D4' }} />
+                <span>Configurações do sistema</span>
+              </button>
+            </>
+          )}
+
+          {explorerContextMenu.kind === 'disk' && (
+            <>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  const targetMount = explorerContextMenu.mountpoint;
+                  setExplorerContextMenu(null);
+                  navigateToSection('directory', targetMount);
+                }}
+              >
+                <WinDriveIcon />
+                <span>Abrir {explorerContextMenu.label}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  void loadSectionData(section, currentPath);
+                }}
+              >
+                <ArrowClockwise20Regular />
+                <span>Atualizar</span>
+              </button>
+            </>
+          )}
+
+          {explorerContextMenu.kind === 'entry' && (
+            <>
+              {explorerContextMenu.entry.isDirectory && (
+                <>
+                  <button
+                    type="button"
+                    className={styles.contextMenuItem}
+                    onClick={() => {
+                      const targetPath = explorerContextMenu.entry.path;
+                      setExplorerContextMenu(null);
+                      navigateToSection('directory', targetPath);
+                    }}
+                  >
+                    <Folder20Filled style={{ color: '#E6A817' }} />
+                    <span>Abrir</span>
+                  </button>
+                  <div className={styles.sidebarDivider} />
+                </>
+              )}
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  const target = explorerContextMenu.entry;
+                  setExplorerContextMenu(null);
+                  handleCutEntry(target);
+                }}
+              >
+                <Cut20Regular />
+                <span>Recortar</span>
+              </button>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  const target = explorerContextMenu.entry;
+                  setExplorerContextMenu(null);
+                  handleCopyEntry(target);
+                }}
+              >
+                <Copy20Regular />
+                <span>Copiar</span>
+              </button>
+              {explorerContextMenu.entry.isDirectory && clipboard && (
+                <button
+                  type="button"
+                  className={styles.contextMenuItem}
+                  onClick={() => {
+                    const targetPath = explorerContextMenu.entry.path;
+                    setExplorerContextMenu(null);
+                    void handlePaste(targetPath);
+                  }}
+                >
+                  <ClipboardPaste20Regular />
+                  <span>Colar dentro da pasta</span>
+                </button>
+              )}
+              <div className={styles.sidebarDivider} />
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  setConfirmDeleteOpen(true);
+                }}
+              >
+                <Delete20Regular />
+                <span>Excluir</span>
+              </button>
+            </>
+          )}
+
+          {explorerContextMenu.kind === 'directory-empty' && (
+            <>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  void loadSectionData(section, currentPath);
+                }}
+              >
+                <ArrowClockwise20Regular />
+                <span>Atualizar</span>
+              </button>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                disabled={!clipboard}
+                style={{ opacity: clipboard ? 1 : 0.45 }}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  void handlePaste();
+                }}
+              >
+                <ClipboardPaste20Regular />
+                <span>
+                  {clipboard
+                    ? `Colar (${clipboard.entry.name})`
+                    : 'Colar'}
+                </span>
+              </button>
+            </>
+          )}
         </div>
       )}
 
