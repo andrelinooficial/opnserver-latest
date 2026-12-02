@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 
+from app.api.auth import router as auth_router
 from app.api.explorer import router as explorer_router
 from app.api.health import router as health_router
 from app.api.monitoring import router as monitoring_router
@@ -14,6 +15,7 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 
+app.include_router(auth_router, prefix="/api")
 app.include_router(health_router, prefix="/api")
 app.include_router(preferences_router, prefix="/api")
 app.include_router(system_router, prefix="/api")

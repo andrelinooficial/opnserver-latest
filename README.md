@@ -195,7 +195,7 @@ A aplicação deverá permitir controlar o acesso aos módulos e às operações
 
 ### 5.4. Provisionamento inicial e primeiro acesso
 
-O processo inicial de instalação deverá preparar e provisionar o Samba Active Directory antes de liberar o acesso administrativo normal ao painel.
+O processo inicial de instalação deverá preparar e provisionar o Samba Active Directory antes de liberar o acesso administrativo ao painel.
 
 O fluxo inicial será:
 
@@ -203,9 +203,8 @@ O fluxo inicial será:
 2. Preparação do ambiente e provisionamento do Samba AD.
 3. Criação da conta inicial `Administrator` pelo provisionamento do domínio.
 4. Disponibilização da tela de login.
-5. Autenticação com as credenciais iniciais.
-6. Exigência de alteração da senha no primeiro acesso.
-7. Liberação do Dashboard após a troca obrigatória da senha.
+5. Autenticação com as credenciais iniciais e liberação imediata do Dashboard.
+6. Exibição de um alerta periódico no canto inferior direito (a cada 5 minutos) lembrando o usuário de alterar a senha inicial do `Administrator` até que a troca seja concluída.
 
 Credenciais iniciais previstas:
 
@@ -214,9 +213,7 @@ Credenciais iniciais previstas:
 
 Essa senha é pública e deverá ser tratada exclusivamente como credencial temporária de provisionamento.
 
-O painel não deverá ficar exposto a acessos administrativos normais antes da conclusão da troca obrigatória da senha.
-
-O sistema deverá garantir que a senha inicial não permaneça como credencial operacional após o primeiro acesso.
+O usuário poderá navegar e operar o painel normalmente antes da troca da senha, mas o sistema manterá o alerta periódico de segurança no canto inferior direito até que a senha inicial seja alterada no Samba AD (`initial_password_changed = 1`).
 
 ---
 
@@ -557,7 +554,7 @@ A segurança deverá ser considerada desde o início do desenvolvimento.
 - Autenticação centralizada no Samba Active Directory.
 - RBAC baseado em grupos do domínio.
 - Separação entre Administrator do AD e root do Ubuntu Server 26.04.
-- Troca obrigatória da senha inicial.
+- Alerta periódico de segurança enquanto a senha inicial do `Administrator` não for alterada.
 - Proteção das credenciais e segredos.
 - Comunicação segura por HTTPS.
 - Validação de entradas no backend.
@@ -681,8 +678,7 @@ A ordem oficial de implementação da V1 será:
 
 - Preparar a arquitetura de autenticação.
 - Integrar a autenticação ao Samba Active Directory.
-- Implementar o fluxo de primeiro acesso.
-- Implementar a troca obrigatória da senha inicial.
+- Implementar o fluxo de primeiro acesso com alerta periódico para alteração da senha inicial.
 - Implementar controle de sessão.
 - Implementar RBAC baseado em grupos do domínio.
 - Garantir a separação entre Administrator e root.

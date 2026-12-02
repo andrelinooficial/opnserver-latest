@@ -1,11 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Button,
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle,
+  Input,
   Menu,
   MenuDivider,
   MenuItem,
   MenuList,
   MenuPopover,
   MenuTrigger,
+  MessageBar,
+  MessageBarBody,
   Text,
   Tooltip,
   makeStyles,
@@ -22,14 +32,17 @@ import {
   FolderAdd20Regular,
   FolderOpen20Regular,
   Image20Regular,
+  Key20Regular,
   Pin20Regular,
   PinOff20Regular,
   Settings20Regular,
+  Warning20Filled,
 } from '@fluentui/react-icons';
 import { ModuleIcon } from '../components/ModuleIcon';
 import { StartMenu } from '../components/StartMenu';
 import { ModuleWindow } from '../components/ModuleWindow';
 import { OPN_MODULES, type OpnModuleId } from '../modules/registry';
+import { changeAdministratorPasswordApi } from '../services/authService';
 import { fetchNetworkInterfaces } from '../services/networkService';
 import { useAuth } from '../hooks/useAuth';
 import {
@@ -260,6 +273,42 @@ const useStyles = makeStyles({
     padding: '4px',
     zIndex: 1100,
   },
+  securityAlertToast: {
+    position: 'fixed',
+    right: '14px',
+    bottom: '56px',
+    width: '350px',
+    backgroundColor: 'rgba(255, 255, 255, 0.96)',
+    backdropFilter: 'blur(14px)',
+    border: '1px solid #D1D5DB',
+    borderLeft: '4px solid #D97706',
+    borderRadius: '8px',
+    boxShadow: tokens.shadow16,
+    padding: '12px 14px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '8px',
+    zIndex: 1150,
+  },
+  securityAlertHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '8px',
+  },
+  securityAlertTitleRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    color: '#92400E',
+  },
+  securityAlertActions: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'flex-end',
+    gap: '8px',
+    marginTop: '2px',
+  },
 });
 
 function formatSystemClock(date: Date) {
@@ -343,7 +392,65 @@ export function DesktopLayout() {
     };
   }, []);
 
-  const { session, logout } = useAuth();
+  const { session, logout, refreshProvisioningStatus } = useAuth();
+  const [passwordAlertVisible, setPasswordAlertVisible] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [passwordError, setPasswordError] = useState<string | null>(null);
+  const [passwordFeedback, setPasswordFeedback] = useState<string | null>(null);
+  const [savingPassword, setSavingPassword] = useState(false);
+
+  // Exibe alerta periódico a cada 5 minutos no canto inferior direito enquanto a senha inicial não for alterada
+  useEffect(() => {
+    if (!session || session.initialPasswordChanged) {
+      setPasswordAlertVisible(false);
+      return;
+    }
+
+    setPasswordAlertVisible(true);
+    const intervalId = window.setInterval(() => {
+      void refreshProvisioningStatus();
+      setPasswordAlertVisible(true);
+    }, 5 * 60 * 1000);
+
+    return () => window.clearInterval(intervalId);
+  }, [session?.username, session?.initialPasswordChanged, refreshProvisioningStatus]);
+
+  async function handleSubmitPasswordChange() {
+    setPasswordError(null);
+    setPasswordFeedback(null);
+    if (!currentPassword || !newPassword) {
+      setPasswordError('Preencha a senha atual e a nova senha.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordError('A confirmação da nova senha não confere.');
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      const res = await changeAdministratorPasswordApi({
+        currentPassword,
+        newPassword,
+      });
+      setPasswordFeedback(res.detail);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      await refreshProvisioningStatus();
+    } catch (err) {
+      setPasswordError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível alterar a senha neste momento.'
+      );
+    } finally {
+      setSavingPassword(false);
+    }
+  }
   const {
     desktopShortcutIds,
     positions,
@@ -948,6 +1055,123 @@ export function DesktopLayout() {
           </MenuList>
         </div>
       )}
+
+      {passwordAlertVisible && session && !session.initialPasswordChanged && (
+        <aside
+          role="status"
+          aria-live="polite"
+          className={styles.securityAlertToast}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className={styles.securityAlertHeader}>
+            <div className={styles.securityAlertTitleRow}>
+              <Warning20Filled style={{ color: '#D97706', flexShrink: 0 }} />
+              <Text weight="semibold" size={200}>
+                Aviso de Segurança — Senha Inicial
+              </Text>
+            </div>
+            <Button
+              size="small"
+              appearance="subtle"
+              aria-label="Fechar aviso"
+              onClick={() => setPasswordAlertVisible(false)}
+            >
+              ×
+            </Button>
+          </div>
+          <Text size={200} style={{ color: '#374151' }}>
+            Você está usando a senha inicial do usuário{' '}
+            <strong>{session.username}</strong>. Altere a senha assim que possível
+            para proteger o servidor.
+          </Text>
+          <div className={styles.securityAlertActions}>
+            <Button
+              size="small"
+              appearance="secondary"
+              onClick={() => setPasswordAlertVisible(false)}
+            >
+              Lembrar em 5 min
+            </Button>
+            <Button
+              size="small"
+              appearance="primary"
+              icon={<Key20Regular />}
+              onClick={() => {
+                setPasswordError(null);
+                setPasswordFeedback(null);
+                setChangePasswordOpen(true);
+              }}
+            >
+              Alterar senha
+            </Button>
+          </div>
+        </aside>
+      )}
+
+      <Dialog
+        open={changePasswordOpen}
+        onOpenChange={(_, data) => {
+          if (!data.open) {
+            setChangePasswordOpen(false);
+          }
+        }}
+      >
+        <DialogSurface onClick={(event) => event.stopPropagation()}>
+          <DialogBody>
+            <DialogTitle>Alterar senha do usuário Administrator</DialogTitle>
+            <DialogContent>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '6px' }}>
+                <Text size={200}>
+                  Esta alteração será aplicada diretamente no Samba 4 AD DC assim que o domínio estiver provisionado.
+                </Text>
+                {passwordError && (
+                  <MessageBar intent="warning">
+                    <MessageBarBody>{passwordError}</MessageBarBody>
+                  </MessageBar>
+                )}
+                {passwordFeedback && (
+                  <MessageBar intent="success">
+                    <MessageBarBody>{passwordFeedback}</MessageBarBody>
+                  </MessageBar>
+                )}
+                <Input
+                  type="password"
+                  placeholder="Senha atual"
+                  value={currentPassword}
+                  onChange={(_, d) => setCurrentPassword(d.value)}
+                />
+                <Input
+                  type="password"
+                  placeholder="Nova senha (mín. 8 caracteres, maiúscula, minúscula e número)"
+                  value={newPassword}
+                  onChange={(_, d) => setNewPassword(d.value)}
+                />
+                <Input
+                  type="password"
+                  placeholder="Confirmar nova senha"
+                  value={confirmNewPassword}
+                  onChange={(_, d) => setConfirmNewPassword(d.value)}
+                />
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button
+                appearance="secondary"
+                onClick={() => setChangePasswordOpen(false)}
+              >
+                Fechar
+              </Button>
+              <Button
+                appearance="primary"
+                disabled={savingPassword}
+                onClick={() => void handleSubmitPasswordChange()}
+              >
+                {savingPassword ? 'Salvando...' : 'Alterar senha'}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
 
       <footer
         ref={taskbarRef}

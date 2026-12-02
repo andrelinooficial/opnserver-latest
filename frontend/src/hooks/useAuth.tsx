@@ -2,14 +2,23 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useState,
   type ReactNode,
 } from 'react';
+import {
+  fetchCurrentSessionApi,
+  fetchProvisioningStatusApi,
+  loginApi,
+  logoutApi,
+} from '../services/authService';
 
 export interface AuthSession {
   username: string;
   groups: string[];
-  mustChangePassword: boolean;
+  adProvisioned: boolean;
+  initialPasswordChanged: boolean;
+  domainName: string | null;
 }
 
 interface AuthContextValue {
@@ -17,6 +26,7 @@ interface AuthContextValue {
   isAuthenticated: boolean;
   login: (username: string, password: string) => Promise<void>;
   logout: () => void;
+  refreshProvisioningStatus: () => Promise<void>;
 }
 
 const SESSION_STORAGE_KEY = 'opnserver.auth.session.v1';
@@ -35,41 +45,110 @@ function loadStoredSession(): AuthSession | null {
   }
 }
 
-export function AuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<AuthSession | null>(loadStoredSession);
-
-  const login = useCallback(async (username: string, password: string) => {
-    const normalizedUser = username.trim().toLowerCase();
-    // Credencial temporária de teste da interface (README.md §5.4) até integração com FastAPI + Samba AD
-    if (normalizedUser !== 'administrator' || password !== 'opnserver') {
-      throw new Error('Usuário ou senha incorretos.');
-    }
-
-    const nextSession: AuthSession = {
-      username: 'Administrator',
-      groups: ['Domain Admins'],
-      mustChangePassword: false,
-    };
-
-    setSession(nextSession);
-    try {
+function saveStoredSession(nextSession: AuthSession | null) {
+  try {
+    if (nextSession) {
       window.sessionStorage.setItem(
         SESSION_STORAGE_KEY,
         JSON.stringify(nextSession)
       );
-    } catch {
-      // Ignore storage errors
+    } else {
+      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [session, setSession] = useState<AuthSession | null>(loadStoredSession);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function syncSession() {
+      try {
+        const remote = await fetchCurrentSessionApi();
+        if (!cancelled) {
+          setSession(remote);
+          saveStoredSession(remote);
+        }
+      } catch {
+        // Mantém sessão local em dev se backend ainda não tiver cookie/rota ativa
+      }
+    }
+    if (session) {
+      void syncSession();
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const login = useCallback(async (username: string, password: string) => {
+    try {
+      const remoteSession = await loginApi(username, password);
+      setSession(remoteSession);
+      saveStoredSession(remoteSession);
+      return;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (
+        msg.includes('incorretos') ||
+        msg.includes('401') ||
+        msg.includes('501')
+      ) {
+        throw err;
+      }
+
+      // Fallback local apenas quando o backend ainda está offline em dev
+      const normalizedUser = username.trim().toLowerCase();
+      if (normalizedUser !== 'administrator' || password !== 'opnserver') {
+        throw new Error('Usuário ou senha incorretos.');
+      }
+
+      const fallbackSession: AuthSession = {
+        username: 'Administrator',
+        groups: ['Domain Admins'],
+        adProvisioned: false,
+        initialPasswordChanged: false,
+        domainName: null,
+      };
+      setSession(fallbackSession);
+      saveStoredSession(fallbackSession);
     }
   }, []);
 
   const logout = useCallback(() => {
+    void logoutApi().catch(() => {
+      // Ignora erro de rede ao encerrar sessão local
+    });
     setSession(null);
-    try {
-      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    } catch {
-      // Ignore storage errors
-    }
+    saveStoredSession(null);
   }, []);
+
+  const refreshProvisioningStatus = useCallback(async () => {
+    if (!session) {
+      return;
+    }
+    try {
+      const prov = await fetchProvisioningStatusApi();
+      setSession((prev) => {
+        if (!prev) {
+          return prev;
+        }
+        const updated: AuthSession = {
+          ...prev,
+          adProvisioned: prov.adProvisioned,
+          initialPasswordChanged: prov.initialPasswordChanged,
+          domainName: prov.domainName,
+        };
+        saveStoredSession(updated);
+        return updated;
+      });
+    } catch {
+      // Mantém estado atual se o backend estiver indisponível
+    }
+  }, [session]);
 
   return (
     <AuthContext.Provider
@@ -78,6 +157,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         isAuthenticated: Boolean(session),
         login,
         logout,
+        refreshProvisioningStatus,
       }}
     >
       {children}
