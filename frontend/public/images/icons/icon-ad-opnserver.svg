@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="adFolder" x1="8" y1="12" x2="50" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#60A5FA" />
+      <stop offset="100%" stop-color="#005A9E" />
+    </linearGradient>
+    <linearGradient id="adUserMain" x1="24" y1="22" x2="48" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#50E6FF" />
+      <stop offset="100%" stop-color="#0078D4" />
+    </linearGradient>
+    <linearGradient id="adUserSec" x1="34" y1="18" x2="56" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E2E8F0" />
+      <stop offset="100%" stop-color="#94A3B8" />
+    </linearGradient>
+  </defs>
+  <!-- AD Directory Container -->
+  <path d="M8 15C8 12.7909 9.79086 11 12 11H23L26.5 15H46C48.2091 15 50 16.7909 50 19V42C50 44.2091 48.2091 46 46 46H12C9.79086 46 8 44.2091 8 42V15Z" fill="url(#adFolder)" />
+  <rect x="13" y="21" width="16" height="3" rx="1.5" fill="#DBEAFE" opacity="0.8" />
+  <rect x="13" y="27" width="12" height="3" rx="1.5" fill="#DBEAFE" opacity="0.6" />
+  <!-- Secondary User (back) -->
+  <circle cx="44" cy="27" r="6" fill="url(#adUserSec)" stroke="#FFFFFF" stroke-width="1.5" />
+  <path d="M35 45C35 39.4772 39.0294 35 44 35C48.9706 35 53 39.4772 53 45V47H35V45Z" fill="url(#adUserSec)" stroke="#FFFFFF" stroke-width="1.5" />
+  <!-- Primary User (front) -->
+  <circle cx="32" cy="31" r="7" fill="url(#adUserMain)" stroke="#FFFFFF" stroke-width="1.8" />
+  <path d="M20 51C20 44.9249 25.3726 40 32 40C38.6274 40 44 44.9249 44 51V53H20V51Z" fill="url(#adUserMain)" stroke="#FFFFFF" stroke-width="1.8" />
+</svg>

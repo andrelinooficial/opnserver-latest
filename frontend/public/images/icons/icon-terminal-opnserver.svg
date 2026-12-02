@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="cmdTitleBar" x1="8" y1="10" x2="56" y2="21" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F1F5F9" />
+      <stop offset="100%" stop-color="#CBD5E1" />
+    </linearGradient>
+  </defs>
+  <!-- Windows CMD Window -->
+  <rect x="7" y="10" width="50" height="44" rx="4" fill="#0C0C0C" stroke="#64748B" stroke-width="1.6" />
+  <path d="M7 14C7 11.7909 8.79086 10 11 10H53C55.2091 10 57 11.7909 57 14V21H7V14Z" fill="url(#cmdTitleBar)" />
+  <!-- Window caption controls -->
+  <line x1="39" y1="15.5" x2="43" y2="15.5" stroke="#475569" stroke-width="1.5" stroke-linecap="round" />
+  <rect x="46" y="13.5" width="4" height="4" stroke="#475569" stroke-width="1.3" />
+  <line x1="52.5" y1="13.8" x2="55" y2="17.2" stroke="#475569" stroke-width="1.4" stroke-linecap="round" />
+  <!-- Classic CMD C:\_ / >_ prompt -->
+  <path d="M15 30.5L23.5 36.5L15 42.5" stroke="#F2F2F2" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" />
+  <line x1="27" y1="42.5" x2="39" y2="42.5" stroke="#F2F2F2" stroke-width="3.4" stroke-linecap="round" />
+</svg>

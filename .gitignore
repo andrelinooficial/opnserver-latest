@@ -1,0 +1,39 @@
+
+# Frontend (Node / React / TypeScript / Vite)
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.local
+npm-debug.log*
+
+# Backend (Python / FastAPI)
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Banco de dados local (SQLite) e segredos
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+.env
+.env.*
+*.pem
+*.key
+
+# Documentação, skills de IA e testes (mantidos apenas localmente)
+.agent/
+docs/
+tests/
+
+# Sistema operacional e editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+

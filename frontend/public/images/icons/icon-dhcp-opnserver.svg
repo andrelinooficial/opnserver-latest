@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="dhcpChassis" x1="8" y1="8" x2="36" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E2E8F0" />
+      <stop offset="100%" stop-color="#94A3B8" />
+    </linearGradient>
+    <linearGradient id="dhcpFront" x1="12" y1="12" x2="32" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#475569" />
+      <stop offset="100%" stop-color="#1E293B" />
+    </linearGradient>
+    <linearGradient id="dhcpCard" x1="28" y1="30" x2="56" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34D399" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+  </defs>
+  <!-- Server Chassis -->
+  <rect x="9" y="8" width="27" height="44" rx="3.5" fill="url(#dhcpChassis)" stroke="#64748B" stroke-width="1.4" />
+  <rect x="12.5" y="12" width="20" height="36" rx="2" fill="url(#dhcpFront)" />
+  <rect x="15" y="16" width="15" height="4" rx="1" fill="#0F172A" />
+  <rect x="15" y="23" width="15" height="4" rx="1" fill="#0F172A" />
+  <circle cx="18" cy="18" r="1.2" fill="#38BDF8" />
+  <circle cx="18" cy="25" r="1.2" fill="#10B981" />
+  <!-- IP Lease / Network Allocation Card -->
+  <rect x="26" y="31" width="30" height="22" rx="3.5" fill="url(#dhcpCard)" stroke="#FFFFFF" stroke-width="1.8" />
+  <rect x="31" y="36" width="8" height="5.5" rx="1" fill="#FEF08A" />
+  <line x1="42" y1="37.5" x2="51" y2="37.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+  <line x1="42" y1="41.5" x2="49" y2="41.5" stroke="#D1FAE5" stroke-width="2" stroke-linecap="round" />
+  <line x1="31" y1="46.5" x2="51" y2="46.5" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" />
+</svg>

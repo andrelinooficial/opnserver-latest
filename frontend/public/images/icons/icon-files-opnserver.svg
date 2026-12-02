@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="win11FolderBack" x1="10" y1="12" x2="54" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F5B82E" />
+      <stop offset="100%" stop-color="#D9820B" />
+    </linearGradient>
+    <linearGradient id="win11FolderFront" x1="8" y1="22" x2="56" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE17D" />
+      <stop offset="55%" stop-color="#FCC934" />
+      <stop offset="100%" stop-color="#F29E0B" />
+    </linearGradient>
+    <linearGradient id="win11FolderBlue" x1="20" y1="44" x2="44" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2899F5" />
+      <stop offset="100%" stop-color="#0067C0" />
+    </linearGradient>
+  </defs>
+  <path d="M8 16.5C8 13.4624 10.4624 11 13.5 11H24.6C26.2 11 27.7 11.75 28.65 13.02L31.6 17H50.5C53.5376 17 56 19.4624 56 22.5V46.5C56 49.5376 53.5376 52 50.5 52H13.5C10.4624 52 8 49.5376 8 46.5V16.5Z" fill="url(#win11FolderBack)" />
+  <rect x="13" y="19.5" width="38" height="4.5" rx="1.5" fill="#FFFDF5" opacity="0.9" />
+  <path d="M8 24.5C8 22.567 9.567 21 11.5 21H52.5C54.433 21 56 22.567 56 24.5V46.5C56 49.5376 53.5376 52 50.5 52H13.5C10.4624 52 8 49.5376 8 46.5V24.5Z" fill="url(#win11FolderFront)" />
+  <path d="M9.5 22.5H54.5" stroke="#FFF4C2" stroke-width="1.2" opacity="0.85" />
+  <rect x="21" y="45" width="22" height="7" rx="2" fill="url(#win11FolderBlue)" />
+</svg>

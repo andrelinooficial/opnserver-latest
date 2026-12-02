@@ -1,0 +1,936 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Menu,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger,
+  Text,
+  makeStyles,
+  tokens,
+} from '@fluentui/react-components';
+import {
+  DataTrending20Regular,
+  Delete20Regular,
+  Desktop20Regular,
+  FolderAdd20Regular,
+  Image20Regular,
+  Pin20Regular,
+  PinOff20Regular,
+  Settings20Regular,
+} from '@fluentui/react-icons';
+import { ModuleIcon } from '../components/ModuleIcon';
+import { StartMenu } from '../components/StartMenu';
+import { ModuleWindow } from '../components/ModuleWindow';
+import { OPN_MODULES, type OpnModuleId } from '../modules/registry';
+import { useAuth } from '../hooks/useAuth';
+import {
+  gridToPixels,
+  pixelsToGrid,
+  useDesktopState,
+} from '../hooks/useDesktopState';
+
+interface DragState {
+  moduleId: OpnModuleId;
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
+  offsetX: number;
+  offsetY: number;
+  isDragging: boolean;
+  overTaskbar: boolean;
+}
+
+interface SelectionBoxState {
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
+}
+
+const DRAG_THRESHOLD_PX = 5;
+
+const useStyles = makeStyles({
+  desktop: {
+    position: 'relative',
+    width: '100vw',
+    height: '100vh',
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'space-between',
+    backgroundImage: 'url(/images/background.jpg)',
+    backgroundSize: 'cover',
+    backgroundPosition: 'center',
+    backgroundRepeat: 'no-repeat',
+    overflow: 'hidden',
+  },
+  workspace: {
+    position: 'relative',
+    flex: 1,
+    overflow: 'hidden',
+  },
+  selectionBox: {
+    position: 'absolute',
+    backgroundColor: 'rgba(0, 120, 212, 0.16)',
+    border: '1px dashed rgba(0, 120, 212, 0.85)',
+    pointerEvents: 'none',
+    zIndex: 50,
+  },
+  desktopShortcut: {
+    position: 'absolute',
+    width: '88px',
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    gap: '4px',
+    padding: '6px 4px',
+    borderRadius: tokens.borderRadiusMedium,
+    border: '1px solid transparent',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    touchAction: 'none',
+    ':hover': {
+      backgroundColor: 'rgba(255, 255, 255, 0.22)',
+      borderTopColor: 'rgba(255, 255, 255, 0.35)',
+      borderRightColor: 'rgba(255, 255, 255, 0.35)',
+      borderBottomColor: 'rgba(255, 255, 255, 0.35)',
+      borderLeftColor: 'rgba(255, 255, 255, 0.35)',
+    },
+  },
+  desktopShortcutSelected: {
+    backgroundColor: 'rgba(255, 255, 255, 0.3)',
+    borderTopColor: 'rgba(255, 255, 255, 0.5)',
+    borderRightColor: 'rgba(255, 255, 255, 0.5)',
+    borderBottomColor: 'rgba(255, 255, 255, 0.5)',
+    borderLeftColor: 'rgba(255, 255, 255, 0.5)',
+  },
+  desktopShortcutDragging: {
+    opacity: 0.85,
+    zIndex: 800,
+    pointerEvents: 'none',
+    cursor: 'grabbing',
+    backgroundColor: 'rgba(255, 255, 255, 0.28)',
+    boxShadow: tokens.shadow16,
+  },
+  shortcutIcon: {
+    width: '38px',
+    height: '38px',
+    objectFit: 'contain',
+    pointerEvents: 'none',
+  },
+  shortcutLabel: {
+    fontSize: '12px',
+    lineHeight: '14px',
+    textAlign: 'center',
+    color: '#1b1b1b',
+    textShadow: '0 1px 2px rgba(255, 255, 255, 0.85)',
+    wordBreak: 'break-word',
+    pointerEvents: 'none',
+  },
+  taskbar: {
+    height: '42px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingLeft: 0,
+    paddingRight: '14px',
+    backgroundColor: 'rgba(235, 238, 242, 0.92)',
+    backdropFilter: 'blur(12px)',
+    borderTop: '1px solid rgba(0, 0, 0, 0.08)',
+    zIndex: 900,
+    transitionProperty: 'background-color, box-shadow',
+    transitionDuration: '120ms',
+  },
+  taskbarDropTarget: {
+    backgroundColor: 'rgba(207, 228, 255, 0.96)',
+    boxShadow: `inset 0 2px 0 ${tokens.colorBrandStroke1}`,
+  },
+  taskbarLeft: {
+    height: '100%',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '4px',
+  },
+  startButton: {
+    width: '46px',
+    height: '100%',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 0,
+    border: 'none',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: 'rgba(255, 255, 255, 0.65)',
+    },
+  },
+  startButtonActive: {
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+  },
+  taskbarAppButton: {
+    position: 'relative',
+    height: '34px',
+    minWidth: '38px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '6px',
+    paddingLeft: '10px',
+    paddingRight: '10px',
+    borderRadius: tokens.borderRadiusMedium,
+    border: 'none',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: 'rgba(255, 255, 255, 0.65)',
+    },
+  },
+  taskbarAppButtonOpen: {
+    backgroundColor: 'rgba(255, 255, 255, 0.45)',
+    boxShadow: 'inset 0 -2px 0 rgba(0, 0, 0, 0.28)',
+  },
+  taskbarAppButtonActive: {
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
+    boxShadow: `inset 0 -2px 0 ${tokens.colorBrandBackground}`,
+  },
+  taskbarPinHint: {
+    marginLeft: '8px',
+    color: tokens.colorBrandForeground1,
+  },
+  taskbarIcon: {
+    width: '22px',
+    height: '22px',
+    objectFit: 'contain',
+  },
+  taskbarRight: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '14px',
+  },
+  trayButton: {
+    width: '30px',
+    height: '30px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: tokens.borderRadiusSmall,
+    border: 'none',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: 'rgba(255, 255, 255, 0.6)',
+    },
+  },
+  clock: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-end',
+    lineHeight: '14px',
+    fontSize: '11px',
+    color: '#1b1b1b',
+  },
+  taskbarContextMenu: {
+    position: 'fixed',
+    bottom: '46px',
+    minWidth: '230px',
+    backgroundColor: tokens.colorNeutralBackground1,
+    border: `1px solid ${tokens.colorNeutralStroke1}`,
+    borderRadius: tokens.borderRadiusMedium,
+    boxShadow: tokens.shadow16,
+    padding: '4px',
+    zIndex: 1100,
+  },
+  desktopContextMenu: {
+    position: 'fixed',
+    minWidth: '230px',
+    backgroundColor: tokens.colorNeutralBackground1,
+    border: `1px solid ${tokens.colorNeutralStroke1}`,
+    borderRadius: tokens.borderRadiusMedium,
+    boxShadow: tokens.shadow16,
+    padding: '4px',
+    zIndex: 1100,
+  },
+});
+
+function formatSystemClock(date: Date) {
+  const time = date.toLocaleTimeString('pt-BR', {
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: 'America/Sao_Paulo',
+  });
+  const day = date.toLocaleDateString('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    timeZone: 'America/Sao_Paulo',
+  });
+  return { time, day };
+}
+
+export function DesktopLayout() {
+  const styles = useStyles();
+  const workspaceRef = useRef<HTMLElement | null>(null);
+  const taskbarRef = useRef<HTMLElement | null>(null);
+  const startMenuRef = useRef<HTMLDivElement | null>(null);
+  const startButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  const [startMenuOpen, setStartMenuOpen] = useState(false);
+  const [selectedIcons, setSelectedIcons] = useState<OpnModuleId[]>([]);
+  const [openOrder, setOpenOrder] = useState<OpnModuleId[]>([]);
+  const [zOrder, setZOrder] = useState<OpnModuleId[]>([]);
+  const [minimizedIds, setMinimizedIds] = useState<OpnModuleId[]>([]);
+  const [dragState, setDragState] = useState<DragState | null>(null);
+  const [selectionBox, setSelectionBox] = useState<SelectionBoxState | null>(
+    null
+  );
+  const [taskbarMenuPos, setTaskbarMenuPos] = useState<{ x: number } | null>(null);
+  const [desktopMenuPos, setDesktopMenuPos] = useState<{
+    x: number;
+    y: number;
+  } | null>(null);
+  const [now, setNow] = useState(() => new Date());
+
+  const { session, logout } = useAuth();
+  const {
+    desktopShortcutIds,
+    positions,
+    pinnedModules,
+    moveIcon,
+    addDesktopShortcut,
+    removeDesktopShortcut,
+    pinToTaskbar,
+    unpinFromTaskbar,
+  } = useDesktopState();
+
+  const desktopShortcuts = useMemo(
+    () =>
+      desktopShortcutIds
+        .map((id) => OPN_MODULES.find((mod) => mod.id === id))
+        .filter((mod): mod is NonNullable<typeof mod> => Boolean(mod)),
+    [desktopShortcutIds]
+  );
+
+  const focusedWindowId = useMemo(() => {
+    for (let i = zOrder.length - 1; i >= 0; i -= 1) {
+      if (!minimizedIds.includes(zOrder[i])) {
+        return zOrder[i];
+      }
+    }
+    return null;
+  }, [zOrder, minimizedIds]);
+
+  const taskbarModules = useMemo(() => {
+    const ids = [...pinnedModules];
+    openOrder.forEach((id) => {
+      if (!ids.includes(id)) {
+        ids.push(id);
+      }
+    });
+    return ids
+      .map((id) => OPN_MODULES.find((mod) => mod.id === id))
+      .filter((mod): mod is NonNullable<typeof mod> => Boolean(mod));
+  }, [pinnedModules, openOrder]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNow(new Date());
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setStartMenuOpen(false);
+        setTaskbarMenuPos(null);
+        setDesktopMenuPos(null);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!dragState) {
+      return;
+    }
+
+    function handlePointerMove(event: PointerEvent) {
+      const workspaceRect = workspaceRef.current?.getBoundingClientRect();
+      const taskbarRect = taskbarRef.current?.getBoundingClientRect();
+
+      setDragState((prev) => {
+        if (!prev) {
+          return null;
+        }
+        const deltaX = event.clientX - prev.startX;
+        const deltaY = event.clientY - prev.startY;
+        const movedEnough =
+          prev.isDragging || Math.hypot(deltaX, deltaY) >= DRAG_THRESHOLD_PX;
+
+        const nextX = workspaceRect
+          ? event.clientX - workspaceRect.left - prev.offsetX
+          : prev.currentX;
+        const nextY = workspaceRect
+          ? event.clientY - workspaceRect.top - prev.offsetY
+          : prev.currentY;
+
+        const isOverTaskbar = Boolean(
+          taskbarRect &&
+            event.clientY >= taskbarRect.top &&
+            event.clientY <= taskbarRect.bottom &&
+            event.clientX >= taskbarRect.left &&
+            event.clientX <= taskbarRect.right
+        );
+
+        return {
+          ...prev,
+          currentX: nextX,
+          currentY: nextY,
+          isDragging: movedEnough,
+          overTaskbar: movedEnough && isOverTaskbar,
+        };
+      });
+    }
+
+    function handlePointerUp() {
+      setDragState((prev) => {
+        if (!prev) {
+          return null;
+        }
+        if (prev.isDragging) {
+          if (prev.overTaskbar) {
+            pinToTaskbar(prev.moduleId);
+          } else if (workspaceRef.current) {
+            const rect = workspaceRef.current.getBoundingClientRect();
+            const targetCell = pixelsToGrid(
+              prev.currentX,
+              prev.currentY,
+              rect.width,
+              rect.height
+            );
+            moveIcon(prev.moduleId, targetCell);
+          }
+        }
+        return null;
+      });
+    }
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [dragState !== null, moveIcon, pinToTaskbar]);
+
+  useEffect(() => {
+    if (!selectionBox) {
+      return;
+    }
+
+    function handlePointerMove(event: PointerEvent) {
+      const workspaceRect = workspaceRef.current?.getBoundingClientRect();
+      if (!workspaceRect) {
+        return;
+      }
+
+      const clampedX = Math.min(
+        workspaceRect.width,
+        Math.max(0, event.clientX - workspaceRect.left)
+      );
+      const clampedY = Math.min(
+        workspaceRect.height,
+        Math.max(0, event.clientY - workspaceRect.top)
+      );
+
+      setSelectionBox((prev) => {
+        if (!prev) {
+          return null;
+        }
+        const left = Math.min(prev.startX, clampedX);
+        const top = Math.min(prev.startY, clampedY);
+        const right = Math.max(prev.startX, clampedX);
+        const bottom = Math.max(prev.startY, clampedY);
+
+        if (right - left >= 4 || bottom - top >= 4) {
+          const intersecting = desktopShortcuts
+            .filter((shortcut) => {
+              const pos = positions[shortcut.id] ?? { col: 0, row: 0 };
+              const coords = gridToPixels(pos);
+              const iconRight = coords.x + 88;
+              const iconBottom = coords.y + 82;
+              return (
+                coords.x < right &&
+                iconRight > left &&
+                coords.y < bottom &&
+                iconBottom > top
+              );
+            })
+            .map((shortcut) => shortcut.id);
+          setSelectedIcons(intersecting);
+        }
+
+        return {
+          ...prev,
+          currentX: clampedX,
+          currentY: clampedY,
+        };
+      });
+    }
+
+    function handlePointerUp() {
+      setSelectionBox(null);
+    }
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [selectionBox !== null, desktopShortcuts, positions]);
+
+  useEffect(() => {
+    if (!startMenuOpen) {
+      return;
+    }
+
+    function handleOutsidePointerDown(event: PointerEvent) {
+      const target = event.target as HTMLElement | null;
+      if (!target) {
+        return;
+      }
+      if (
+        startMenuRef.current?.contains(target) ||
+        startButtonRef.current?.contains(target) ||
+        target.closest('[role="menu"]')
+      ) {
+        return;
+      }
+      setStartMenuOpen(false);
+    }
+
+    window.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+    };
+  }, [startMenuOpen]);
+
+  const { time, day } = formatSystemClock(now);
+
+  function focusWindow(moduleId: OpnModuleId) {
+    setMinimizedIds((prev) => prev.filter((id) => id !== moduleId));
+    setZOrder((prev) => [...prev.filter((id) => id !== moduleId), moduleId]);
+    setStartMenuOpen(false);
+    setTaskbarMenuPos(null);
+    setDesktopMenuPos(null);
+  }
+
+  function handleOpenModule(moduleId: OpnModuleId) {
+    setOpenOrder((prev) => (prev.includes(moduleId) ? prev : [...prev, moduleId]));
+    focusWindow(moduleId);
+    setSelectedIcons([moduleId]);
+    setStartMenuOpen(false);
+    setTaskbarMenuPos(null);
+    setDesktopMenuPos(null);
+  }
+
+  function handleShowDesktop() {
+    setMinimizedIds(openOrder);
+    setTaskbarMenuPos(null);
+  }
+
+  function handleMinimizeWindow(moduleId: OpnModuleId) {
+    setMinimizedIds((prev) =>
+      prev.includes(moduleId) ? prev : [...prev, moduleId]
+    );
+  }
+
+  function handleCloseWindow(moduleId: OpnModuleId) {
+    setOpenOrder((prev) => prev.filter((id) => id !== moduleId));
+    setZOrder((prev) => prev.filter((id) => id !== moduleId));
+    setMinimizedIds((prev) => prev.filter((id) => id !== moduleId));
+  }
+
+  function handleTaskbarButtonClick(moduleId: OpnModuleId) {
+    const isOpen = openOrder.includes(moduleId);
+    if (!isOpen) {
+      handleOpenModule(moduleId);
+      return;
+    }
+
+    if (focusedWindowId === moduleId) {
+      handleMinimizeWindow(moduleId);
+    } else {
+      focusWindow(moduleId);
+    }
+  }
+
+  return (
+    <div
+      className={styles.desktop}
+      onClick={() => {
+        setStartMenuOpen(false);
+        setTaskbarMenuPos(null);
+        setDesktopMenuPos(null);
+      }}
+    >
+      <main
+        ref={workspaceRef}
+        className={styles.workspace}
+        onPointerDown={(event) => {
+          if (event.button !== 0 || event.target !== event.currentTarget) {
+            return;
+          }
+          const workspaceRect = event.currentTarget.getBoundingClientRect();
+          const startX = event.clientX - workspaceRect.left;
+          const startY = event.clientY - workspaceRect.top;
+          setSelectedIcons([]);
+          setStartMenuOpen(false);
+          setTaskbarMenuPos(null);
+          setDesktopMenuPos(null);
+          setSelectionBox({
+            startX,
+            startY,
+            currentX: startX,
+            currentY: startY,
+          });
+        }}
+        onContextMenu={(event) => {
+          if (event.target !== event.currentTarget) {
+            return;
+          }
+          event.preventDefault();
+          event.stopPropagation();
+          setStartMenuOpen(false);
+          setTaskbarMenuPos(null);
+          const clampedX = Math.min(event.clientX, window.innerWidth - 245);
+          const clampedY = Math.min(event.clientY, window.innerHeight - 170);
+          setDesktopMenuPos({
+            x: Math.max(8, clampedX),
+            y: Math.max(8, clampedY),
+          });
+        }}
+      >
+        {desktopShortcuts.map((shortcut) => {
+          const isBeingDragged =
+            dragState?.moduleId === shortcut.id && dragState.isDragging;
+          const gridPos = positions[shortcut.id] ?? { col: 0, row: 0 };
+          const coords = isBeingDragged
+            ? { x: dragState.currentX, y: dragState.currentY }
+            : gridToPixels(gridPos);
+          const isSelected = selectedIcons.includes(shortcut.id);
+          const isPinned = pinnedModules.includes(shortcut.id);
+
+          return (
+            <Menu key={shortcut.id} openOnContext>
+              <MenuTrigger disableButtonEnhancement>
+                <button
+                  type="button"
+                  style={{ left: `${coords.x}px`, top: `${coords.y}px` }}
+                  className={`${styles.desktopShortcut} ${
+                    isSelected ? styles.desktopShortcutSelected : ''
+                  } ${isBeingDragged ? styles.desktopShortcutDragging : ''}`}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0) {
+                      return;
+                    }
+                    event.stopPropagation();
+                    const buttonRect = event.currentTarget.getBoundingClientRect();
+                    setSelectedIcons([shortcut.id]);
+                    setStartMenuOpen(false);
+                    setTaskbarMenuPos(null);
+                    setDragState({
+                      moduleId: shortcut.id,
+                      startX: event.clientX,
+                      startY: event.clientY,
+                      currentX: coords.x,
+                      currentY: coords.y,
+                      offsetX: event.clientX - buttonRect.left,
+                      offsetY: event.clientY - buttonRect.top,
+                      isDragging: false,
+                      overTaskbar: false,
+                    });
+                  }}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                  }}
+                  onDoubleClick={(event) => {
+                    event.stopPropagation();
+                    handleOpenModule(shortcut.id);
+                  }}
+                >
+                  <ModuleIcon
+                    module={shortcut}
+                    size={38}
+                    className={styles.shortcutIcon}
+                  />
+                  <span className={styles.shortcutLabel}>{shortcut.title}</span>
+                </button>
+              </MenuTrigger>
+              <MenuPopover>
+                <MenuList>
+                  <MenuItem
+                    icon={<Pin20Regular />}
+                    disabled={isPinned}
+                    onClick={() => pinToTaskbar(shortcut.id)}
+                  >
+                    {isPinned
+                      ? 'Já fixado na barra de tarefas'
+                      : 'Fixar na barra de tarefas'}
+                  </MenuItem>
+                  <MenuItem
+                    icon={<Delete20Regular />}
+                    onClick={() => removeDesktopShortcut(shortcut.id)}
+                  >
+                    Remover atalho da área de trabalho
+                  </MenuItem>
+                </MenuList>
+              </MenuPopover>
+            </Menu>
+          );
+        })}
+
+        {selectionBox && (
+          <div
+            className={styles.selectionBox}
+            style={{
+              left: `${Math.min(selectionBox.startX, selectionBox.currentX)}px`,
+              top: `${Math.min(selectionBox.startY, selectionBox.currentY)}px`,
+              width: `${Math.abs(selectionBox.currentX - selectionBox.startX)}px`,
+              height: `${Math.abs(selectionBox.currentY - selectionBox.startY)}px`,
+            }}
+          />
+        )}
+
+        {openOrder.map((moduleId, cascadeIndex) => {
+          const mod = OPN_MODULES.find((item) => item.id === moduleId);
+          if (!mod) {
+            return null;
+          }
+          const stackPosition = zOrder.indexOf(moduleId);
+          const zIndex = 200 + (stackPosition >= 0 ? stackPosition : 0);
+
+          return (
+            <ModuleWindow
+              key={mod.id}
+              module={mod}
+              zIndex={zIndex}
+              cascadeIndex={cascadeIndex}
+              isFocused={focusedWindowId === mod.id}
+              isMinimized={minimizedIds.includes(moduleId)}
+              workspaceRef={workspaceRef}
+              onFocus={() => focusWindow(mod.id)}
+              onMinimize={() => handleMinimizeWindow(mod.id)}
+              onClose={() => handleCloseWindow(mod.id)}
+              onOpenModule={handleOpenModule}
+            />
+          );
+        })}
+      </main>
+
+      {startMenuOpen && (
+        <StartMenu
+          menuRef={startMenuRef}
+          username={session?.username ?? 'Administrator'}
+          desktopShortcutIds={desktopShortcutIds}
+          pinnedModules={pinnedModules}
+          onSelectModule={handleOpenModule}
+          onSendToDesktop={(moduleId) => addDesktopShortcut(moduleId)}
+          onPinToTaskbar={(moduleId) => pinToTaskbar(moduleId)}
+          onSwitchUser={() => {
+            setStartMenuOpen(false);
+            logout();
+          }}
+          onPowerAction={() => {
+            setStartMenuOpen(false);
+            handleOpenModule('system');
+          }}
+        />
+      )}
+
+      {desktopMenuPos && (
+        <div
+          className={styles.desktopContextMenu}
+          style={{ left: `${desktopMenuPos.x}px`, top: `${desktopMenuPos.y}px` }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <MenuList>
+            <MenuItem
+              icon={<Image20Regular />}
+              onClick={() => handleOpenModule('system')}
+            >
+              Trocar papel de parede
+            </MenuItem>
+            <MenuItem
+              icon={<FolderAdd20Regular />}
+              onClick={() => handleOpenModule('explorer')}
+            >
+              Criar nova pasta
+            </MenuItem>
+            <MenuItem
+              icon={<Settings20Regular />}
+              onClick={() => handleOpenModule('system')}
+            >
+              Configurações do sistema
+            </MenuItem>
+          </MenuList>
+        </div>
+      )}
+
+      {taskbarMenuPos && (
+        <div
+          className={styles.taskbarContextMenu}
+          style={{ left: `${taskbarMenuPos.x}px` }}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <MenuList>
+            <MenuItem
+              icon={<DataTrending20Regular />}
+              onClick={() => handleOpenModule('task-manager')}
+            >
+              Gerenciador de Tarefas
+            </MenuItem>
+            <MenuItem
+              icon={<Desktop20Regular />}
+              onClick={handleShowDesktop}
+            >
+              Mostrar área de trabalho
+            </MenuItem>
+            <MenuItem
+              icon={<Settings20Regular />}
+              onClick={() => handleOpenModule('system')}
+            >
+              Configurações da barra de tarefas
+            </MenuItem>
+          </MenuList>
+        </div>
+      )}
+
+      <footer
+        ref={taskbarRef}
+        className={`${styles.taskbar} ${
+          dragState?.overTaskbar ? styles.taskbarDropTarget : ''
+        }`}
+        onClick={(event) => {
+          event.stopPropagation();
+          setTaskbarMenuPos(null);
+        }}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setStartMenuOpen(false);
+          const clampedX = Math.min(event.clientX, window.innerWidth - 245);
+          setTaskbarMenuPos({ x: Math.max(8, clampedX) });
+        }}
+      >
+        <div className={styles.taskbarLeft}>
+          <button
+            ref={startButtonRef}
+            type="button"
+            className={`${styles.startButton} ${
+              startMenuOpen ? styles.startButtonActive : ''
+            }`}
+            aria-label="Abrir menu iniciar"
+            aria-expanded={startMenuOpen}
+            onClick={() => setStartMenuOpen((prev) => !prev)}
+          >
+            <img
+              src="/images/icons/icon-menu-opnserver.png"
+              alt="Iniciar"
+              className={styles.taskbarIcon}
+              draggable={false}
+            />
+          </button>
+
+          {taskbarModules.map((mod) => {
+            const isPinned = pinnedModules.includes(mod.id);
+            const isOpen = openOrder.includes(mod.id);
+            const isFocused = focusedWindowId === mod.id;
+
+            const button = (
+              <button
+                key={mod.id}
+                type="button"
+                title={mod.title}
+                aria-pressed={isFocused}
+                className={`${styles.taskbarAppButton} ${
+                  isOpen ? styles.taskbarAppButtonOpen : ''
+                } ${isFocused ? styles.taskbarAppButtonActive : ''}`}
+                onClick={() => handleTaskbarButtonClick(mod.id)}
+              >
+                <ModuleIcon
+                  module={mod}
+                  size={22}
+                  className={styles.taskbarIcon}
+                />
+                {isOpen && (
+                  <Text size={200} weight={isFocused ? 'semibold' : 'regular'}>
+                    {mod.title}
+                  </Text>
+                )}
+              </button>
+            );
+
+            if (!isPinned) {
+              return button;
+            }
+
+            return (
+              <Menu key={mod.id} openOnContext>
+                <MenuTrigger disableButtonEnhancement>{button}</MenuTrigger>
+                <MenuPopover>
+                  <MenuList>
+                    <MenuItem
+                      icon={<PinOff20Regular />}
+                      onClick={() => unpinFromTaskbar(mod.id)}
+                    >
+                      Desafixar da barra de tarefas
+                    </MenuItem>
+                  </MenuList>
+                </MenuPopover>
+              </Menu>
+            );
+          })}
+
+          {dragState?.overTaskbar && (
+            <Text size={200} weight="semibold" className={styles.taskbarPinHint}>
+              Solte para fixar na barra
+            </Text>
+          )}
+        </div>
+
+        <div className={styles.taskbarRight}>
+          <button
+            type="button"
+            className={styles.trayButton}
+            aria-label="Configurações de Rede"
+            title="Configurações de Rede"
+            onClick={() => handleOpenModule('network')}
+          >
+            <img
+              src="/images/icons/icon-rede-opnserver.svg"
+              alt="Rede"
+              className={styles.taskbarIcon}
+              draggable={false}
+            />
+          </button>
+
+          <div className={styles.clock} aria-label="Data e hora do servidor">
+            <span>{time}</span>
+            <span>{day}</span>
+          </div>
+        </div>
+      </footer>
+    </div>
+  );
+}

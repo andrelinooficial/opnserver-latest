@@ -1,0 +1,521 @@
+import { useMemo, useState, type ReactElement } from 'react';
+import {
+  Avatar,
+  Button,
+  Dialog,
+  DialogActions,
+  DialogBody,
+  DialogContent,
+  DialogSurface,
+  DialogTitle,
+  Input,
+  Menu,
+  MenuItem,
+  MenuList,
+  MenuPopover,
+  MenuTrigger,
+  Text,
+  makeStyles,
+  tokens,
+} from '@fluentui/react-components';
+import {
+  ArrowClockwise20Regular,
+  ChevronLeft16Regular,
+  ChevronRight16Regular,
+  Desktop20Regular,
+  PersonSwap20Regular,
+  Pin20Regular,
+  Power20Regular,
+  Search20Regular,
+  SignOut20Regular,
+} from '@fluentui/react-icons';
+import { ModuleIcon } from './ModuleIcon';
+import {
+  OPN_MODULES,
+  type OpnModuleDefinition,
+  type OpnModuleId,
+} from '../modules/registry';
+
+interface StartMenuProps {
+  menuRef?: React.RefObject<HTMLDivElement>;
+  username?: string;
+  desktopShortcutIds: OpnModuleId[];
+  pinnedModules: OpnModuleId[];
+  onSelectModule: (moduleId: OpnModuleId) => void;
+  onSendToDesktop: (moduleId: OpnModuleId) => void;
+  onPinToTaskbar: (moduleId: OpnModuleId) => void;
+  onSwitchUser?: () => void;
+  onPowerAction?: (action: 'restart' | 'shutdown') => void;
+}
+
+const useStyles = makeStyles({
+  container: {
+    position: 'absolute',
+    bottom: '50px',
+    left: '8px',
+    width: 'min(430px, calc(100vw - 16px))',
+    minHeight: 'min(560px, calc(100vh - 58px))',
+    maxHeight: 'min(680px, calc(100vh - 58px))',
+    display: 'flex',
+    flexDirection: 'column',
+    backgroundColor: 'rgba(243, 246, 252, 0.94)',
+    backdropFilter: 'blur(24px)',
+    border: '1px solid rgba(0, 0, 0, 0.08)',
+    borderRadius: '10px',
+    boxShadow: tokens.shadow64,
+    overflow: 'hidden',
+    zIndex: 1000,
+  },
+  body: {
+    display: 'flex',
+    flexDirection: 'column',
+    padding: '18px 20px 14px',
+    gap: '16px',
+    overflowY: 'auto',
+    flex: 1,
+  },
+  searchInput: {
+    width: '100%',
+    backgroundColor: tokens.colorNeutralBackground1,
+    borderRadius: tokens.borderRadiusMedium,
+  },
+  sectionHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  pinnedGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+    gap: '8px',
+  },
+  pinnedTile: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    gap: '6px',
+    padding: '10px 6px',
+    borderRadius: tokens.borderRadiusMedium,
+    border: 'none',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    textAlign: 'center',
+    ':hover': {
+      backgroundColor: 'rgba(255, 255, 255, 0.72)',
+    },
+  },
+  tileLabel: {
+    fontSize: '12px',
+    lineHeight: '15px',
+    color: tokens.colorNeutralForeground1,
+    wordBreak: 'break-word',
+  },
+  recommendedGrid: {
+    display: 'grid',
+    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+    gap: '6px',
+  },
+  recommendedItem: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+    padding: '8px 10px',
+    borderRadius: tokens.borderRadiusMedium,
+    border: 'none',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    textAlign: 'left',
+    ':hover': {
+      backgroundColor: 'rgba(255, 255, 255, 0.72)',
+    },
+  },
+  recommendedText: {
+    display: 'flex',
+    flexDirection: 'column',
+    minWidth: 0,
+  },
+  recommendedDesc: {
+    color: tokens.colorNeutralForeground3,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  allAppsList: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '2px',
+    maxHeight: '430px',
+    overflowY: 'auto',
+  },
+  footer: {
+    height: '52px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingLeft: '20px',
+    paddingRight: '16px',
+    backgroundColor: 'rgba(232, 236, 244, 0.85)',
+    borderTop: '1px solid rgba(0, 0, 0, 0.06)',
+    flexShrink: 0,
+  },
+  profileButton: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+    padding: '6px 10px',
+    borderRadius: tokens.borderRadiusMedium,
+    border: 'none',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: 'rgba(255, 255, 255, 0.7)',
+    },
+  },
+  powerButton: {
+    width: '36px',
+    height: '36px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: tokens.borderRadiusMedium,
+    border: 'none',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    color: tokens.colorNeutralForeground1,
+    ':hover': {
+      backgroundColor: 'rgba(255, 255, 255, 0.7)',
+    },
+  },
+});
+
+const RECOMMENDED_IDS: OpnModuleId[] = [
+  'dashboard',
+  'system',
+  'network',
+  'security',
+];
+
+export function StartMenu({
+  menuRef,
+  username = 'Administrator',
+  desktopShortcutIds,
+  pinnedModules,
+  onSelectModule,
+  onSendToDesktop,
+  onPinToTaskbar,
+  onSwitchUser,
+  onPowerAction,
+}: StartMenuProps) {
+  const styles = useStyles();
+  const [search, setSearch] = useState('');
+  const [showAllApps, setShowAllApps] = useState(false);
+  const [pendingPowerAction, setPendingPowerAction] = useState<
+    'restart' | 'shutdown' | null
+  >(null);
+
+  const query = search.trim().toLowerCase();
+  const isSearching = query.length > 0;
+
+  const filteredModules = useMemo(() => {
+    const base = [...OPN_MODULES].sort((a, b) =>
+      a.title.localeCompare(b.title, 'pt-BR')
+    );
+    if (!query) {
+      return base;
+    }
+    return base.filter(
+      (mod) =>
+        mod.title.toLowerCase().includes(query) ||
+        mod.description.toLowerCase().includes(query)
+    );
+  }, [query]);
+
+  const recommendedModules = useMemo(
+    () =>
+      RECOMMENDED_IDS.map((id) => OPN_MODULES.find((m) => m.id === id)).filter(
+        (m): m is OpnModuleDefinition => Boolean(m)
+      ),
+    []
+  );
+
+  function wrapWithContextMenu(mod: OpnModuleDefinition, trigger: ReactElement) {
+    const isOnDesktop = desktopShortcutIds.includes(mod.id);
+    const isPinned = pinnedModules.includes(mod.id);
+
+    return (
+      <Menu key={mod.id} openOnContext>
+        <MenuTrigger disableButtonEnhancement>{trigger}</MenuTrigger>
+        <MenuPopover>
+          <MenuList>
+            <MenuItem
+              icon={<Desktop20Regular />}
+              disabled={isOnDesktop}
+              onClick={() => onSendToDesktop(mod.id)}
+            >
+              {isOnDesktop
+                ? 'Já está na área de trabalho'
+                : 'Enviar para a área de trabalho'}
+            </MenuItem>
+            <MenuItem
+              icon={<Pin20Regular />}
+              disabled={isPinned}
+              onClick={() => onPinToTaskbar(mod.id)}
+            >
+              {isPinned
+                ? 'Já fixado na barra de tarefas'
+                : 'Fixar na barra de tarefas'}
+            </MenuItem>
+          </MenuList>
+        </MenuPopover>
+      </Menu>
+    );
+  }
+
+  return (
+    <div
+      ref={menuRef}
+      className={styles.container}
+      role="menu"
+      aria-label="Menu Iniciar OPNServer"
+      onClick={(event) => event.stopPropagation()}
+    >
+      <div className={styles.body}>
+        <Input
+          className={styles.searchInput}
+          appearance="outline"
+          contentBefore={<Search20Regular />}
+          placeholder="Digite aqui para pesquisar"
+          value={search}
+          onChange={(_, data) => setSearch(data.value)}
+          autoFocus
+        />
+
+        {isSearching || showAllApps ? (
+          <>
+            <div className={styles.sectionHeader}>
+              <Text weight="semibold" size={300}>
+                {isSearching ? 'Resultados' : 'Todos os aplicativos'}
+              </Text>
+              {!isSearching && (
+                <Button
+                  size="small"
+                  appearance="subtle"
+                  icon={<ChevronLeft16Regular />}
+                  onClick={() => setShowAllApps(false)}
+                >
+                  Voltar
+                </Button>
+              )}
+            </div>
+
+            <div className={styles.allAppsList}>
+              {filteredModules.map((mod) =>
+                wrapWithContextMenu(
+                  mod,
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.recommendedItem}
+                    onClick={() => onSelectModule(mod.id)}
+                  >
+                    <ModuleIcon module={mod} size={24} />
+                    <div className={styles.recommendedText}>
+                      <Text weight="semibold" size={200}>
+                        {mod.title}
+                      </Text>
+                      <Text size={100} className={styles.recommendedDesc}>
+                        {mod.description}
+                      </Text>
+                    </div>
+                  </button>
+                )
+              )}
+              {filteredModules.length === 0 && (
+                <Text
+                  size={200}
+                  style={{
+                    padding: tokens.spacingVerticalM,
+                    textAlign: 'center',
+                    color: tokens.colorNeutralForeground3,
+                  }}
+                >
+                  Nenhum módulo encontrado.
+                </Text>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            <div className={styles.sectionHeader}>
+              <Text weight="semibold" size={300}>
+                Fixados
+              </Text>
+              <Button
+                size="small"
+                appearance="outline"
+                icon={<ChevronRight16Regular />}
+                iconPosition="after"
+                onClick={() => setShowAllApps(true)}
+              >
+                Todos os aplicativos
+              </Button>
+            </div>
+
+            <div className={styles.pinnedGrid}>
+              {OPN_MODULES.map((mod) =>
+                wrapWithContextMenu(
+                  mod,
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.pinnedTile}
+                    onClick={() => onSelectModule(mod.id)}
+                  >
+                    <ModuleIcon module={mod} size={36} />
+                    <span className={styles.tileLabel}>{mod.title}</span>
+                  </button>
+                )
+              )}
+            </div>
+
+            <div className={styles.sectionHeader}>
+              <Text weight="semibold" size={300}>
+                Acesso rápido
+              </Text>
+            </div>
+
+            <div className={styles.recommendedGrid}>
+              {recommendedModules.map((mod) =>
+                wrapWithContextMenu(
+                  mod,
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={styles.recommendedItem}
+                    onClick={() => onSelectModule(mod.id)}
+                  >
+                    <ModuleIcon module={mod} size={24} />
+                    <div className={styles.recommendedText}>
+                      <Text weight="semibold" size={200}>
+                        {mod.title}
+                      </Text>
+                      <Text size={100} className={styles.recommendedDesc}>
+                        {mod.description}
+                      </Text>
+                    </div>
+                  </button>
+                )
+              )}
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className={styles.footer}>
+        <Menu>
+          <MenuTrigger disableButtonEnhancement>
+            <button
+              type="button"
+              className={styles.profileButton}
+              aria-label="Opções do usuário"
+            >
+              <Avatar name={username} size={28} color="brand" />
+              <Text size={200} weight="semibold">
+                {username}
+              </Text>
+            </button>
+          </MenuTrigger>
+          <MenuPopover>
+            <MenuList>
+              <MenuItem
+                icon={<PersonSwap20Regular />}
+                onClick={() => onSwitchUser?.()}
+              >
+                Trocar usuário
+              </MenuItem>
+              <MenuItem
+                icon={<SignOut20Regular />}
+                onClick={() => onSwitchUser?.()}
+              >
+                Sair da sessão
+              </MenuItem>
+            </MenuList>
+          </MenuPopover>
+        </Menu>
+
+        <Menu>
+          <MenuTrigger disableButtonEnhancement>
+            <button
+              type="button"
+              className={styles.powerButton}
+              aria-label="Opções de energia do servidor"
+              title="Desligar ou reiniciar servidor"
+            >
+              <Power20Regular />
+            </button>
+          </MenuTrigger>
+          <MenuPopover>
+            <MenuList>
+              <MenuItem
+                icon={<ArrowClockwise20Regular />}
+                onClick={() => setPendingPowerAction('restart')}
+              >
+                Reiniciar servidor
+              </MenuItem>
+              <MenuItem
+                icon={<Power20Regular />}
+                onClick={() => setPendingPowerAction('shutdown')}
+              >
+                Desligar servidor
+              </MenuItem>
+            </MenuList>
+          </MenuPopover>
+        </Menu>
+      </div>
+
+      <Dialog
+        open={pendingPowerAction !== null}
+        onOpenChange={(_, data) => {
+          if (!data.open) {
+            setPendingPowerAction(null);
+          }
+        }}
+      >
+        <DialogSurface onClick={(event) => event.stopPropagation()}>
+          <DialogBody>
+            <DialogTitle>
+              {pendingPowerAction === 'shutdown'
+                ? 'Confirmar desligamento do servidor'
+                : 'Confirmar reinicialização do servidor'}
+            </DialogTitle>
+            <DialogContent>
+              {pendingPowerAction === 'shutdown'
+                ? 'Esta operação encerrará os serviços do OPNServer e desligará o servidor Ubuntu Server 26.04.'
+                : 'Esta operação reiniciará o servidor Ubuntu Server 26.04 e interromperá temporariamente os serviços.'}
+            </DialogContent>
+            <DialogActions>
+              <Button
+                appearance="secondary"
+                onClick={() => setPendingPowerAction(null)}
+              >
+                Cancelar
+              </Button>
+              <Button
+                appearance="primary"
+                onClick={() => {
+                  if (pendingPowerAction) {
+                    onPowerAction?.(pendingPowerAction);
+                  }
+                  setPendingPowerAction(null);
+                }}
+              >
+                Confirmar
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </div>
+  );
+}
