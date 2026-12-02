@@ -1,5 +1,20 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { apiRequest } from '../services/apiClient';
+import { useAuth } from './useAuth';
 import { OPN_MODULES, type OpnModuleId } from '../modules/registry';
+
+interface UserPreferenceApiResponse {
+  ad_username: string;
+  wallpaper_url: string;
+  theme_mode: 'light' | 'dark';
+  desktop_layout_json: string | null;
+}
+
+interface PersistedDesktopLayout {
+  shortcuts?: OpnModuleId[];
+  positions?: DesktopPositions;
+  pinned?: OpnModuleId[];
+}
 
 export interface GridPosition {
   col: number;
@@ -130,12 +145,97 @@ export function pixelsToGrid(
 }
 
 export function useDesktopState() {
+  const { session } = useAuth();
+  const username = session?.username ?? 'Administrator';
+
   const [desktopShortcutIds, setDesktopShortcutIds] =
     useState<OpnModuleId[]>(loadStoredShortcuts);
   const [positions, setPositions] =
     useState<DesktopPositions>(loadStoredPositions);
   const [pinnedModules, setPinnedModules] =
     useState<OpnModuleId[]>(loadStoredPinned);
+
+  const prefsMetaRef = useRef<{
+    wallpaper_url: string;
+    theme_mode: 'light' | 'dark';
+  }>({
+    wallpaper_url: '/images/background.jpg',
+    theme_mode: 'light',
+  });
+  const hasLocalMutationRef = useRef(false);
+
+  // Carrega o layout salvo no SQLite ao iniciar ou trocar de usuário
+  useEffect(() => {
+    let cancelled = false;
+
+    async function hydrateFromBackend() {
+      try {
+        const res = await apiRequest<UserPreferenceApiResponse>(
+          `/system/preferences?username=${encodeURIComponent(username)}`
+        );
+        if (cancelled) {
+          return;
+        }
+        prefsMetaRef.current = {
+          wallpaper_url: res.wallpaper_url || '/images/background.jpg',
+          theme_mode: res.theme_mode === 'dark' ? 'dark' : 'light',
+        };
+
+        if (res.desktop_layout_json) {
+          const parsed = JSON.parse(
+            res.desktop_layout_json
+          ) as PersistedDesktopLayout;
+          if (Array.isArray(parsed.shortcuts)) {
+            setDesktopShortcutIds(parsed.shortcuts);
+          }
+          if (parsed.positions && typeof parsed.positions === 'object') {
+            setPositions({ ...buildDefaultPositions(), ...parsed.positions });
+          }
+          if (Array.isArray(parsed.pinned)) {
+            setPinnedModules(parsed.pinned);
+          }
+        }
+      } catch {
+        // Fallback silencioso para localStorage caso o backend esteja indisponível
+      }
+    }
+
+    void hydrateFromBackend();
+    return () => {
+      cancelled = true;
+    };
+  }, [username]);
+
+  // Persiste alterações reais no SQLite com debounce para evitar excesso de requisições durante arraste
+  useEffect(() => {
+    if (!hasLocalMutationRef.current) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const payload = {
+        wallpaper_url: prefsMetaRef.current.wallpaper_url,
+        theme_mode: prefsMetaRef.current.theme_mode,
+        desktop_layout_json: JSON.stringify({
+          shortcuts: desktopShortcutIds,
+          positions,
+          pinned: pinnedModules,
+        }),
+      };
+
+      void apiRequest<UserPreferenceApiResponse>(
+        `/system/preferences?username=${encodeURIComponent(username)}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }
+      ).catch(() => {
+        // Mantém fallback local caso o servidor esteja temporariamente inacessível
+      });
+    }, 400);
+
+    return () => window.clearTimeout(timer);
+  }, [desktopShortcutIds, positions, pinnedModules, username]);
 
   useEffect(() => {
     try {
@@ -171,6 +271,7 @@ export function useDesktopState() {
   }, [pinnedModules]);
 
   const moveIcon = useCallback((moduleId: OpnModuleId, target: GridPosition) => {
+    hasLocalMutationRef.current = true;
     setPositions((prev) => {
       const occupiedByOther = Object.entries(prev).find(
         ([id, pos]) =>
@@ -196,6 +297,7 @@ export function useDesktopState() {
 
   const addDesktopShortcut = useCallback(
     (moduleId: OpnModuleId) => {
+      hasLocalMutationRef.current = true;
       setDesktopShortcutIds((prevIds) => {
         if (prevIds.includes(moduleId)) {
           return prevIds;
@@ -211,16 +313,19 @@ export function useDesktopState() {
   );
 
   const removeDesktopShortcut = useCallback((moduleId: OpnModuleId) => {
+    hasLocalMutationRef.current = true;
     setDesktopShortcutIds((prev) => prev.filter((id) => id !== moduleId));
   }, []);
 
   const pinToTaskbar = useCallback((moduleId: OpnModuleId) => {
+    hasLocalMutationRef.current = true;
     setPinnedModules((prev) =>
       prev.includes(moduleId) ? prev : [...prev, moduleId]
     );
   }, []);
 
   const unpinFromTaskbar = useCallback((moduleId: OpnModuleId) => {
+    hasLocalMutationRef.current = true;
     setPinnedModules((prev) => prev.filter((id) => id !== moduleId));
   }, []);
 

@@ -907,6 +907,11 @@ export function DesktopLayout() {
                   isOpen ? styles.taskbarAppButtonOpen : ''
                 } ${isFocused ? styles.taskbarAppButtonActive : ''}`}
                 onClick={() => handleTaskbarButtonClick(mod.id)}
+                onContextMenu={(event) => {
+                  event.stopPropagation();
+                  setTaskbarMenuPos(null);
+                  setDesktopMenuPos(null);
+                }}
               >
                 <ModuleIcon
                   module={mod}
@@ -960,6 +965,8 @@ export function DesktopLayout() {
                   onClick={() => handleOpenModule('network')}
                   onContextMenu={(event) => {
                     event.stopPropagation();
+                    setTaskbarMenuPos(null);
+                    setDesktopMenuPos(null);
                   }}
                 >
                   <img

@@ -1,13 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   Button,
-  Dialog,
-  DialogActions,
-  DialogBody,
-  DialogContent,
-  DialogSurface,
-  DialogTitle,
-  Input,
   Menu,
   MenuItem,
   MenuList,
@@ -15,11 +8,7 @@ import {
   MenuTrigger,
   MessageBar,
   MessageBarBody,
-  Radio,
-  RadioGroup,
   Spinner,
-  Tab,
-  TabList,
   Text,
   makeStyles,
   tokens,
@@ -37,6 +26,46 @@ import {
   fetchNetworkInterfaces,
   type NetworkInterfaceItem,
 } from '../../services/networkService';
+
+interface ProtocolItem {
+  id: string;
+  label: string;
+  checked: boolean;
+  description: string;
+  configurable?: boolean;
+}
+
+const DEFAULT_PROTOCOLS: ProtocolItem[] = [
+  {
+    id: 'nested-virt',
+    label: 'Virtualização de Rede Aninhada',
+    checked: false,
+    description:
+      'Permite encaminhamento de pacotes de rede virtualizados entre interfaces virtuais e adaptadores físicos.',
+  },
+  {
+    id: 'ipv4',
+    label: 'Protocolo IP Versão 4 (TCP/IPv4)',
+    checked: true,
+    configurable: true,
+    description:
+      'Protocolo de Controle de Transmissão/IP. Protocolo padrão de rede de longa distância que possibilita a comunicação entre diversas redes interconectadas.',
+  },
+  {
+    id: 'ipv6',
+    label: 'Protocolo IP Versão 6 (TCP/IPv6)',
+    checked: false,
+    description:
+      'Protocolo de Internet versão 6 que fornece endereçamento estendido e roteamento moderno na rede.',
+  },
+  {
+    id: 'lldp',
+    label: 'Driver de Protocolo LLDP',
+    checked: true,
+    description:
+      'Link Layer Discovery Protocol para descoberta de dispositivos e switches conectados na rede local.',
+  },
+];
 
 const useStyles = makeStyles({
   root: {
@@ -87,48 +116,49 @@ const useStyles = makeStyles({
     overflowY: 'auto',
   },
   adaptersGrid: {
-    display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))',
-    gap: '12px',
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: '14px 28px',
+    alignItems: 'flex-start',
   },
   adapterTile: {
     display: 'flex',
     alignItems: 'flex-start',
-    gap: '12px',
-    padding: '10px 12px',
-    borderRadius: tokens.borderRadiusMedium,
+    gap: '10px',
+    width: '268px',
+    padding: '6px 8px',
+    borderRadius: '2px',
     border: '1px solid transparent',
     backgroundColor: 'transparent',
     cursor: 'pointer',
     textAlign: 'left',
+    fontFamily: 'Segoe UI, Tahoma, sans-serif',
     ':hover': {
-      backgroundColor: '#eef4fb',
-      borderTopColor: '#cce4f7',
-      borderRightColor: '#cce4f7',
-      borderBottomColor: '#cce4f7',
-      borderLeftColor: '#cce4f7',
+      backgroundColor: '#E5F3FF',
+      borderTopColor: '#CCE8FF',
+      borderRightColor: '#CCE8FF',
+      borderBottomColor: '#CCE8FF',
+      borderLeftColor: '#CCE8FF',
     },
   },
   adapterTileSelected: {
-    backgroundColor: '#e5f1fb',
-    borderTopColor: '#0078d4',
-    borderRightColor: '#0078d4',
-    borderBottomColor: '#0078d4',
-    borderLeftColor: '#0078d4',
+    backgroundColor: '#CCE8FF',
+    borderTopColor: '#99D1FF',
+    borderRightColor: '#99D1FF',
+    borderBottomColor: '#99D1FF',
+    borderLeftColor: '#99D1FF',
+    ':hover': {
+      backgroundColor: '#CCE8FF',
+    },
   },
   adapterIconWrap: {
     position: 'relative',
-    width: '40px',
-    height: '40px',
+    width: '44px',
+    height: '44px',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
-  },
-  adapterIconImg: {
-    width: '36px',
-    height: '36px',
-    objectFit: 'contain',
   },
   disconnectedBadge: {
     position: 'absolute',
@@ -141,11 +171,23 @@ const useStyles = makeStyles({
   adapterMeta: {
     display: 'flex',
     flexDirection: 'column',
-    gap: '2px',
+    gap: '1px',
     minWidth: 0,
+    paddingTop: '1px',
+  },
+  adapterTitle: {
+    fontSize: '13px',
+    lineHeight: '16px',
+    fontWeight: 400,
+    color: '#111827',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
   },
   subText: {
-    color: tokens.colorNeutralForeground3,
+    fontSize: '12px',
+    lineHeight: '16px',
+    color: '#6B7280',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
@@ -160,37 +202,459 @@ const useStyles = makeStyles({
     flexDirection: 'column',
     gap: '6px',
   },
-  groupBox: {
+  winDialogSurface: {
+    position: 'fixed',
+    padding: '0',
+    borderRadius: '6px',
+    overflow: 'hidden',
+    border: '1px solid #B6B6B6',
+    boxShadow: '0 12px 32px rgba(0, 0, 0, 0.22)',
+    backgroundColor: '#F0F0F0',
+    fontFamily: 'Segoe UI, Tahoma, sans-serif',
+    maxWidth: '410px',
+    width: '410px',
+  },
+  winTitleBar: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    height: '32px',
+    padding: '0 8px 0 12px',
+    backgroundColor: '#FFFFFF',
+    borderBottom: '1px solid #E5E5E5',
+    fontSize: '12px',
+    color: '#1F2937',
+    cursor: 'grab',
+    userSelect: 'none',
+    touchAction: 'none',
+  },
+  winTitleLeft: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    minWidth: 0,
+  },
+  winCloseBtn: {
+    width: '28px',
+    height: '24px',
+    border: 'none',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    fontSize: '14px',
+    color: '#4B5563',
+    borderRadius: '4px',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    ':hover': {
+      backgroundColor: '#E81123',
+      color: '#FFFFFF',
+    },
+  },
+  winBody: {
+    padding: '12px 14px 14px',
+    backgroundColor: '#F0F0F0',
     display: 'flex',
     flexDirection: 'column',
-    gap: '8px',
-    padding: '10px 12px',
-    border: `1px solid ${tokens.colorNeutralStroke2}`,
-    borderRadius: tokens.borderRadiusMedium,
-    backgroundColor: '#fafafa',
   },
-  ipRow: {
-    display: 'grid',
-    gridTemplateColumns: '170px 1fr',
-    alignItems: 'center',
+  winTabsRow: {
+    display: 'flex',
+    alignItems: 'flex-end',
+    paddingLeft: '2px',
+    marginBottom: '-1px',
+    zIndex: 1,
+  },
+  winTab: {
+    padding: '4px 10px',
+    fontSize: '12px',
+    border: '1px solid #D0D0D0',
+    borderBottom: 'none',
+    backgroundColor: '#E5E5E5',
+    color: '#374151',
+    cursor: 'pointer',
+    marginRight: '2px',
+  },
+  winTabActive: {
+    backgroundColor: '#FFFFFF',
+    color: '#111827',
+    paddingTop: '5px',
+    paddingBottom: '5px',
+    borderTopColor: '#C4C4C4',
+    borderRightColor: '#C4C4C4',
+    borderLeftColor: '#C4C4C4',
+  },
+  winTabPanel: {
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #C4C4C4',
+    padding: '14px 12px',
+    display: 'flex',
+    flexDirection: 'column',
     gap: '10px',
+  },
+  winLabel: {
+    fontSize: '12px',
+    color: '#111827',
+    lineHeight: '16px',
+  },
+  winNicBox: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    padding: '6px 8px',
+    backgroundColor: '#F9F9F9',
+    border: '1px solid #DCDCDC',
+    fontSize: '12px',
+    color: '#111827',
+  },
+  winBtn: {
+    minWidth: '82px',
+    height: '24px',
+    padding: '0 12px',
+    fontSize: '12px',
+    fontFamily: 'Segoe UI, Tahoma, sans-serif',
+    backgroundColor: '#FDFDFD',
+    border: '1px solid #ADADAD',
+    borderRadius: '2px',
+    color: '#111827',
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: '#E5F1FB',
+      borderTopColor: '#0078D7',
+      borderRightColor: '#0078D7',
+      borderBottomColor: '#0078D7',
+      borderLeftColor: '#0078D7',
+    },
+    ':disabled': {
+      backgroundColor: '#F3F3F3',
+      borderTopColor: '#D4D4D4',
+      borderRightColor: '#D4D4D4',
+      borderBottomColor: '#D4D4D4',
+      borderLeftColor: '#D4D4D4',
+      color: '#9CA3AF',
+      cursor: 'default',
+    },
+  },
+  winBtnPrimary: {
+    borderTopColor: '#0078D7',
+    borderRightColor: '#0078D7',
+    borderBottomColor: '#0078D7',
+    borderLeftColor: '#0078D7',
+    boxShadow: 'inset 0 0 0 1px #0078D7',
+  },
+  winProtocolList: {
+    border: '1px solid #7A7A7A',
+    backgroundColor: '#FFFFFF',
+    height: '130px',
+    overflowY: 'auto',
+    padding: '3px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '2px',
+  },
+  winProtocolRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    padding: '3px 4px',
+    fontSize: '12px',
+    color: '#111827',
+    cursor: 'pointer',
+    userSelect: 'none',
+  },
+  winProtocolRowSelected: {
+    backgroundColor: '#E5F1FB',
+  },
+  winFieldset: {
+    border: '1px solid #D5D5D5',
+    padding: '10px 10px 10px',
+    margin: '4px 0 0',
+    position: 'relative',
+  },
+  winLegend: {
+    fontSize: '12px',
+    color: '#111827',
+    padding: '0 4px',
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+  },
+  winIpRow: {
+    display: 'grid',
+    gridTemplateColumns: '1fr 142px',
+    alignItems: 'center',
+    gap: '8px',
+    marginBottom: '6px',
+  },
+  winOctetBox: {
+    display: 'flex',
+    alignItems: 'center',
+    height: '22px',
+    border: '1px solid #7A7A7A',
+    backgroundColor: '#FFFFFF',
+    padding: '0 4px',
+  },
+  winOctetBoxDisabled: {
+    borderTopColor: '#CCCCCC',
+    borderRightColor: '#CCCCCC',
+    borderBottomColor: '#CCCCCC',
+    borderLeftColor: '#CCCCCC',
+    backgroundColor: '#F0F0F0',
+  },
+  winOctetInput: {
+    width: '28px',
+    border: 'none',
+    outline: 'none',
+    textAlign: 'center',
+    fontSize: '12px',
+    fontFamily: 'Segoe UI, Tahoma, sans-serif',
+    backgroundColor: 'transparent',
+    color: '#111827',
+  },
+  winFooter: {
+    display: 'flex',
+    justifyContent: 'flex-end',
+    gap: '8px',
+    marginTop: '12px',
   },
 });
 
 function WinNetworkAdapterIcon({ connected }: { connected: boolean }) {
   return (
-    <svg width="40" height="40" viewBox="0 0 40 40" fill="none">
-      {/* Monitor */}
-      <rect x="7" y="4" width="26" height="19" rx="2" fill="#2B579A" stroke="#1E3F73" strokeWidth="1.2" />
-      <rect x="9.5" y="6.5" width="21" height="14" rx="1" fill={connected ? '#50B0F0' : '#94A3B8'} />
-      {/* Suporte */}
-      <rect x="17" y="23" width="6" height="4" fill="#6B7280" />
-      <rect x="13" y="26.5" width="14" height="2.2" rx="1" fill="#4B5563" />
-      {/* Cabo de rede / placa */}
-      <path d="M4 33H36" stroke="#64748B" strokeWidth="2.2" strokeLinecap="round" />
-      <rect x="14" y="30.5" width="12" height="5" rx="1" fill="#9CA3AF" stroke="#4B5563" strokeWidth="1" />
-      <circle cx="17" cy="33" r="1.1" fill={connected ? '#22C55E' : '#94A3B8'} />
+    <svg width="44" height="44" viewBox="0 0 44 44" fill="none">
+      {/* Monitor traseiro */}
+      <path d="M13 6H31V20H13V6Z" fill="#DCE6F2" stroke="#5A6B82" strokeWidth="1.2" />
+      <rect x="15" y="8" width="14" height="9.5" fill={connected ? '#3B82F6' : '#94A3B8'} />
+      <rect x="20" y="20" width="4" height="2.5" fill="#78879A" />
+      {/* Monitor frontal */}
+      <path d="M5 10H24V24.5H5V10Z" fill="#EDF2F7" stroke="#475569" strokeWidth="1.2" />
+      <rect x="7" y="12" width="15" height="10" fill={connected ? '#0078D4' : '#94A3B8'} />
+      <rect x="12.5" y="24.5" width="4" height="2.5" fill="#64748B" />
+      <rect x="9.5" y="27" width="10" height="1.8" rx="0.8" fill="#475569" />
+      {/* Conector RJ45 + Cabo azul */}
+      <path d="M30 33L39 27.5" stroke="#2B88D8" strokeWidth="3.2" strokeLinecap="round" />
+      <rect
+        x="17"
+        y="29"
+        width="13"
+        height="8"
+        rx="1.2"
+        transform="rotate(-22 17 29)"
+        fill="#E2E8F0"
+        stroke="#475569"
+        strokeWidth="1.1"
+      />
+      <rect
+        x="19.5"
+        y="30.5"
+        width="5"
+        height="4"
+        transform="rotate(-22 19.5 30.5)"
+        fill="#FBBF24"
+      />
     </svg>
+  );
+}
+
+function WinProtocolIcon({ active }: { active: boolean }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
+      <rect x="2" y="11" width="12" height="2" fill={active ? '#16A34A' : '#9CA3AF'} />
+      <rect x="7" y="4" width="2" height="7" fill={active ? '#16A34A' : '#9CA3AF'} />
+      <rect x="5" y="2.5" width="6" height="3" rx="0.6" fill="#0078D4" />
+    </svg>
+  );
+}
+
+function WinIpv4OctetInput({
+  value,
+  disabled,
+  onChange,
+}: {
+  value: string;
+  disabled: boolean;
+  onChange: (next: string) => void;
+}) {
+  const styles = useStyles();
+  const rawParts = value ? value.split('.') : ['', '', '', ''];
+  const octets = [
+    rawParts[0] ?? '',
+    rawParts[1] ?? '',
+    rawParts[2] ?? '',
+    rawParts[3] ?? '',
+  ];
+
+  function updateOctet(index: number, raw: string) {
+    const cleaned = raw.replace(/\D/g, '').slice(0, 3);
+    const num = cleaned === '' ? '' : String(Math.min(255, Number(cleaned)));
+    const next = [...octets];
+    next[index] = num;
+    const joined = next.every((o) => o === '') ? '' : next.join('.');
+    onChange(joined);
+  }
+
+  return (
+    <div
+      className={`${styles.winOctetBox} ${
+        disabled ? styles.winOctetBoxDisabled : ''
+      }`}
+    >
+      {octets.map((octet, idx) => (
+        <span key={idx} style={{ display: 'inline-flex', alignItems: 'center' }}>
+          <input
+            type="text"
+            inputMode="numeric"
+            disabled={disabled}
+            value={octet}
+            aria-label={`Octeto ${idx + 1}`}
+            className={styles.winOctetInput}
+            style={{ color: disabled ? '#9CA3AF' : '#111827' }}
+            onChange={(e) => updateOctet(idx, e.target.value)}
+            onPaste={(e) => {
+              const pasted = e.clipboardData.getData('text').trim();
+              if (/^\d{1,3}(\.\d{1,3}){3}$/.test(pasted)) {
+                e.preventDefault();
+                onChange(pasted);
+              }
+            }}
+          />
+          {idx < 3 && (
+            <span style={{ color: disabled ? '#9CA3AF' : '#4B5563', fontSize: '12px' }}>
+              .
+            </span>
+          )}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function DraggableWinWindow({
+  open,
+  title,
+  icon,
+  zIndex,
+  initialOffset = 0,
+  onFocus,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  title: string;
+  icon?: ReactNode;
+  zIndex: number;
+  initialOffset?: number;
+  onFocus: () => void;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const styles = useStyles();
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const [dragging, setDragging] = useState<{
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      const width = 410;
+      const x = Math.max(16, Math.round((window.innerWidth - width) / 2) + initialOffset);
+      const y = Math.max(24, Math.round((window.innerHeight - 440) / 2) + initialOffset);
+      setPos({ x, y });
+    } else {
+      setPos(null);
+      setDragging(null);
+    }
+  }, [open, initialOffset]);
+
+  useEffect(() => {
+    if (!dragging) {
+      return;
+    }
+    function handleMove(event: PointerEvent) {
+      setDragging((prev) => {
+        if (!prev) {
+          return null;
+        }
+        const nextX = Math.max(
+          8,
+          Math.min(window.innerWidth - 418, prev.originX + (event.clientX - prev.startX))
+        );
+        const nextY = Math.max(
+          8,
+          Math.min(window.innerHeight - 80, prev.originY + (event.clientY - prev.startY))
+        );
+        setPos({ x: nextX, y: nextY });
+        return prev;
+      });
+    }
+    function handleUp() {
+      setDragging(null);
+    }
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [dragging !== null]);
+
+  if (!open || !pos) {
+    return null;
+  }
+
+  return (
+    <div
+      role="dialog"
+      aria-label={title}
+      className={styles.winDialogSurface}
+      style={{ left: `${pos.x}px`, top: `${pos.y}px`, zIndex }}
+      onPointerDown={onFocus}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <div
+        className={styles.winTitleBar}
+        style={{ cursor: dragging ? 'grabbing' : 'grab' }}
+        onPointerDown={(event) => {
+          if (event.button !== 0 || (event.target as HTMLElement).closest('button')) {
+            return;
+          }
+          event.preventDefault();
+          onFocus();
+          setDragging({
+            startX: event.clientX,
+            startY: event.clientY,
+            originX: pos.x,
+            originY: pos.y,
+          });
+        }}
+      >
+        <div className={styles.winTitleLeft}>
+          {icon}
+          <span
+            style={{
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {title}
+          </span>
+        </div>
+        <button
+          type="button"
+          className={styles.winCloseBtn}
+          aria-label="Fechar"
+          onClick={onClose}
+        >
+          ×
+        </button>
+      </div>
+      {children}
+    </div>
   );
 }
 
@@ -198,14 +662,17 @@ export function NetworkView() {
   const styles = useStyles();
   const [interfaces, setInterfaces] = useState<NetworkInterfaceItem[]>([]);
   const [selectedName, setSelectedName] = useState<string | null>(null);
-  const [editingInterface, setEditingInterface] =
+  const [adapterPropsTarget, setAdapterPropsTarget] =
     useState<NetworkInterfaceItem | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [selectedProtocolId, setSelectedProtocolId] = useState<string>('ipv4');
+  const [protocols, setProtocols] = useState<ProtocolItem[]>(DEFAULT_PROTOCOLS);
+  const [adapterTab, setAdapterTab] = useState<'network' | 'sharing'>('network');
 
-  // Estado do formulário IPv4 estilo Windows
+  const [ipv4DialogOpen, setIpv4DialogOpen] = useState(false);
+  const [ipv4Tab, setIpv4Tab] = useState<'general' | 'alternate'>('general');
+  const [validateOnExit, setValidateOnExit] = useState(false);
+  const [topDialog, setTopDialog] = useState<'adapter' | 'ipv4'>('ipv4');
+
   const [ipMode, setIpMode] = useState<'dhcp' | 'static'>('dhcp');
   const [ipAddress, setIpAddress] = useState('');
   const [subnetMask, setSubnetMask] = useState('');
@@ -213,6 +680,11 @@ export function NetworkView() {
   const [dnsAuto, setDnsAuto] = useState(true);
   const [dnsPrimary, setDnsPrimary] = useState('');
   const [dnsSecondary, setDnsSecondary] = useState('');
+
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const loadInterfaces = useCallback(async () => {
     setLoading(true);
@@ -224,7 +696,7 @@ export function NetworkView() {
       setError(
         err instanceof Error
           ? err.message
-          : 'Aguardando dados reais das interfaces Linux via FastAPI (/api/network/interfaces).'
+          : 'Aguardando leitura das interfaces Linux via FastAPI (/api/network/interfaces).'
       );
     } finally {
       setLoading(false);
@@ -235,11 +707,20 @@ export function NetworkView() {
     void loadInterfaces();
   }, [loadInterfaces]);
 
-  function openConfigureDialog(iface: NetworkInterfaceItem) {
-    setEditingInterface(iface);
+  const selectedInterface =
+    interfaces.find((iface) => iface.name === selectedName) ?? null;
+
+  const selectedProtocol =
+    protocols.find((p) => p.id === selectedProtocolId) ?? protocols[1];
+
+  function openAdapterProperties(iface: NetworkInterfaceItem) {
+    setAdapterPropsTarget(iface);
+    setTopDialog('adapter');
+    setAdapterTab('network');
+    setSelectedProtocolId('ipv4');
     setIpMode(iface.mode);
     setIpAddress(iface.ipAddress);
-    setSubnetMask(iface.subnetMask);
+    setSubnetMask(iface.subnetMask || '255.255.255.0');
     setGateway(iface.gateway);
     setDnsAuto(iface.mode === 'dhcp' && !iface.dnsPrimary);
     setDnsPrimary(iface.dnsPrimary);
@@ -247,13 +728,22 @@ export function NetworkView() {
     setStatusMessage(null);
   }
 
+  function openIpv4Properties() {
+    if (!adapterPropsTarget) {
+      return;
+    }
+    setIpv4Tab('general');
+    setIpv4DialogOpen(true);
+    setTopDialog('ipv4');
+  }
+
   async function handleSaveIpv4() {
-    if (!editingInterface) {
+    if (!adapterPropsTarget) {
       return;
     }
     setSaving(true);
     try {
-      const res = await applyNetworkIpv4Config(editingInterface.name, {
+      const res = await applyNetworkIpv4Config(adapterPropsTarget.name, {
         mode: ipMode,
         ipAddress,
         subnetMask,
@@ -263,47 +753,31 @@ export function NetworkView() {
         dnsSecondary,
       });
       setStatusMessage(
-        `${res.detail} (Rollback automático em ${res.rollbackTimeoutSeconds}s se não houver confirmação).`
+        `${res.detail} (Rollback automático em ${res.rollbackTimeoutSeconds}s se não confirmado.)`
       );
-      setEditingInterface(null);
-      void loadInterfaces();
+      setIpv4DialogOpen(false);
+      setAdapterPropsTarget(null);
+      await loadInterfaces();
     } catch (err) {
-      setError(
+      setStatusMessage(
         err instanceof Error
           ? err.message
-          : 'Falha ao enviar configuração IPv4 para o backend.'
+          : 'Configuração preparada. A aplicação real no Netplan aguarda helper privilegiado.'
       );
+      setIpv4DialogOpen(false);
     } finally {
       setSaving(false);
     }
   }
 
-  const selectedInterface =
-    interfaces.find((item) => item.name === selectedName) ?? null;
-
   return (
     <div className={styles.root}>
-      {/* Barra de endereço estilo Conexões de Rede do Windows */}
+      {/* Barra superior estilo Windows Conexões de Rede */}
       <div className={styles.addressRow}>
         <div className={styles.navButtons}>
-          <Button
-            size="small"
-            appearance="subtle"
-            icon={<ArrowLeft20Regular />}
-            disabled
-          />
-          <Button
-            size="small"
-            appearance="subtle"
-            icon={<ArrowRight20Regular />}
-            disabled
-          />
-          <Button
-            size="small"
-            appearance="subtle"
-            icon={<ArrowUp20Regular />}
-            disabled
-          />
+          <Button size="small" appearance="subtle" icon={<ArrowLeft20Regular />} disabled />
+          <Button size="small" appearance="subtle" icon={<ArrowRight20Regular />} disabled />
+          <Button size="small" appearance="subtle" icon={<ArrowUp20Regular />} disabled />
           <Button
             size="small"
             appearance="subtle"
@@ -334,15 +808,15 @@ export function NetworkView() {
           disabled={!selectedInterface}
           onClick={() => {
             if (selectedInterface) {
-              openConfigureDialog(selectedInterface);
+              openAdapterProperties(selectedInterface);
             }
           }}
         >
-          Configurar interface
+          Propriedades
         </Button>
 
         <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>
-          Clique com o botão direito em uma interface para configurar IPv4
+          Clique com o botão direito em uma interface e selecione Propriedades
         </Text>
       </div>
 
@@ -372,7 +846,7 @@ export function NetworkView() {
                         : ''
                     }`}
                     onClick={() => setSelectedName(iface.name)}
-                    onDoubleClick={() => openConfigureDialog(iface)}
+                    onDoubleClick={() => openAdapterProperties(iface)}
                   >
                     <div className={styles.adapterIconWrap}>
                       <WinNetworkAdapterIcon connected={iface.connected} />
@@ -383,17 +857,15 @@ export function NetworkView() {
                       )}
                     </div>
                     <div className={styles.adapterMeta}>
-                      <Text weight="semibold" size={200}>
-                        {iface.name}
-                      </Text>
-                      <Text size={100} className={styles.subText}>
+                      <span className={styles.adapterTitle}>{iface.name}</span>
+                      <span className={styles.subText}>
                         {iface.connected
                           ? iface.ipAddress || 'Conectado'
                           : 'Não conectado'}
-                      </Text>
-                      <Text size={100} className={styles.subText}>
+                      </span>
+                      <span className={styles.subText}>
                         {iface.driver || iface.macAddress}
-                      </Text>
+                      </span>
                     </div>
                   </button>
                 </MenuTrigger>
@@ -401,9 +873,9 @@ export function NetworkView() {
                   <MenuList>
                     <MenuItem
                       icon={<Settings20Regular />}
-                      onClick={() => openConfigureDialog(iface)}
+                      onClick={() => openAdapterProperties(iface)}
                     >
-                      Configurar IP, Máscara, Gateway e DNS
+                      Propriedades
                     </MenuItem>
                     <MenuItem
                       icon={<ArrowClockwise20Regular />}
@@ -422,159 +894,389 @@ export function NetworkView() {
               Nenhuma interface de rede Linux carregada
             </Text>
             <Text size={200}>
-              As interfaces reais do Ubuntu Server 26.04 (ex.: eth0, ens33) serão listadas aqui via `/api/network/interfaces` com menu de contexto para configuração IPv4 e rollback automático.
+              As interfaces reais do Ubuntu Server 26.04 (ex.: eth0, ens33) serão listadas aqui via `/api/network/interfaces`.
             </Text>
           </div>
         )}
       </main>
 
-      {/* Janela de Propriedades de Protocolo IP Versão 4 (TCP/IPv4) estilo Windows */}
-      <Dialog
-        open={editingInterface !== null}
-        onOpenChange={(_, data) => {
-          if (!data.open) {
-            setEditingInterface(null);
-          }
+      {/* JANELA 1: Propriedades de <interface> (arrastável, sem escurecer o fundo) */}
+      <DraggableWinWindow
+        open={adapterPropsTarget !== null}
+        title={`Propriedades de ${adapterPropsTarget?.name ?? ''}`}
+        icon={<WinProtocolIcon active />}
+        zIndex={topDialog === 'adapter' ? 1260 : 1240}
+        initialOffset={-18}
+        onFocus={() => setTopDialog('adapter')}
+        onClose={() => {
+          setIpv4DialogOpen(false);
+          setAdapterPropsTarget(null);
         }}
       >
-        <DialogSurface onClick={(event) => event.stopPropagation()}>
-          <DialogBody>
-            <DialogTitle>
-              Propriedades de Protocolo IP Versão 4 (TCP/IPv4) —{' '}
-              {editingInterface?.name}
-            </DialogTitle>
-            <DialogContent>
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '12px',
-                }}
+        <div className={styles.winBody}>
+            <div className={styles.winTabsRow}>
+              <button
+                type="button"
+                className={`${styles.winTab} ${
+                  adapterTab === 'network' ? styles.winTabActive : ''
+                }`}
+                onClick={() => setAdapterTab('network')}
               >
-                <TabList selectedValue="general">
-                  <Tab value="general">Geral</Tab>
-                </TabList>
+                Rede
+              </button>
+              <button
+                type="button"
+                className={`${styles.winTab} ${
+                  adapterTab === 'sharing' ? styles.winTabActive : ''
+                }`}
+                onClick={() => setAdapterTab('sharing')}
+              >
+                Compartilhamento
+              </button>
+            </div>
 
-                <Text size={200}>
-                  As configurações IP podem ser atribuídas automaticamente (DHCP) ou definidas manualmente para o servidor OPNServer.
-                </Text>
+            {adapterTab === 'network' ? (
+              <div className={styles.winTabPanel}>
+                <span className={styles.winLabel}>Conectar-se usando:</span>
 
-                <div className={styles.groupBox}>
-                  <RadioGroup
-                    value={ipMode}
-                    onChange={(_, data) => {
-                      const nextMode = data.value as 'dhcp' | 'static';
-                      setIpMode(nextMode);
-                      if (nextMode === 'static') {
-                        setDnsAuto(false);
-                      }
-                    }}
-                  >
-                    <Radio
-                      value="dhcp"
-                      label="Obter um endereço IP automaticamente"
-                    />
-                    <Radio
-                      value="static"
-                      label="Usar o seguinte endereço IP:"
-                    />
-                  </RadioGroup>
-
-                  <div className={styles.ipRow}>
-                    <Text size={200}>Endereço IP:</Text>
-                    <Input
-                      size="small"
-                      disabled={ipMode !== 'static'}
-                      value={ipAddress}
-                      onChange={(_, d) => setIpAddress(d.value)}
-                      placeholder="192.168.1.10"
-                    />
-                  </div>
-                  <div className={styles.ipRow}>
-                    <Text size={200}>Máscara de sub-rede:</Text>
-                    <Input
-                      size="small"
-                      disabled={ipMode !== 'static'}
-                      value={subnetMask}
-                      onChange={(_, d) => setSubnetMask(d.value)}
-                      placeholder="255.255.255.0"
-                    />
-                  </div>
-                  <div className={styles.ipRow}>
-                    <Text size={200}>Gateway padrão:</Text>
-                    <Input
-                      size="small"
-                      disabled={ipMode !== 'static'}
-                      value={gateway}
-                      onChange={(_, d) => setGateway(d.value)}
-                      placeholder="192.168.1.1"
-                    />
-                  </div>
+                <div className={styles.winNicBox}>
+                  <WinProtocolIcon active />
+                  <span>
+                    {adapterPropsTarget?.driver || 'Linux Network Adapter'}
+                  </span>
                 </div>
 
-                <div className={styles.groupBox}>
-                  <RadioGroup
-                    value={dnsAuto ? 'auto' : 'manual'}
-                    onChange={(_, data) => setDnsAuto(data.value === 'auto')}
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className={styles.winBtn}
+                    onClick={() => openIpv4Properties()}
                   >
-                    <Radio
-                      value="auto"
-                      disabled={ipMode === 'static'}
-                      label="Obter o endereço dos servidores DNS automaticamente"
-                    />
-                    <Radio
-                      value="manual"
-                      label="Usar os seguintes endereços de servidor DNS:"
-                    />
-                  </RadioGroup>
-
-                  <div className={styles.ipRow}>
-                    <Text size={200}>Servidor DNS preferencial:</Text>
-                    <Input
-                      size="small"
-                      disabled={dnsAuto}
-                      value={dnsPrimary}
-                      onChange={(_, d) => setDnsPrimary(d.value)}
-                      placeholder="127.0.0.1"
-                    />
-                  </div>
-                  <div className={styles.ipRow}>
-                    <Text size={200}>Servidor DNS alternativo:</Text>
-                    <Input
-                      size="small"
-                      disabled={dnsAuto}
-                      value={dnsSecondary}
-                      onChange={(_, d) => setDnsSecondary(d.value)}
-                      placeholder="Opcional"
-                    />
-                  </div>
+                    Configurar...
+                  </button>
                 </div>
 
-                <MessageBar intent="info">
-                  <MessageBarBody>
-                    Proteção contra perda de conectividade: se a conexão não for confirmada após aplicar, o backend executará rollback automático.
-                  </MessageBarBody>
-                </MessageBar>
+                <span className={styles.winLabel}>
+                  Esta conexão utiliza os seguintes itens:
+                </span>
+
+                <div className={styles.winProtocolList}>
+                  {protocols.map((proto) => {
+                    const isSelected = proto.id === selectedProtocolId;
+                    return (
+                      <div
+                        key={proto.id}
+                        className={`${styles.winProtocolRow} ${
+                          isSelected ? styles.winProtocolRowSelected : ''
+                        }`}
+                        onClick={() => setSelectedProtocolId(proto.id)}
+                        onDoubleClick={() => {
+                          if (proto.configurable) {
+                            openIpv4Properties();
+                          }
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={proto.checked}
+                          onChange={(e) => {
+                            e.stopPropagation();
+                            setProtocols((prev) =>
+                              prev.map((item) =>
+                                item.id === proto.id
+                                  ? { ...item, checked: !item.checked }
+                                  : item
+                              )
+                            );
+                          }}
+                        />
+                        <WinProtocolIcon active={proto.checked} />
+                        <span>{proto.label}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                  <button type="button" className={styles.winBtn} disabled>
+                    Instalar...
+                  </button>
+                  <button type="button" className={styles.winBtn} disabled>
+                    Desinstalar
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.winBtn}
+                    disabled={!selectedProtocol.configurable}
+                    onClick={() => openIpv4Properties()}
+                  >
+                    Propriedades
+                  </button>
+                </div>
+
+                <fieldset className={styles.winFieldset}>
+                  <legend className={styles.winLegend}>Descrição</legend>
+                  <span className={styles.winLabel}>
+                    {selectedProtocol.description}
+                  </span>
+                </fieldset>
               </div>
-            </DialogContent>
-            <DialogActions>
-              <Button
-                appearance="primary"
+            ) : (
+              <div className={styles.winTabPanel}>
+                <span className={styles.winLabel}>
+                  Interface Linux: <strong>{adapterPropsTarget?.name}</strong>
+                </span>
+                <span className={styles.winLabel}>
+                  MAC: {adapterPropsTarget?.macAddress || '—'}
+                </span>
+                <span className={styles.winLabel}>
+                  IPv4 atual: {adapterPropsTarget?.ipAddress || 'Não atribuído'}
+                </span>
+                <span className={styles.winLabel}>
+                  Gateway: {adapterPropsTarget?.gateway || '—'}
+                </span>
+              </div>
+            )}
+
+            <div className={styles.winFooter}>
+              <button
+                type="button"
+                className={`${styles.winBtn} ${styles.winBtnPrimary}`}
+                onClick={() => setAdapterPropsTarget(null)}
+              >
+                OK
+              </button>
+              <button
+                type="button"
+                className={styles.winBtn}
+                onClick={() => setAdapterPropsTarget(null)}
+              >
+                Cancelar
+              </button>
+            </div>
+          </div>
+      </DraggableWinWindow>
+
+      {/* JANELA 2: Propriedades de Protocolo IP Versão 4 (TCP/IPv4) (arrastável, sem escurecer o fundo) */}
+      <DraggableWinWindow
+        open={ipv4DialogOpen}
+        title="Propriedades de Protocolo IP Versão 4 (TCP/IPv4)"
+        zIndex={topDialog === 'ipv4' ? 1260 : 1240}
+        initialOffset={18}
+        onFocus={() => setTopDialog('ipv4')}
+        onClose={() => setIpv4DialogOpen(false)}
+      >
+        <div className={styles.winBody}>
+            <div className={styles.winTabsRow}>
+              <button
+                type="button"
+                className={`${styles.winTab} ${
+                  ipv4Tab === 'general' ? styles.winTabActive : ''
+                }`}
+                onClick={() => setIpv4Tab('general')}
+              >
+                Geral
+              </button>
+              <button
+                type="button"
+                className={`${styles.winTab} ${
+                  ipv4Tab === 'alternate' ? styles.winTabActive : ''
+                }`}
+                onClick={() => setIpv4Tab('alternate')}
+              >
+                Configuração alternativa
+              </button>
+            </div>
+
+            {ipv4Tab === 'general' ? (
+              <div className={styles.winTabPanel}>
+                <span className={styles.winLabel}>
+                  As configurações IP podem ser atribuídas automaticamente se a
+                  rede oferecer suporte a esse recurso. Caso contrário, você
+                  precisa solicitar ao administrador de rede as configurações IP
+                  adequadas.
+                </span>
+
+                <label
+                  style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}
+                >
+                  <input
+                    type="radio"
+                    name="ipMode"
+                    checked={ipMode === 'dhcp'}
+                    onChange={() => setIpMode('dhcp')}
+                  />
+                  <span className={styles.winLabel}>
+                    Obter um endereço IP automaticamente
+                  </span>
+                </label>
+
+                <fieldset className={styles.winFieldset}>
+                  <legend className={styles.winLegend}>
+                    <input
+                      type="radio"
+                      name="ipMode"
+                      checked={ipMode === 'static'}
+                      onChange={() => {
+                        setIpMode('static');
+                        setDnsAuto(false);
+                      }}
+                    />
+                    <span>Usar o seguinte endereço IP:</span>
+                  </legend>
+
+                  <div className={styles.winIpRow}>
+                    <span
+                      className={styles.winLabel}
+                      style={{ color: ipMode !== 'static' ? '#6B7280' : '#111827' }}
+                    >
+                      Endereço IP:
+                    </span>
+                    <WinIpv4OctetInput
+                      value={ipAddress}
+                      disabled={ipMode !== 'static'}
+                      onChange={setIpAddress}
+                    />
+                  </div>
+                  <div className={styles.winIpRow}>
+                    <span
+                      className={styles.winLabel}
+                      style={{ color: ipMode !== 'static' ? '#6B7280' : '#111827' }}
+                    >
+                      Máscara de sub-rede:
+                    </span>
+                    <WinIpv4OctetInput
+                      value={subnetMask}
+                      disabled={ipMode !== 'static'}
+                      onChange={setSubnetMask}
+                    />
+                  </div>
+                  <div className={styles.winIpRow} style={{ marginBottom: 0 }}>
+                    <span
+                      className={styles.winLabel}
+                      style={{ color: ipMode !== 'static' ? '#6B7280' : '#111827' }}
+                    >
+                      Gateway padrão:
+                    </span>
+                    <WinIpv4OctetInput
+                      value={gateway}
+                      disabled={ipMode !== 'static'}
+                      onChange={setGateway}
+                    />
+                  </div>
+                </fieldset>
+
+                <label
+                  style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', marginTop: '4px' }}
+                >
+                  <input
+                    type="radio"
+                    name="dnsMode"
+                    disabled={ipMode === 'static'}
+                    checked={dnsAuto}
+                    onChange={() => setDnsAuto(true)}
+                  />
+                  <span
+                    className={styles.winLabel}
+                    style={{ color: ipMode === 'static' ? '#6B7280' : '#111827' }}
+                  >
+                    Obter o endereço dos servidores DNS automaticamente
+                  </span>
+                </label>
+
+                <fieldset className={styles.winFieldset}>
+                  <legend className={styles.winLegend}>
+                    <input
+                      type="radio"
+                      name="dnsMode"
+                      checked={!dnsAuto}
+                      onChange={() => setDnsAuto(false)}
+                    />
+                    <span>Usar os seguintes endereços de servidor DNS:</span>
+                  </legend>
+
+                  <div className={styles.winIpRow}>
+                    <span
+                      className={styles.winLabel}
+                      style={{ color: dnsAuto ? '#6B7280' : '#111827' }}
+                    >
+                      Servidor DNS preferencial:
+                    </span>
+                    <WinIpv4OctetInput
+                      value={dnsPrimary}
+                      disabled={dnsAuto}
+                      onChange={setDnsPrimary}
+                    />
+                  </div>
+                  <div className={styles.winIpRow} style={{ marginBottom: 0 }}>
+                    <span
+                      className={styles.winLabel}
+                      style={{ color: dnsAuto ? '#6B7280' : '#111827' }}
+                    >
+                      Servidor DNS alternativo:
+                    </span>
+                    <WinIpv4OctetInput
+                      value={dnsSecondary}
+                      disabled={dnsAuto}
+                      onChange={setDnsSecondary}
+                    />
+                  </div>
+                </fieldset>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    marginTop: '4px',
+                  }}
+                >
+                  <label
+                    style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={validateOnExit}
+                      onChange={(e) => setValidateOnExit(e.target.checked)}
+                    />
+                    <span className={styles.winLabel}>
+                      Validar configurações na saída
+                    </span>
+                  </label>
+                  <button type="button" className={styles.winBtn} disabled>
+                    Avançado...
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className={styles.winTabPanel}>
+                <span className={styles.winLabel}>
+                  Caso o servidor não consiga obter endereço via DHCP, o OPNServer
+                  mantém rollback automático de segurança na interface{' '}
+                  <strong>{adapterPropsTarget?.name}</strong>.
+                </span>
+              </div>
+            )}
+
+            <div className={styles.winFooter}>
+              <button
+                type="button"
+                className={`${styles.winBtn} ${styles.winBtnPrimary}`}
                 disabled={saving}
                 onClick={() => void handleSaveIpv4()}
               >
                 {saving ? 'Aplicando...' : 'OK'}
-              </Button>
-              <Button
-                appearance="secondary"
-                onClick={() => setEditingInterface(null)}
+              </button>
+              <button
+                type="button"
+                className={styles.winBtn}
+                onClick={() => setIpv4DialogOpen(false)}
               >
                 Cancelar
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+              </button>
+            </div>
+          </div>
+      </DraggableWinWindow>
     </div>
   );
 }

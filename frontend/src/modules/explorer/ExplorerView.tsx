@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Dialog,
@@ -297,6 +297,7 @@ const useStyles = makeStyles({
     boxShadow: tokens.shadow2,
   },
   content: {
+    position: 'relative',
     flex: 1,
     display: 'flex',
     flexDirection: 'column',
@@ -304,6 +305,14 @@ const useStyles = makeStyles({
     gap: '14px',
     overflowY: 'auto',
     minWidth: 0,
+    userSelect: 'none',
+  },
+  selectionBox: {
+    position: 'absolute',
+    backgroundColor: 'rgba(0, 120, 212, 0.16)',
+    border: '1px dashed rgba(0, 120, 212, 0.85)',
+    pointerEvents: 'none',
+    zIndex: 50,
   },
   sectionTitleRow: {
     display: 'flex',
@@ -377,7 +386,6 @@ const useStyles = makeStyles({
   },
   diskBarFill: {
     height: '100%',
-    transition: 'width 200ms ease',
   },
   diskSubtext: {
     fontSize: '12px',
@@ -474,6 +482,119 @@ const useStyles = makeStyles({
     fontFamily: tokens.fontFamilyBase,
     ':hover': {
       backgroundColor: '#EEF4FA',
+    },
+  },
+  winPropsWindow: {
+    position: 'fixed',
+    width: '390px',
+    backgroundColor: '#F0F0F0',
+    border: '1px solid #B6B6B6',
+    borderRadius: '6px',
+    boxShadow: '0 12px 32px rgba(0, 0, 0, 0.22)',
+    overflow: 'hidden',
+    zIndex: 1250,
+    fontFamily: 'Segoe UI, Tahoma, sans-serif',
+  },
+  winPropsTitleBar: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    height: '32px',
+    padding: '0 8px 0 12px',
+    backgroundColor: '#FFFFFF',
+    borderBottom: '1px solid #E5E5E5',
+    fontSize: '12px',
+    color: '#1F2937',
+    userSelect: 'none',
+    touchAction: 'none',
+  },
+  winPropsCloseBtn: {
+    width: '28px',
+    height: '24px',
+    border: 'none',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    fontSize: '14px',
+    color: '#4B5563',
+    borderRadius: '4px',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    ':hover': {
+      backgroundColor: '#E81123',
+      color: '#FFFFFF',
+    },
+  },
+  winPropsBody: {
+    padding: '10px 12px 12px',
+    display: 'flex',
+    flexDirection: 'column',
+  },
+  winPropsTabRow: {
+    display: 'flex',
+    alignItems: 'flex-end',
+    marginBottom: '-1px',
+    zIndex: 1,
+  },
+  winPropsTab: {
+    padding: '4px 10px',
+    fontSize: '12px',
+    border: '1px solid #D0D0D0',
+    borderBottom: 'none',
+    backgroundColor: '#E5E5E5',
+    color: '#374151',
+    cursor: 'pointer',
+    marginRight: '2px',
+  },
+  winPropsTabActive: {
+    backgroundColor: '#FFFFFF',
+    color: '#111827',
+    paddingTop: '5px',
+    paddingBottom: '5px',
+    borderTopColor: '#C4C4C4',
+    borderRightColor: '#C4C4C4',
+    borderLeftColor: '#C4C4C4',
+  },
+  winPropsPanel: {
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #C4C4C4',
+    padding: '14px 14px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '10px',
+    fontSize: '12px',
+    color: '#111827',
+  },
+  winPropsDivider: {
+    height: '1px',
+    backgroundColor: '#DCDCDC',
+  },
+  winPropsBtn: {
+    minWidth: '76px',
+    height: '24px',
+    padding: '0 12px',
+    fontSize: '12px',
+    fontFamily: 'Segoe UI, Tahoma, sans-serif',
+    backgroundColor: '#FDFDFD',
+    border: '1px solid #ADADAD',
+    borderRadius: '2px',
+    color: '#111827',
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: '#E5F1FB',
+      borderTopColor: '#0078D7',
+      borderRightColor: '#0078D7',
+      borderBottomColor: '#0078D7',
+      borderLeftColor: '#0078D7',
+    },
+    ':disabled': {
+      backgroundColor: '#F3F3F3',
+      borderTopColor: '#D4D4D4',
+      borderRightColor: '#D4D4D4',
+      borderBottomColor: '#D4D4D4',
+      borderLeftColor: '#D4D4D4',
+      color: '#9CA3AF',
+      cursor: 'default',
     },
   },
 });
@@ -582,7 +703,14 @@ interface HistoryLocation {
 
 interface ExplorerClipboardState {
   operation: ExplorerClipboardOperation;
-  entry: ExplorerEntry;
+  entries: ExplorerEntry[];
+}
+
+interface SelectionBoxState {
+  startX: number;
+  startY: number;
+  currentX: number;
+  currentY: number;
 }
 
 type ExplorerContextMenuState =
@@ -614,7 +742,10 @@ export function ExplorerView({
   const [fileServer, setFileServer] = useState<FileServerOverviewResponse | null>(
     null
   );
-  const [selectedItemName, setSelectedItemName] = useState<string | null>(null);
+  const [selectedItemNames, setSelectedItemNames] = useState<string[]>([]);
+  const selectedItemName = selectedItemNames[0] ?? null;
+  const contentRef = useRef<HTMLElement | null>(null);
+  const [selectionBox, setSelectionBox] = useState<SelectionBoxState | null>(null);
   const [viewMode, setViewMode] = useState<ExplorerViewMode>(
     loadStoredExplorerViewMode
   );
@@ -634,6 +765,21 @@ export function ExplorerView({
   const [clipboardFeedback, setClipboardFeedback] = useState<string | null>(null);
   const [explorerContextMenu, setExplorerContextMenu] =
     useState<ExplorerContextMenuState | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
+  const [diskPropertiesTarget, setDiskPropertiesTarget] =
+    useState<LinuxDiskInfo | null>(null);
+  const [diskPropsTab, setDiskPropsTab] = useState<
+    'general' | 'tools' | 'hardware' | 'sharing' | 'security' | 'snapshots'
+  >('general');
+  const [diskPropsPos, setDiskPropsPos] = useState<{ x: number; y: number } | null>(
+    null
+  );
+  const [diskPropsDragging, setDiskPropsDragging] = useState<{
+    startX: number;
+    startY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
   const [thisPcExpanded, setThisPcExpanded] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(220);
   const [resizingSidebar, setResizingSidebar] = useState<{
@@ -645,19 +791,80 @@ export function ExplorerView({
     if (!explorerContextMenu) {
       return;
     }
-    const close = () => setExplorerContextMenu(null);
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      if (
+        contextMenuRef.current &&
+        contextMenuRef.current.contains(event.target as Node)
+      ) {
+        return;
+      }
+      setExplorerContextMenu(null);
+    };
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setExplorerContextMenu(null);
       }
     };
-    window.addEventListener('click', close);
+    window.addEventListener('pointerdown', handleOutsidePointerDown, true);
     window.addEventListener('keydown', onKey);
     return () => {
-      window.removeEventListener('click', close);
+      window.removeEventListener('pointerdown', handleOutsidePointerDown, true);
       window.removeEventListener('keydown', onKey);
     };
   }, [explorerContextMenu]);
+
+  useEffect(() => {
+    if (!diskPropsDragging) {
+      return;
+    }
+    function handleMove(event: PointerEvent) {
+      setDiskPropsDragging((prev) => {
+        if (!prev) {
+          return null;
+        }
+        const nextX = Math.max(
+          8,
+          Math.min(window.innerWidth - 398, prev.originX + (event.clientX - prev.startX))
+        );
+        const nextY = Math.max(
+          8,
+          Math.min(window.innerHeight - 100, prev.originY + (event.clientY - prev.startY))
+        );
+        setDiskPropsPos({ x: nextX, y: nextY });
+        return prev;
+      });
+    }
+    function handleUp() {
+      setDiskPropsDragging(null);
+    }
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [diskPropsDragging !== null]);
+
+  function openDiskProperties(mountpoint: string) {
+    const found =
+      disks.find((d) => d.mountpoint === mountpoint) ?? {
+        device: '/dev/root',
+        mountpoint,
+        filesystem: 'ext4',
+        usedGb: 0,
+        totalGb: 0,
+        freeGb: 0,
+        usagePercent: 0,
+      };
+    setDiskPropertiesTarget(found);
+    setDiskPropsTab('general');
+    setDiskPropsPos({
+      x: Math.max(16, Math.round((window.innerWidth - 390) / 2)),
+      y: Math.max(24, Math.round((window.innerHeight - 500) / 2)),
+    });
+  }
 
   useEffect(() => {
     if (!resizingSidebar) {
@@ -701,7 +908,7 @@ export function ExplorerView({
   const loadSectionData = useCallback(
     async (targetSection: ExplorerSection, targetPath = '') => {
       setLoading(true);
-      setSelectedItemName(null);
+      setSelectedItemNames([]);
       setUserFolderNotice(null);
       try {
         if (targetSection === 'desktop') {
@@ -824,25 +1031,114 @@ export function ExplorerView({
           ? filteredEntries.length
           : filteredShares.length;
 
-  const selectedEntry = useMemo(() => {
-    if (section !== 'directory' || !selectedItemName) {
-      return null;
+  useEffect(() => {
+    if (!selectionBox) {
+      return;
     }
-    return entries.find((e) => e.name === selectedItemName) ?? null;
-  }, [section, selectedItemName, entries]);
 
-  function handleCopyEntry(entry: ExplorerEntry) {
-    setClipboard({ operation: 'copy', entry });
-    setClipboardFeedback(`Copiado: "${entry.name}"`);
+    function handlePointerMove(event: PointerEvent) {
+      const container = contentRef.current;
+      if (!container) {
+        return;
+      }
+      const rect = container.getBoundingClientRect();
+      const currentX = event.clientX - rect.left + container.scrollLeft;
+      const currentY = event.clientY - rect.top + container.scrollTop;
+
+      setSelectionBox((prev) => {
+        if (!prev) {
+          return null;
+        }
+        const nextBox = { ...prev, currentX, currentY };
+        const minX = Math.min(nextBox.startX, nextBox.currentX);
+        const maxX = Math.max(nextBox.startX, nextBox.currentX);
+        const minY = Math.min(nextBox.startY, nextBox.currentY);
+        const maxY = Math.max(nextBox.startY, nextBox.currentY);
+
+        if (maxX - minX > 3 || maxY - minY > 3) {
+          const itemNodes = container.querySelectorAll<HTMLElement>('[data-explorer-item]');
+          const hitNames: string[] = [];
+          itemNodes.forEach((node) => {
+            const itemRect = node.getBoundingClientRect();
+            const relLeft = itemRect.left - rect.left + container.scrollLeft;
+            const relTop = itemRect.top - rect.top + container.scrollTop;
+            const relRight = relLeft + itemRect.width;
+            const relBottom = relTop + itemRect.height;
+
+            const intersects =
+              relLeft <= maxX &&
+              relRight >= minX &&
+              relTop <= maxY &&
+              relBottom >= minY;
+            const name = node.dataset.explorerItem;
+            if (intersects && name) {
+              hitNames.push(name);
+            }
+          });
+          setSelectedItemNames(hitNames);
+        }
+        return nextBox;
+      });
+    }
+
+    function handlePointerUp() {
+      setSelectionBox(null);
+    }
+
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [selectionBox !== null]);
+
+  const selectedEntries = useMemo(() => {
+    if (section !== 'directory' || selectedItemNames.length === 0) {
+      return [];
+    }
+    const nameSet = new Set(selectedItemNames);
+    return entries.filter((e) => nameSet.has(e.name));
+  }, [section, selectedItemNames, entries]);
+
+  function handleSelectSingleOrToggle(name: string, ctrlOrMeta: boolean) {
+    if (ctrlOrMeta) {
+      setSelectedItemNames((prev) =>
+        prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name]
+      );
+    } else {
+      setSelectedItemNames([name]);
+    }
   }
 
-  function handleCutEntry(entry: ExplorerEntry) {
-    setClipboard({ operation: 'cut', entry });
-    setClipboardFeedback(`Recortado: "${entry.name}"`);
+  function handleCopyEntries(targetEntries: ExplorerEntry[]) {
+    if (targetEntries.length === 0) {
+      return;
+    }
+    setClipboard({ operation: 'copy', entries: targetEntries });
+    setClipboardFeedback(
+      targetEntries.length === 1
+        ? `Copiado: "${targetEntries[0].name}"`
+        : `Copiados: ${targetEntries.length} itens`
+    );
+  }
+
+  function handleCutEntries(targetEntries: ExplorerEntry[]) {
+    if (targetEntries.length === 0) {
+      return;
+    }
+    setClipboard({ operation: 'cut', entries: targetEntries });
+    setClipboardFeedback(
+      targetEntries.length === 1
+        ? `Recortado: "${targetEntries[0].name}"`
+        : `Recortados: ${targetEntries.length} itens`
+    );
   }
 
   async function handlePaste(destinationOverride?: string) {
-    if (!clipboard) {
+    if (!clipboard || clipboard.entries.length === 0) {
       return;
     }
     const destinationDir = destinationOverride ?? currentPath;
@@ -853,7 +1149,7 @@ export function ExplorerView({
     try {
       const res = await pasteExplorerEntries({
         operation: clipboard.operation,
-        sourcePaths: [clipboard.entry.path],
+        sourcePaths: clipboard.entries.map((e) => e.path),
         destinationDir,
       });
       setClipboardFeedback(res.message);
@@ -862,10 +1158,14 @@ export function ExplorerView({
       }
       await loadSectionData(section, currentPath);
     } catch (err) {
+      const summary =
+        clipboard.entries.length === 1
+          ? `"${clipboard.entries[0].name}"`
+          : `${clipboard.entries.length} itens`;
       const detail =
         err instanceof Error
           ? err.message
-          : `${opLabel} de "${clipboard.entry.name}" para "${destinationDir}" preparado para integração Linux.`;
+          : `${opLabel} de ${summary} para "${destinationDir}" preparado para integração Linux.`;
       setClipboardFeedback(detail);
     }
   }
@@ -1213,12 +1513,8 @@ export function ExplorerView({
             icon={<Cut20Regular />}
             aria-label="Recortar"
             title="Recortar"
-            disabled={!selectedEntry || section !== 'directory'}
-            onClick={() => {
-              if (selectedEntry) {
-                handleCutEntry(selectedEntry);
-              }
-            }}
+            disabled={selectedEntries.length === 0 || section !== 'directory'}
+            onClick={() => handleCutEntries(selectedEntries)}
           />
           <Button
             size="small"
@@ -1227,12 +1523,8 @@ export function ExplorerView({
             icon={<Copy20Regular />}
             aria-label="Copiar"
             title="Copiar"
-            disabled={!selectedEntry || section !== 'directory'}
-            onClick={() => {
-              if (selectedEntry) {
-                handleCopyEntry(selectedEntry);
-              }
-            }}
+            disabled={selectedEntries.length === 0 || section !== 'directory'}
+            onClick={() => handleCopyEntries(selectedEntries)}
           />
           <Button
             size="small"
@@ -1242,7 +1534,9 @@ export function ExplorerView({
             aria-label="Colar"
             title={
               clipboard
-                ? `Colar "${clipboard.entry.name}"`
+                ? `Colar (${clipboard.entries.length} ${
+                    clipboard.entries.length === 1 ? 'item' : 'itens'
+                  })`
                 : 'Área de transferência vazia'
             }
             disabled={!clipboard || section !== 'directory'}
@@ -1520,7 +1814,26 @@ export function ExplorerView({
         />
 
         <main
+          ref={contentRef}
           className={styles.content}
+          onPointerDown={(event) => {
+            if (event.button !== 0) {
+              return;
+            }
+            if ((event.target as HTMLElement).closest('[data-explorer-item]')) {
+              return;
+            }
+            const rect = event.currentTarget.getBoundingClientRect();
+            const startX = event.clientX - rect.left + event.currentTarget.scrollLeft;
+            const startY = event.clientY - rect.top + event.currentTarget.scrollTop;
+            setSelectedItemNames([]);
+            setSelectionBox({
+              startX,
+              startY,
+              currentX: startX,
+              currentY: startY,
+            });
+          }}
           onContextMenu={(event) => {
             event.preventDefault();
             if (section === 'directory') {
@@ -1532,6 +1845,17 @@ export function ExplorerView({
             }
           }}
         >
+          {selectionBox && (
+            <div
+              className={styles.selectionBox}
+              style={{
+                left: `${Math.min(selectionBox.startX, selectionBox.currentX)}px`,
+                top: `${Math.min(selectionBox.startY, selectionBox.currentY)}px`,
+                width: `${Math.abs(selectionBox.currentX - selectionBox.startX)}px`,
+                height: `${Math.abs(selectionBox.currentY - selectionBox.startY)}px`,
+              }}
+            />
+          )}
           {error && (
             <MessageBar intent="warning">
               <MessageBarBody>
@@ -1553,17 +1877,23 @@ export function ExplorerView({
                 {showRootDiskCard && (
                   <button
                     type="button"
+                    data-explorer-item="Disco Raiz (/)"
                     className={`${styles.diskCard} ${
-                      selectedItemName === 'Disco Raiz (/)'
+                      selectedItemNames.includes('Disco Raiz (/)')
                         ? styles.diskCardSelected
                         : ''
                     }`}
-                    onClick={() => setSelectedItemName('Disco Raiz (/)')}
+                    onClick={(event) =>
+                      handleSelectSingleOrToggle(
+                        'Disco Raiz (/)',
+                        event.ctrlKey || event.metaKey
+                      )
+                    }
                     onDoubleClick={() => navigateToSection('directory', '/')}
                     onContextMenu={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
-                      setSelectedItemName('Disco Raiz (/)');
+                      setSelectedItemNames(['Disco Raiz (/)']);
                       setExplorerContextMenu({
                         kind: 'disk',
                         x: event.clientX,
@@ -1612,19 +1942,25 @@ export function ExplorerView({
                   <button
                     key={disk.mountpoint}
                     type="button"
+                    data-explorer-item={disk.mountpoint}
                     className={`${styles.diskCard} ${
-                      selectedItemName === disk.mountpoint
+                      selectedItemNames.includes(disk.mountpoint)
                         ? styles.diskCardSelected
                         : ''
                     }`}
-                    onClick={() => setSelectedItemName(disk.mountpoint)}
+                    onClick={(event) =>
+                      handleSelectSingleOrToggle(
+                        disk.mountpoint,
+                        event.ctrlKey || event.metaKey
+                      )
+                    }
                     onDoubleClick={() =>
                       navigateToSection('directory', disk.mountpoint)
                     }
                     onContextMenu={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
-                      setSelectedItemName(disk.mountpoint);
+                      setSelectedItemNames([disk.mountpoint]);
                       setExplorerContextMenu({
                         kind: 'disk',
                         x: event.clientX,
@@ -1675,12 +2011,18 @@ export function ExplorerView({
                     <button
                       key={mod.id}
                       type="button"
+                      data-explorer-item={mod.title}
                       className={`${styles.largeIconTile} ${
-                        selectedItemName === mod.title
+                        selectedItemNames.includes(mod.title)
                           ? styles.largeIconTileSelected
                           : ''
                       }`}
-                      onClick={() => setSelectedItemName(mod.title)}
+                      onClick={(event) =>
+                        handleSelectSingleOrToggle(
+                          mod.title,
+                          event.ctrlKey || event.metaKey
+                        )
+                      }
                       onDoubleClick={() => onOpenModule?.(mod.id)}
                       title={mod.description}
                     >
@@ -1709,12 +2051,19 @@ export function ExplorerView({
                   {filteredDesktopPrograms.map((mod) => (
                     <TableRow
                       key={mod.id}
+                      data-explorer-item={mod.title}
                       style={{
-                        backgroundColor:
-                          selectedItemName === mod.title ? '#E5F1FB' : undefined,
+                        backgroundColor: selectedItemNames.includes(mod.title)
+                          ? '#E5F1FB'
+                          : undefined,
                         cursor: 'default',
                       }}
-                      onClick={() => setSelectedItemName(mod.title)}
+                      onClick={(event) =>
+                        handleSelectSingleOrToggle(
+                          mod.title,
+                          event.ctrlKey || event.metaKey
+                        )
+                      }
                       onDoubleClick={() => onOpenModule?.(mod.id)}
                     >
                       <TableCell>
@@ -1752,19 +2101,25 @@ export function ExplorerView({
                     <button
                       key={entry.path}
                       type="button"
+                      data-explorer-item={entry.name}
                       className={`${styles.largeIconTile} ${
-                        selectedItemName === entry.name
+                        selectedItemNames.includes(entry.name)
                           ? styles.largeIconTileSelected
                           : ''
                       }`}
                       style={{
                         opacity:
                           clipboard?.operation === 'cut' &&
-                          clipboard.entry.path === entry.path
+                          clipboard.entries.some((e) => e.path === entry.path)
                             ? 0.55
                             : 1,
                       }}
-                      onClick={() => setSelectedItemName(entry.name)}
+                      onClick={(event) =>
+                        handleSelectSingleOrToggle(
+                          entry.name,
+                          event.ctrlKey || event.metaKey
+                        )
+                      }
                       onDoubleClick={() => {
                         if (entry.isDirectory) {
                           navigateToSection('directory', entry.path);
@@ -1773,7 +2128,9 @@ export function ExplorerView({
                       onContextMenu={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
-                        setSelectedItemName(entry.name);
+                        if (!selectedItemNames.includes(entry.name)) {
+                          setSelectedItemNames([entry.name]);
+                        }
                         setExplorerContextMenu({
                           kind: 'entry',
                           x: event.clientX,
@@ -1817,16 +2174,23 @@ export function ExplorerView({
                   {filteredEntries.map((entry) => (
                     <TableRow
                       key={entry.path}
+                      data-explorer-item={entry.name}
                       style={{
-                        backgroundColor:
-                          selectedItemName === entry.name ? '#E5F1FB' : undefined,
+                        backgroundColor: selectedItemNames.includes(entry.name)
+                          ? '#E5F1FB'
+                          : undefined,
                         opacity:
                           clipboard?.operation === 'cut' &&
-                          clipboard.entry.path === entry.path
+                          clipboard.entries.some((e) => e.path === entry.path)
                             ? 0.55
                             : 1,
                       }}
-                      onClick={() => setSelectedItemName(entry.name)}
+                      onClick={(event) =>
+                        handleSelectSingleOrToggle(
+                          entry.name,
+                          event.ctrlKey || event.metaKey
+                        )
+                      }
                       onDoubleClick={() => {
                         if (entry.isDirectory) {
                           navigateToSection('directory', entry.path);
@@ -1835,7 +2199,9 @@ export function ExplorerView({
                       onContextMenu={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
-                        setSelectedItemName(entry.name);
+                        if (!selectedItemNames.includes(entry.name)) {
+                          setSelectedItemNames([entry.name]);
+                        }
                         setExplorerContextMenu({
                           kind: 'entry',
                           x: event.clientX,
@@ -1905,7 +2271,7 @@ export function ExplorerView({
                   {filteredShares.map((share) => (
                     <TableRow
                       key={share.name}
-                      onClick={() => setSelectedItemName(share.name)}
+                      onClick={() => setSelectedItemNames([share.name])}
                     >
                       <TableCell>{share.name}</TableCell>
                       <TableCell>{share.path}</TableCell>
@@ -1935,8 +2301,19 @@ export function ExplorerView({
       <div className={styles.statusBar}>
         <Text size={100}>
           {itemCount} {itemCount === 1 ? 'item' : 'itens'}
+          {selectedItemNames.length > 0
+            ? ` • ${selectedItemNames.length} selecionado${
+                selectedItemNames.length === 1 ? '' : 's'
+              }`
+            : ''}
           {clipboard
-            ? ` • Área de transferência (${clipboard.operation === 'copy' ? 'Copiar' : 'Recortar'}): ${clipboard.entry.name}`
+            ? ` • Área de transferência (${
+                clipboard.operation === 'copy' ? 'Copiar' : 'Recortar'
+              }): ${
+                clipboard.entries.length === 1
+                  ? clipboard.entries[0].name
+                  : `${clipboard.entries.length} itens`
+              }`
             : ''}
         </Text>
         <Text size={100}>
@@ -1949,11 +2326,13 @@ export function ExplorerView({
 
       {explorerContextMenu && (
         <div
+          ref={contextMenuRef}
           className={styles.contextMenu}
           style={{
             left: `${Math.min(explorerContextMenu.x, window.innerWidth - 230)}px`,
             top: `${Math.min(explorerContextMenu.y, window.innerHeight - 220)}px`,
           }}
+          onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
         >
           {explorerContextMenu.kind === 'this-pc' && (
@@ -2010,6 +2389,19 @@ export function ExplorerView({
                 <ArrowClockwise20Regular />
                 <span>Atualizar</span>
               </button>
+              <div className={styles.sidebarDivider} />
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  const targetMount = explorerContextMenu.mountpoint;
+                  setExplorerContextMenu(null);
+                  openDiskProperties(targetMount);
+                }}
+              >
+                <Settings20Regular style={{ color: '#0078D4' }} />
+                <span>Propriedades</span>
+              </button>
             </>
           )}
 
@@ -2036,9 +2428,12 @@ export function ExplorerView({
                 type="button"
                 className={styles.contextMenuItem}
                 onClick={() => {
-                  const target = explorerContextMenu.entry;
+                  const targets =
+                    selectedEntries.length > 1
+                      ? selectedEntries
+                      : [explorerContextMenu.entry];
                   setExplorerContextMenu(null);
-                  handleCutEntry(target);
+                  handleCutEntries(targets);
                 }}
               >
                 <Cut20Regular />
@@ -2048,9 +2443,12 @@ export function ExplorerView({
                 type="button"
                 className={styles.contextMenuItem}
                 onClick={() => {
-                  const target = explorerContextMenu.entry;
+                  const targets =
+                    selectedEntries.length > 1
+                      ? selectedEntries
+                      : [explorerContextMenu.entry];
                   setExplorerContextMenu(null);
-                  handleCopyEntry(target);
+                  handleCopyEntries(targets);
                 }}
               >
                 <Copy20Regular />
@@ -2111,12 +2509,414 @@ export function ExplorerView({
                 <ClipboardPaste20Regular />
                 <span>
                   {clipboard
-                    ? `Colar (${clipboard.entry.name})`
+                    ? `Colar (${
+                        clipboard.entries.length === 1
+                          ? clipboard.entries[0].name
+                          : `${clipboard.entries.length} itens`
+                      })`
                     : 'Colar'}
                 </span>
               </button>
             </>
           )}
+        </div>
+      )}
+
+      {diskPropertiesTarget && diskPropsPos && (
+        <div
+          role="dialog"
+          aria-label={`Propriedades de ${
+            diskPropertiesTarget.mountpoint === '/'
+              ? 'Disco Raiz (/)'
+              : diskPropertiesTarget.mountpoint
+          }`}
+          className={styles.winPropsWindow}
+          style={{ left: `${diskPropsPos.x}px`, top: `${diskPropsPos.y}px` }}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div
+            className={styles.winPropsTitleBar}
+            style={{ cursor: diskPropsDragging ? 'grabbing' : 'grab' }}
+            onPointerDown={(event) => {
+              if (
+                event.button !== 0 ||
+                (event.target as HTMLElement).closest('button')
+              ) {
+                return;
+              }
+              event.preventDefault();
+              setDiskPropsDragging({
+                startX: event.clientX,
+                startY: event.clientY,
+                originX: diskPropsPos.x,
+                originY: diskPropsPos.y,
+              });
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+              <WinDriveIcon />
+              <span>
+                Propriedades de{' '}
+                {diskPropertiesTarget.mountpoint === '/'
+                  ? 'Disco Raiz (/)'
+                  : `Disco (${diskPropertiesTarget.mountpoint})`}
+              </span>
+            </span>
+            <button
+              type="button"
+              className={styles.winPropsCloseBtn}
+              aria-label="Fechar"
+              onClick={() => setDiskPropertiesTarget(null)}
+            >
+              ×
+            </button>
+          </div>
+
+          <div className={styles.winPropsBody}>
+            {/* Fileira superior de guias adaptadas ao OPNServer */}
+            <div className={styles.winPropsTabRow}>
+              <button
+                type="button"
+                className={`${styles.winPropsTab} ${
+                  diskPropsTab === 'sharing' ? styles.winPropsTabActive : ''
+                }`}
+                onClick={() => setDiskPropsTab('sharing')}
+              >
+                Compartilhamento
+              </button>
+              <button
+                type="button"
+                className={`${styles.winPropsTab} ${
+                  diskPropsTab === 'security' ? styles.winPropsTabActive : ''
+                }`}
+                onClick={() => setDiskPropsTab('security')}
+              >
+                Segurança
+              </button>
+              <button
+                type="button"
+                className={`${styles.winPropsTab} ${
+                  diskPropsTab === 'snapshots' ? styles.winPropsTabActive : ''
+                }`}
+                onClick={() => setDiskPropsTab('snapshots')}
+              >
+                Snapshots
+              </button>
+            </div>
+
+            {/* Fileira principal de guias */}
+            <div className={styles.winPropsTabRow}>
+              <button
+                type="button"
+                className={`${styles.winPropsTab} ${
+                  diskPropsTab === 'general' ? styles.winPropsTabActive : ''
+                }`}
+                onClick={() => setDiskPropsTab('general')}
+              >
+                Geral
+              </button>
+              <button
+                type="button"
+                className={`${styles.winPropsTab} ${
+                  diskPropsTab === 'tools' ? styles.winPropsTabActive : ''
+                }`}
+                onClick={() => setDiskPropsTab('tools')}
+              >
+                Ferramentas
+              </button>
+              <button
+                type="button"
+                className={`${styles.winPropsTab} ${
+                  diskPropsTab === 'hardware' ? styles.winPropsTabActive : ''
+                }`}
+                onClick={() => setDiskPropsTab('hardware')}
+              >
+                Hardware
+              </button>
+            </div>
+
+            {diskPropsTab === 'general' && (() => {
+              const bytesPerGb = 1024 ** 3;
+              const usedBytes = Math.round(diskPropertiesTarget.usedGb * bytesPerGb);
+              const freeBytes = Math.round(diskPropertiesTarget.freeGb * bytesPerGb);
+              const totalBytes = Math.round(diskPropertiesTarget.totalGb * bytesPerGb);
+              const usedPct = Math.min(
+                100,
+                Math.max(0, diskPropertiesTarget.usagePercent)
+              );
+              const radius = 32;
+              const circumference = 2 * Math.PI * radius;
+              const usedStroke = (usedPct / 100) * circumference;
+
+              return (
+                <div className={styles.winPropsPanel}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <div style={{ transform: 'scale(1.3)', marginLeft: '4px' }}>
+                      <WinDriveIcon />
+                    </div>
+                    <input
+                      type="text"
+                      readOnly
+                      value={
+                        diskPropertiesTarget.mountpoint === '/'
+                          ? 'Disco Raiz (/)'
+                          : diskPropertiesTarget.mountpoint
+                      }
+                      style={{
+                        flex: 1,
+                        height: '24px',
+                        padding: '0 8px',
+                        border: '1px solid #B6B6B6',
+                        fontSize: '12px',
+                        color: '#111827',
+                        backgroundColor: '#FFFFFF',
+                      }}
+                    />
+                  </div>
+
+                  <div className={styles.winPropsDivider} />
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '130px 1fr',
+                      rowGap: '6px',
+                    }}
+                  >
+                    <span>Tipo:</span>
+                    <span>Disco Linux (Volume Local)</span>
+                    <span>Sistema de arquivos:</span>
+                    <span>{diskPropertiesTarget.filesystem.toUpperCase()}</span>
+                  </div>
+
+                  <div className={styles.winPropsDivider} />
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '18px 112px 1fr 64px',
+                      alignItems: 'center',
+                      rowGap: '6px',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: '12px',
+                        height: '12px',
+                        backgroundColor: '#0070C0',
+                        display: 'inline-block',
+                      }}
+                    />
+                    <span>Espaço usado:</span>
+                    <span style={{ textAlign: 'right', paddingRight: '10px' }}>
+                      {usedBytes.toLocaleString('pt-BR')} bytes
+                    </span>
+                    <span style={{ textAlign: 'right' }}>
+                      {diskPropertiesTarget.usedGb.toFixed(1).replace('.', ',')} GB
+                    </span>
+
+                    <span
+                      style={{
+                        width: '12px',
+                        height: '12px',
+                        backgroundColor: '#A6A6A6',
+                        display: 'inline-block',
+                      }}
+                    />
+                    <span>Espaço livre:</span>
+                    <span style={{ textAlign: 'right', paddingRight: '10px' }}>
+                      {freeBytes.toLocaleString('pt-BR')} bytes
+                    </span>
+                    <span style={{ textAlign: 'right' }}>
+                      {diskPropertiesTarget.freeGb.toFixed(1).replace('.', ',')} GB
+                    </span>
+                  </div>
+
+                  <div className={styles.winPropsDivider} />
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: '130px 1fr 64px',
+                      alignItems: 'center',
+                    }}
+                  >
+                    <span style={{ paddingLeft: '18px' }}>Capacidade:</span>
+                    <span style={{ textAlign: 'right', paddingRight: '10px' }}>
+                      {totalBytes.toLocaleString('pt-BR')} bytes
+                    </span>
+                    <span style={{ textAlign: 'right' }}>
+                      {diskPropertiesTarget.totalGb.toFixed(1).replace('.', ',')} GB
+                    </span>
+                  </div>
+
+                  <div
+                    style={{
+                      position: 'relative',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: '6px',
+                      paddingTop: '4px',
+                    }}
+                  >
+                    <svg width="86" height="86" viewBox="0 0 86 86">
+                      <circle
+                        cx="43"
+                        cy="43"
+                        r={radius}
+                        fill="none"
+                        stroke="#A6A6A6"
+                        strokeWidth="16"
+                      />
+                      <circle
+                        cx="43"
+                        cy="43"
+                        r={radius}
+                        fill="none"
+                        stroke={usedPct >= 90 ? '#C42B1C' : '#0070C0'}
+                        strokeWidth="16"
+                        strokeDasharray={`${usedStroke} ${circumference}`}
+                        transform="rotate(-90 43 43)"
+                      />
+                    </svg>
+                    <span>
+                      Montagem {diskPropertiesTarget.mountpoint}
+                    </span>
+                    <button
+                      type="button"
+                      className={styles.winPropsBtn}
+                      style={{ position: 'absolute', right: 0, bottom: '18px' }}
+                      onClick={() => setDiskPropsTab('hardware')}
+                    >
+                      Detalhes
+                    </button>
+                  </div>
+
+                  <div className={styles.winPropsDivider} />
+
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <input type="checkbox" readOnly checked />
+                    <span>
+                      Monitorar capacidade e alertas no Gerenciador de Tarefas
+                    </span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <input type="checkbox" readOnly checked={false} />
+                    <span>
+                      Habilitar cotas por usuário Samba AD neste volume
+                    </span>
+                  </label>
+                </div>
+              );
+            })()}
+
+            {diskPropsTab === 'sharing' && (
+              <div className={styles.winPropsPanel}>
+                <strong>Compartilhamento Samba SMB/CIFS</strong>
+                <span>
+                  Volume: <code>{diskPropertiesTarget.mountpoint}</code>
+                </span>
+                <span>
+                  Gerencie compartilhamentos de rede e permissões de grupos do Active Directory no módulo{' '}
+                  <strong>File Server (SMB)</strong>.
+                </span>
+                <div>
+                  <button
+                    type="button"
+                    className={styles.winPropsBtn}
+                    onClick={() => {
+                      setDiskPropertiesTarget(null);
+                      navigateToSection('fileserver');
+                    }}
+                  >
+                    Abrir File Server (SMB)
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {diskPropsTab === 'security' && (
+              <div className={styles.winPropsPanel}>
+                <strong>Segurança e Permissões POSIX / ACL</strong>
+                <span>
+                  Ponto de montagem: <code>{diskPropertiesTarget.mountpoint}</code>
+                </span>
+                <span>
+                  O acesso web pelo backend roda isolado com usuário{' '}
+                  <code>apiopnserver</code> (somente leitura na raiz).
+                </span>
+              </div>
+            )}
+
+            {diskPropsTab === 'snapshots' && (
+              <div className={styles.winPropsPanel}>
+                <strong>Snapshots e Pontos de Restauração</strong>
+                <span>
+                  Preparado para futura integração com snapshots LVM / Btrfs / ZFS do servidor Linux.
+                </span>
+              </div>
+            )}
+
+            {diskPropsTab === 'tools' && (
+              <div className={styles.winPropsPanel}>
+                <strong>Ferramentas de Manutenção Linux</strong>
+                <span>
+                  Verificação de integridade do sistema de arquivos (<code>fsck</code>) e limpeza de logs do sistema serão integradas via helper privilegiado.
+                </span>
+              </div>
+            )}
+
+            {diskPropsTab === 'hardware' && (
+              <div className={styles.winPropsPanel}>
+                <strong>Detalhes do Dispositivo de Bloco</strong>
+                <span>
+                  Dispositivo: <code>{diskPropertiesTarget.device}</code>
+                </span>
+                <span>
+                  Ponto de montagem: <code>{diskPropertiesTarget.mountpoint}</code>
+                </span>
+                <span>
+                  Sistema de arquivos: <code>{diskPropertiesTarget.filesystem}</code>
+                </span>
+                <span>
+                  Uso atual: {diskPropertiesTarget.usagePercent.toFixed(1)}%
+                </span>
+              </div>
+            )}
+
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: '8px',
+                marginTop: '12px',
+              }}
+            >
+              <button
+                type="button"
+                className={styles.winPropsBtn}
+                style={{
+                  borderColor: '#0078D7',
+                  boxShadow: 'inset 0 0 0 1px #0078D7',
+                }}
+                onClick={() => setDiskPropertiesTarget(null)}
+              >
+                OK
+              </button>
+              <button
+                type="button"
+                className={styles.winPropsBtn}
+                onClick={() => setDiskPropertiesTarget(null)}
+              >
+                Cancelar
+              </button>
+              <button type="button" className={styles.winPropsBtn} disabled>
+                Aplicar
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
