@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <defs>
+    <linearGradient id="npGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#4cc2ff"/>
+      <stop offset="100%" stop-color="#0078d4"/>
+    </linearGradient>
+  </defs>
+  <rect x="9" y="6" width="30" height="36" rx="4" fill="#ffffff" stroke="#0078d4" stroke-width="2"/>
+  <rect x="9" y="6" width="30" height="10" rx="4" fill="url(#npGrad)"/>
+  <rect x="9" y="12" width="30" height="4" fill="url(#npGrad)"/>
+  <rect x="15" y="3" width="3" height="6" rx="1.5" fill="#005a9e"/>
+  <rect x="22.5" y="3" width="3" height="6" rx="1.5" fill="#005a9e"/>
+  <rect x="30" y="3" width="3" height="6" rx="1.5" fill="#005a9e"/>
+  <line x1="15" y1="22" x2="33" y2="22" stroke="#60a5fa" stroke-width="2" stroke-linecap="round"/>
+  <line x1="15" y1="28" x2="33" y2="28" stroke="#93c5fd" stroke-width="2" stroke-linecap="round"/>
+  <line x1="15" y1="34" x2="27" y2="34" stroke="#93c5fd" stroke-width="2" stroke-linecap="round"/>
+</svg>

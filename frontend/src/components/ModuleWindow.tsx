@@ -21,6 +21,7 @@ import { ServicesView } from '../modules/services/ServicesView';
 import { SystemView } from '../modules/system/SystemView';
 import { TaskManagerView } from '../modules/monitoring/TaskManagerView';
 import { TerminalView } from '../modules/terminal/TerminalView';
+import { NotepadView } from '../modules/notepad/NotepadView';
 import type { OpnModuleDefinition, OpnModuleId } from '../modules/registry';
 
 interface ModuleWindowProps {
@@ -371,6 +372,10 @@ export function ModuleWindow({
       ) : module.id === 'terminal' ? (
         <div className={styles.contentFullBleed}>
           <TerminalView />
+        </div>
+      ) : module.id === 'notepad' ? (
+        <div className={styles.contentFullBleed}>
+          <NotepadView />
         </div>
       ) : (
         <div className={styles.content}>

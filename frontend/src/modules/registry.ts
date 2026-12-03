@@ -9,7 +9,8 @@ export type OpnModuleId =
   | 'services'
   | 'security'
   | 'task-manager'
-  | 'terminal';
+  | 'terminal'
+  | 'notepad';
 
 export interface OpnModuleDefinition {
   id: OpnModuleId;
@@ -60,6 +61,13 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     title: 'Terminal',
     description: 'Terminal Linux para administração controlada do servidor Ubuntu Server 26.04',
     iconSrc: '/images/icons/icon-terminal-opnserver.svg',
+    showOnDesktop: true,
+  },
+  {
+    id: 'notepad',
+    title: 'Bloco de Notas',
+    description: 'Editor de texto simples estilo Notepad para arquivos de configuração e textos no servidor',
+    iconSrc: '/images/icons/icon-notepad-opnserver.svg',
     showOnDesktop: true,
   },
   {
