@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="mmcGearSilver" x1="10" y1="10" x2="42" y2="42" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F1F5F9" />
+      <stop offset="100%" stop-color="#94A3B8" />
+    </linearGradient>
+    <linearGradient id="mmcGearBlue" x1="30" y1="28" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#50E6FF" />
+      <stop offset="100%" stop-color="#0078D4" />
+    </linearGradient>
+  </defs>
+  <!-- Large Silver Gear (Windows Services MMC) -->
+  <path d="M23.5 9H28.5L29.6 13.3C30.8 13.7 31.9 14.2 32.9 14.8L36.8 12.5L40.3 16L38 19.9C38.6 20.9 39.1 22 39.5 23.2L43.8 24.3V29.3L39.5 30.4C39.1 31.6 38.6 32.7 38 33.7L40.3 37.6L36.8 41.1L32.9 38.8C31.9 39.4 30.8 39.9 29.6 40.3L28.5 44.6H23.5L22.4 40.3C21.2 39.9 20.1 39.4 19.1 38.8L15.2 41.1L11.7 37.6L14 33.7C13.4 32.7 12.9 31.6 12.5 30.4L8.2 29.3V24.3L12.5 23.2C12.9 22 13.4 20.9 14 19.9L11.7 16L15.2 12.5L19.1 14.8C20.1 14.2 21.2 13.7 22.4 13.3L23.5 9Z" fill="url(#mmcGearSilver)" stroke="#475569" stroke-width="1.5" stroke-linejoin="round" />
+  <circle cx="26" cy="26.8" r="5.5" fill="#FFFFFF" stroke="#475569" stroke-width="1.5" />
+  <!-- Secondary Fluent Blue Gear -->
+  <path d="M41.5 29H45.5L46.3 32.2C47.2 32.5 48 32.9 48.8 33.4L51.7 31.7L54.5 34.5L52.8 37.4C53.3 38.2 53.7 39 54 39.9L57.2 40.7V44.7L54 45.5C53.7 46.4 53.3 47.2 52.8 48L54.5 50.9L51.7 53.7L48.8 52C48 52.5 47.2 52.9 46.3 53.2L45.5 56.4H41.5L40.7 53.2C39.8 52.9 39 52.5 38.2 52L35.3 53.7L32.5 50.9L34.2 48C33.7 47.2 33.3 46.4 33 45.5L29.8 44.7V40.7L33 39.9C33.3 39 33.7 38.2 34.2 37.4L32.5 34.5L35.3 31.7L38.2 33.4C39 32.9 39.8 32.5 40.7 32.2L41.5 29Z" fill="url(#mmcGearBlue)" stroke="#FFFFFF" stroke-width="1.5" stroke-linejoin="round" />
+  <circle cx="43.5" cy="42.7" r="4" fill="#FFFFFF" />
+</svg>
