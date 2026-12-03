@@ -28,6 +28,7 @@ import {
   fetchSystemInfo,
   type SystemInfoResponse,
 } from '../../services/systemService';
+import { PersonalizationDialog } from '../../components/PersonalizationDialog';
 
 const useStyles = makeStyles({
   root: {
@@ -126,6 +127,7 @@ export function SystemView() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [hostnameDialogOpen, setHostnameDialogOpen] = useState(false);
+  const [personalizationOpen, setPersonalizationOpen] = useState(false);
   const [newHostname, setNewHostname] = useState('');
 
   const loadSystemInfo = useCallback(async () => {
@@ -305,9 +307,9 @@ export function SystemView() {
             size="small"
             appearance="outline"
             icon={<Image20Regular />}
-            disabled={!info}
+            onClick={() => setPersonalizationOpen(true)}
           >
-            Personalizar papel de parede
+            Personalização (Papel de Parede)
           </Button>
         </div>
       </section>
@@ -354,6 +356,11 @@ export function SystemView() {
           </DialogBody>
         </DialogSurface>
       </Dialog>
+      <PersonalizationDialog
+        open={personalizationOpen}
+        mode="both"
+        onClose={() => setPersonalizationOpen(false)}
+      />
     </div>
   );
 }

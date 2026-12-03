@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS app_settings (
 CREATE TABLE IF NOT EXISTS user_preferences (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     ad_username TEXT NOT NULL UNIQUE,
-    wallpaper_url TEXT NOT NULL DEFAULT '/images/background.jpg',
+    wallpaper_url TEXT NOT NULL DEFAULT '/images/wallpapers/bg01.jpg',
     theme_mode TEXT NOT NULL DEFAULT 'light',
     desktop_layout_json TEXT,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -66,7 +66,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_username ON audit_logs (username);
 
 INSERT OR IGNORE INTO app_settings (key, value, category) VALUES
     ('system.timezone', 'America/Sao_Paulo', 'system'),
-    ('ui.default_wallpaper', '/images/background.jpg', 'ui');
+    ('ui.default_wallpaper', '/images/wallpapers/bg01.jpg', 'ui'),
+    ('ui.lock_wallpaper', '/images/wallpapers/bg02.jpg', 'ui');
 
 INSERT OR IGNORE INTO provisioning_state (id, ad_provisioned, initial_password_changed)
 VALUES (1, 0, 0);

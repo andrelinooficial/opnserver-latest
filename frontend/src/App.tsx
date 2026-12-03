@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { AppRoutes } from './routes/AppRoutes';
+import { FullscreenRdpBar } from './components/FullscreenRdpBar';
 
 export function App() {
   useEffect(() => {
@@ -12,5 +13,10 @@ export function App() {
     };
   }, []);
 
-  return <AppRoutes />;
+  return (
+    <>
+      <FullscreenRdpBar />
+      <AppRoutes />
+    </>
+  );
 }

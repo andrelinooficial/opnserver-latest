@@ -31,6 +31,8 @@ import {
   Desktop20Regular,
   FolderAdd20Regular,
   FolderOpen20Regular,
+  FullScreenMaximize20Regular,
+  FullScreenMinimize20Regular,
   Image20Regular,
   Key20Regular,
   Pin20Regular,
@@ -39,6 +41,7 @@ import {
   Warning20Filled,
 } from '@fluentui/react-icons';
 import { ModuleIcon } from '../components/ModuleIcon';
+import { PersonalizationDialog } from '../components/PersonalizationDialog';
 import { StartMenu } from '../components/StartMenu';
 import { ModuleWindow } from '../components/ModuleWindow';
 import { OPN_MODULES, type OpnModuleId } from '../modules/registry';
@@ -352,6 +355,8 @@ export function DesktopLayout() {
     moduleId: OpnModuleId;
     title: string;
   } | null>(null);
+  const [desktopWallpaperDialogOpen, setDesktopWallpaperDialogOpen] =
+    useState(false);
   const [now, setNow] = useState(() => new Date());
   const [serverIpSummary, setServerIpSummary] = useState<string>(
     'Consultando IP do servidor...'
@@ -455,6 +460,8 @@ export function DesktopLayout() {
     desktopShortcutIds,
     positions,
     pinnedModules,
+    wallpaperUrl,
+    updateWallpaper,
     moveIcon,
     addDesktopShortcut,
     removeDesktopShortcut,
@@ -716,6 +723,27 @@ export function DesktopLayout() {
     path: string;
     nonce: number;
   } | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
+    Boolean(typeof document !== 'undefined' && document.fullscreenElement)
+  );
+
+  useEffect(() => {
+    function handleFullscreenChange() {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    }
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    };
+  }, []);
+
+  function handleToggleFullscreen() {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else {
+      void document.documentElement.requestFullscreen().catch(() => {});
+    }
+  }
 
   function handleShowDesktop() {
     setMinimizedIds(openOrder);
@@ -751,6 +779,7 @@ export function DesktopLayout() {
   return (
     <div
       className={styles.desktop}
+      style={{ backgroundImage: `url("${wallpaperUrl}")` }}
       onClick={() => {
         setStartMenuOpen(false);
         setTaskbarMenuPos(null);
@@ -1024,7 +1053,10 @@ export function DesktopLayout() {
             <MenuDivider />
             <MenuItem
               icon={<Image20Regular />}
-              onClick={() => handleOpenModule('system')}
+              onClick={() => {
+                setDesktopMenuPos(null);
+                setDesktopWallpaperDialogOpen(true);
+              }}
             >
               Trocar papel de parede
             </MenuItem>
@@ -1289,6 +1321,28 @@ export function DesktopLayout() {
         </div>
 
         <div className={styles.taskbarRight}>
+          <Tooltip
+            content={
+              isFullscreen ? 'Sair da tela cheia' : 'Maximizar tela cheia'
+            }
+            relationship="label"
+          >
+            <button
+              type="button"
+              className={styles.trayButton}
+              style={{ color: '#475569' }}
+              aria-label={
+                isFullscreen ? 'Sair da tela cheia' : 'Maximizar tela cheia'
+              }
+              onClick={handleToggleFullscreen}
+            >
+              {isFullscreen ? (
+                <FullScreenMinimize20Regular />
+              ) : (
+                <FullScreenMaximize20Regular />
+              )}
+            </button>
+          </Tooltip>
           <Menu openOnContext>
             <MenuTrigger disableButtonEnhancement>
               <Tooltip content={serverIpSummary} relationship="label">
@@ -1330,6 +1384,12 @@ export function DesktopLayout() {
           </div>
         </div>
       </footer>
+      <PersonalizationDialog
+        open={desktopWallpaperDialogOpen}
+        mode="desktop-only"
+        onClose={() => setDesktopWallpaperDialogOpen(false)}
+        onDesktopWallpaperChanged={(nextUrl) => updateWallpaper(nextUrl)}
+      />
     </div>
   );
 }

@@ -50,7 +50,7 @@ def get_system_info(db: Session = Depends(get_db)) -> dict[str, Any]:
     except Exception:
         pass
 
-    wallpaper_url = "/images/background.jpg"
+    wallpaper_url = "/images/wallpapers/bg01.jpg"
     pref = db.execute(
         select(UserPreference).where(UserPreference.ad_username == "Administrator")
     ).scalar_one_or_none()

@@ -639,9 +639,9 @@ opnserver/
 │   └── requirements.txt
 │
 ├── installer/
-│   ├── scripts/
-│   ├── packages/
-│   └── configuration/
+│   ├── install.sh
+│   ├── update.sh
+│   └── rollback.sh
 │
 ├── system/
 │   ├── systemd/
@@ -652,14 +652,14 @@ opnserver/
 │   └── migrations/
 │
 ├── docs/
-│   ├── architecture/
-│   ├── development/
-│   ├── installation/
-│   └── modules/
+│   ├── arquitetura/
+│   ├── modulos/
+│   ├── programs/
+│   └── scripts/
 │
 ├── tests/
 │
-├── AGENTS.md
+├── progress.md
 ├── README.md
 └── LICENSE
 ```
@@ -863,6 +863,16 @@ A interface web deverá facilitar a administração, mas não substituir os meca
 Os serviços deverão permanecer independentes e funcionais em suas respectivas tecnologias, enquanto o OPNServer atuará como uma camada de gerenciamento centralizada.
 
 **O objetivo não é reinventar os serviços de infraestrutura, mas integrá-los em uma plataforma única, organizada e acessível.**
+
+---
+
+## 23. Documentação operacional e estado atual
+
+- **Progresso do desenvolvimento:** [`progress.md`](progress.md)
+- **Instalação em produção (Ubuntu Server 26.04):** [`docs/scripts/install.md`](docs/scripts/install.md) (`installer/install.sh`)
+- **Atualização do servidor:** [`docs/scripts/update.md`](docs/scripts/update.md) (`installer/update.sh`)
+- **Rollback interativo:** [`docs/scripts/rollback.md`](docs/scripts/rollback.md) (`installer/rollback.sh`)
+- **Módulos e programas:** [`docs/modulos/`](docs/modulos/) e [`docs/programs/notepad.md`](docs/programs/notepad.md)
 
 ---
 

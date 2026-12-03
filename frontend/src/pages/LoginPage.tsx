@@ -1,15 +1,19 @@
-import { useState, type FormEvent } from 'react';
-import { Text, makeStyles } from '@fluentui/react-components';
+import { useEffect, useState, type FormEvent } from 'react';
+import { Button, Text, makeStyles } from '@fluentui/react-components';
 import {
   ArrowRight20Regular,
   Desktop20Regular,
   Eye20Regular,
   EyeOff20Regular,
+  FullScreenMaximize20Regular,
+  FullScreenMaximize24Regular,
+  FullScreenMinimize20Regular,
   Person20Filled,
   Person48Filled,
   Power20Regular,
 } from '@fluentui/react-icons';
 import { useAuth } from '../hooks/useAuth';
+import { fetchAppearanceSettings } from '../services/systemService';
 
 const useStyles = makeStyles({
   page: {
@@ -172,6 +176,66 @@ const useStyles = makeStyles({
     borderRadius: '4px',
     color: 'rgba(255, 255, 255, 0.85)',
   },
+  trayButton: {
+    width: '34px',
+    height: '34px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: '4px',
+    border: 'none',
+    backgroundColor: 'transparent',
+    color: 'rgba(255, 255, 255, 0.85)',
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: 'rgba(255, 255, 255, 0.14)',
+      color: '#ffffff',
+    },
+  },
+  fullscreenBackdrop: {
+    position: 'fixed',
+    inset: 0,
+    zIndex: 20,
+    backgroundColor: 'rgba(4, 12, 34, 0.58)',
+    backdropFilter: 'blur(10px)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '16px',
+  },
+  fullscreenModal: {
+    width: 'min(420px, 100%)',
+    backgroundColor: 'rgba(13, 30, 68, 0.92)',
+    border: '1px solid rgba(118, 175, 255, 0.4)',
+    borderRadius: '10px',
+    padding: '24px 22px',
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    textAlign: 'center',
+    gap: '14px',
+    boxShadow: '0 18px 48px rgba(0, 0, 0, 0.45)',
+    color: '#ffffff',
+  },
+  fullscreenIconBadge: {
+    width: '48px',
+    height: '48px',
+    borderRadius: '50%',
+    backgroundColor: 'rgba(0, 120, 212, 0.28)',
+    border: '1px solid rgba(118, 175, 255, 0.45)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    color: '#7cc4ff',
+  },
+  fullscreenActions: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '10px',
+    marginTop: '4px',
+    flexWrap: 'wrap',
+  },
 });
 
 export function LoginPage() {
@@ -184,6 +248,57 @@ export function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
+    Boolean(typeof document !== 'undefined' && document.fullscreenElement)
+  );
+  const [fullscreenPromptDismissed, setFullscreenPromptDismissed] =
+    useState(false);
+  const [lockWallpaperUrl, setLockWallpaperUrl] = useState(
+    '/images/wallpapers/bg02.jpg'
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchAppearanceSettings()
+      .then((res) => {
+        if (!cancelled && res.lockWallpaperUrl) {
+          setLockWallpaperUrl(
+            res.lockWallpaperUrl === '/images/background-lock.jpg'
+              ? '/images/wallpapers/bg02.jpg'
+              : res.lockWallpaperUrl
+          );
+        }
+      })
+      .catch(() => {
+        // Mantém fallback padrão caso o backend esteja offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    function handleFullscreenChange() {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    }
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+    };
+  }, []);
+
+  async function handleToggleFullscreen() {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await document.documentElement.requestFullscreen();
+      }
+      setFullscreenPromptDismissed(true);
+    } catch {
+      setFullscreenPromptDismissed(true);
+    }
+  }
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -201,7 +316,10 @@ export function LoginPage() {
   }
 
   return (
-    <div className={styles.page}>
+    <div
+      className={styles.page}
+      style={{ backgroundImage: `url("${lockWallpaperUrl}")` }}
+    >
       <div className={styles.waveOverlay} />
 
       <div className={styles.centerCard}>
@@ -308,6 +426,21 @@ export function LoginPage() {
       </div>
 
       <div className={styles.bottomRight}>
+        <button
+          type="button"
+          className={styles.trayButton}
+          title={isFullscreen ? 'Sair da tela cheia' : 'Maximizar tela cheia'}
+          aria-label={
+            isFullscreen ? 'Sair da tela cheia' : 'Maximizar tela cheia'
+          }
+          onClick={() => void handleToggleFullscreen()}
+        >
+          {isFullscreen ? (
+            <FullScreenMinimize20Regular />
+          ) : (
+            <FullScreenMaximize20Regular />
+          )}
+        </button>
         <span className={styles.trayIcon} title="Rede">
           <Desktop20Regular />
         </span>
@@ -315,6 +448,41 @@ export function LoginPage() {
           <Power20Regular />
         </span>
       </div>
+
+      {!isFullscreen && !fullscreenPromptDismissed && (
+        <div className={styles.fullscreenBackdrop}>
+          <div className={styles.fullscreenModal} role="dialog" aria-modal="true">
+            <div className={styles.fullscreenIconBadge}>
+              <FullScreenMaximize24Regular />
+            </div>
+            <Text size={400} weight="semibold" style={{ color: '#ffffff' }}>
+              Para uma melhor experiência, maximize a tela do sistema
+            </Text>
+            <Text
+              size={200}
+              style={{ color: 'rgba(255, 255, 255, 0.78)', lineHeight: '1.45' }}
+            >
+              A área de trabalho será exibida em tela cheia, sem barras superiores.
+            </Text>
+            <div className={styles.fullscreenActions}>
+              <Button
+                appearance="primary"
+                icon={<FullScreenMaximize20Regular />}
+                onClick={() => void handleToggleFullscreen()}
+              >
+                Maximizar
+              </Button>
+              <Button
+                appearance="subtle"
+                style={{ color: 'rgba(255, 255, 255, 0.85)' }}
+                onClick={() => setFullscreenPromptDismissed(true)}
+              >
+                Agora não
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -27,6 +27,7 @@ const POSITIONS_STORAGE_KEY = 'opnserver.desktop.positions.v1';
 const SHORTCUTS_STORAGE_KEY = 'opnserver.desktop.shortcuts.v1';
 const KNOWN_DEFAULTS_STORAGE_KEY = 'opnserver.desktop.known_defaults.v1';
 const PINNED_STORAGE_KEY = 'opnserver.taskbar.pinned.v1';
+const WALLPAPER_STORAGE_KEY = 'opnserver.desktop.wallpaper.v1';
 
 export const GRID_CELL_WIDTH = 96;
 export const GRID_CELL_HEIGHT = 96;
@@ -197,12 +198,23 @@ export function useDesktopState() {
     useState<DesktopPositions>(loadStoredPositions);
   const [pinnedModules, setPinnedModules] =
     useState<OpnModuleId[]>(loadStoredPinned);
+  const [wallpaperUrl, setWallpaperUrl] = useState<string>(() => {
+    try {
+      const stored = window.localStorage.getItem(WALLPAPER_STORAGE_KEY);
+      if (!stored || stored === '/images/background.jpg') {
+        return '/images/wallpapers/bg01.jpg';
+      }
+      return stored;
+    } catch {
+      return '/images/wallpapers/bg01.jpg';
+    }
+  });
 
   const prefsMetaRef = useRef<{
     wallpaper_url: string;
     theme_mode: 'light' | 'dark';
   }>({
-    wallpaper_url: '/images/background.jpg',
+    wallpaper_url: '/images/wallpapers/bg01.jpg',
     theme_mode: 'light',
   });
   const hasLocalMutationRef = useRef(false);
@@ -213,10 +225,21 @@ export function useDesktopState() {
       const res = await apiRequest<UserPreferenceApiResponse>(
         `/system/preferences?username=${encodeURIComponent(username)}`
       );
+      const rawWp = res.wallpaper_url;
+      const nextWallpaper =
+        !rawWp || rawWp === '/images/background.jpg'
+          ? '/images/wallpapers/bg01.jpg'
+          : rawWp;
       prefsMetaRef.current = {
-        wallpaper_url: res.wallpaper_url || '/images/background.jpg',
+        wallpaper_url: nextWallpaper,
         theme_mode: res.theme_mode === 'dark' ? 'dark' : 'light',
       };
+      setWallpaperUrl(nextWallpaper);
+      try {
+        window.localStorage.setItem(WALLPAPER_STORAGE_KEY, nextWallpaper);
+      } catch {
+        // Ignore storage errors
+      }
 
       if (res.desktop_layout_json) {
         const parsed = JSON.parse(
@@ -241,6 +264,31 @@ export function useDesktopState() {
   useEffect(() => {
     void refreshDesktopState();
   }, [refreshDesktopState]);
+
+  useEffect(() => {
+    function handleExternalWallpaperChange(event: Event) {
+      const custom = event as CustomEvent<string>;
+      if (typeof custom.detail === 'string' && custom.detail) {
+        prefsMetaRef.current.wallpaper_url = custom.detail;
+        setWallpaperUrl(custom.detail);
+        try {
+          window.localStorage.setItem(WALLPAPER_STORAGE_KEY, custom.detail);
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    }
+    window.addEventListener(
+      'opnserver:wallpaper-updated',
+      handleExternalWallpaperChange
+    );
+    return () => {
+      window.removeEventListener(
+        'opnserver:wallpaper-updated',
+        handleExternalWallpaperChange
+      );
+    };
+  }, []);
 
   // Persiste alterações reais no SQLite com debounce para evitar excesso de requisições durante arraste
   useEffect(() => {
@@ -365,10 +413,22 @@ export function useDesktopState() {
     setPinnedModules((prev) => prev.filter((id) => id !== moduleId));
   }, []);
 
+  const updateWallpaper = useCallback((nextUrl: string) => {
+    prefsMetaRef.current.wallpaper_url = nextUrl;
+    setWallpaperUrl(nextUrl);
+    try {
+      window.localStorage.setItem(WALLPAPER_STORAGE_KEY, nextUrl);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
   return {
     desktopShortcutIds,
     positions,
     pinnedModules,
+    wallpaperUrl,
+    updateWallpaper,
     moveIcon,
     addDesktopShortcut,
     removeDesktopShortcut,
