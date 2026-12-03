@@ -93,7 +93,37 @@ function loadStoredExplorerViewMode(): ExplorerViewMode {
 
 interface ExplorerViewProps {
   initialSection?: 'this-pc' | 'fileserver';
-  onOpenModule?: (moduleId: OpnModuleId) => void;
+  onOpenModule?: (
+    moduleId: OpnModuleId,
+    launchParams?: { filePath?: string }
+  ) => void;
+}
+
+const TEXT_EDITABLE_EXTENSIONS = new Set([
+  'txt',
+  'log',
+  'conf',
+  'cfg',
+  'ini',
+  'md',
+  'json',
+  'yml',
+  'yaml',
+  'sh',
+  'env',
+  'csv',
+  'xml',
+  'service',
+  'toml',
+]);
+
+function isTextEditableFile(fileName: string): boolean {
+  const dotIdx = fileName.lastIndexOf('.');
+  if (dotIdx <= 0 || dotIdx === fileName.length - 1) {
+    return false;
+  }
+  const ext = fileName.slice(dotIdx + 1).toLowerCase();
+  return TEXT_EDITABLE_EXTENSIONS.has(ext);
 }
 
 const useStyles = makeStyles({
@@ -2122,6 +2152,8 @@ export function ExplorerView({
                       onDoubleClick={() => {
                         if (entry.isDirectory) {
                           navigateToSection('directory', entry.path);
+                        } else if (isTextEditableFile(entry.name)) {
+                          onOpenModule?.('notepad', { filePath: entry.path });
                         }
                       }}
                       onContextMenu={(event) => {
@@ -2193,6 +2225,8 @@ export function ExplorerView({
                       onDoubleClick={() => {
                         if (entry.isDirectory) {
                           navigateToSection('directory', entry.path);
+                        } else if (isTextEditableFile(entry.name)) {
+                          onOpenModule?.('notepad', { filePath: entry.path });
                         }
                       }}
                       onContextMenu={(event) => {

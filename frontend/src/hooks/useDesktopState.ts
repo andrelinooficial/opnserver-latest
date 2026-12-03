@@ -25,6 +25,7 @@ export type DesktopPositions = Partial<Record<OpnModuleId, GridPosition>>;
 
 const POSITIONS_STORAGE_KEY = 'opnserver.desktop.positions.v1';
 const SHORTCUTS_STORAGE_KEY = 'opnserver.desktop.shortcuts.v1';
+const KNOWN_DEFAULTS_STORAGE_KEY = 'opnserver.desktop.known_defaults.v1';
 const PINNED_STORAGE_KEY = 'opnserver.taskbar.pinned.v1';
 
 export const GRID_CELL_WIDTH = 96;
@@ -36,10 +37,45 @@ function buildDefaultShortcuts(): OpnModuleId[] {
   return OPN_MODULES.filter((mod) => mod.showOnDesktop).map((mod) => mod.id);
 }
 
+function readInitialKnownDefaults(): OpnModuleId[] | null {
+  try {
+    const rawKnown = window.localStorage.getItem(KNOWN_DEFAULTS_STORAGE_KEY);
+    if (!rawKnown) {
+      return null;
+    }
+    const parsed = JSON.parse(rawKnown) as OpnModuleId[];
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+const INITIAL_KNOWN_DEFAULTS = readInitialKnownDefaults();
+
+function mergeNewDefaultShortcuts(existing: OpnModuleId[]): OpnModuleId[] {
+  const defaults = buildDefaultShortcuts();
+  const known = INITIAL_KNOWN_DEFAULTS ?? existing;
+
+  const newDefaults = defaults.filter(
+    (id) => !known.includes(id) && !existing.includes(id)
+  );
+
+  try {
+    window.localStorage.setItem(
+      KNOWN_DEFAULTS_STORAGE_KEY,
+      JSON.stringify(defaults)
+    );
+  } catch {
+    // Ignore storage errors
+  }
+
+  return newDefaults.length > 0 ? [...existing, ...newDefaults] : existing;
+}
+
 function buildDefaultPositions(): DesktopPositions {
   const defaults: DesktopPositions = {};
   buildDefaultShortcuts().forEach((id, index) => {
-    defaults[id] = { col: 0, row: index };
+    defaults[id] = { col: Math.floor(index / 6), row: index % 6 };
   });
   return defaults;
 }
@@ -48,10 +84,17 @@ function loadStoredShortcuts(): OpnModuleId[] {
   try {
     const raw = window.localStorage.getItem(SHORTCUTS_STORAGE_KEY);
     if (!raw) {
-      return buildDefaultShortcuts();
+      const defaults = buildDefaultShortcuts();
+      window.localStorage.setItem(
+        KNOWN_DEFAULTS_STORAGE_KEY,
+        JSON.stringify(defaults)
+      );
+      return defaults;
     }
     const parsed = JSON.parse(raw) as OpnModuleId[];
-    return Array.isArray(parsed) ? parsed : buildDefaultShortcuts();
+    return Array.isArray(parsed)
+      ? mergeNewDefaultShortcuts(parsed)
+      : buildDefaultShortcuts();
   } catch {
     return buildDefaultShortcuts();
   }
@@ -121,14 +164,14 @@ export function pixelsToGrid(
     0,
     Math.floor(
       (workspaceWidth - WORKSPACE_PADDING_X * 2 - GRID_CELL_WIDTH) /
-        GRID_CELL_WIDTH
+      GRID_CELL_WIDTH
     )
   );
   const maxRow = Math.max(
     0,
     Math.floor(
       (workspaceHeight - WORKSPACE_PADDING_Y * 2 - GRID_CELL_HEIGHT) /
-        GRID_CELL_HEIGHT
+      GRID_CELL_HEIGHT
     )
   );
 
@@ -181,7 +224,7 @@ export function useDesktopState() {
         ) as PersistedDesktopLayout;
         hasLocalMutationRef.current = false;
         if (Array.isArray(parsed.shortcuts)) {
-          setDesktopShortcutIds(parsed.shortcuts);
+          setDesktopShortcutIds(mergeNewDefaultShortcuts(parsed.shortcuts));
         }
         if (parsed.positions && typeof parsed.positions === 'object') {
           setPositions({ ...buildDefaultPositions(), ...parsed.positions });

@@ -34,7 +34,11 @@ interface ModuleWindowProps {
   onFocus: () => void;
   onMinimize: () => void;
   onClose: () => void;
-  onOpenModule?: (moduleId: OpnModuleId) => void;
+  onOpenModule?: (
+    moduleId: OpnModuleId,
+    launchParams?: { filePath?: string }
+  ) => void;
+  notepadLaunchFile?: { path: string; nonce: number } | null;
 }
 
 interface WindowDragState {
@@ -171,6 +175,7 @@ export function ModuleWindow({
   onMinimize,
   onClose,
   onOpenModule,
+  notepadLaunchFile,
 }: ModuleWindowProps) {
   const styles = useStyles();
   const windowRef = useRef<HTMLDivElement | null>(null);
@@ -375,7 +380,7 @@ export function ModuleWindow({
         </div>
       ) : module.id === 'notepad' ? (
         <div className={styles.contentFullBleed}>
-          <NotepadView />
+          <NotepadView initialFile={notepadLaunchFile} />
         </div>
       ) : (
         <div className={styles.content}>

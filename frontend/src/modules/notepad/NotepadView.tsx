@@ -153,7 +153,11 @@ function computeCursorPosition(text: string, selectionStart: number) {
   return { line, col };
 }
 
-export function NotepadView() {
+export interface NotepadViewProps {
+  initialFile?: { path: string; nonce: number } | null;
+}
+
+export function NotepadView({ initialFile }: NotepadViewProps) {
   const styles = useStyles();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -181,6 +185,47 @@ export function NotepadView() {
   } | null>(null);
 
   const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false);
+
+  useEffect(() => {
+    if (!initialFile?.path) {
+      return;
+    }
+    let cancelled = false;
+    async function loadInitialServerFile(filePath: string) {
+      setServerBusy(true);
+      setFeedback(null);
+      try {
+        const res = await readServerTextFile(filePath);
+        if (cancelled) {
+          return;
+        }
+        setContent(res.content.replace(/\r\n/g, '\n'));
+        setFileName(res.name || filePath.split('/').pop() || 'arquivo');
+        setServerPath(res.path);
+        setLineEnding(res.lineEnding || 'LF');
+        setIsDirty(false);
+        setCursor({ line: 1, col: 1 });
+      } catch (err) {
+        if (!cancelled) {
+          setFeedback({
+            intent: 'error',
+            text:
+              err instanceof Error
+                ? err.message
+                : `Não foi possível abrir '${filePath}'.`,
+          });
+        }
+      } finally {
+        if (!cancelled) {
+          setServerBusy(false);
+        }
+      }
+    }
+    void loadInitialServerFile(initialFile.path);
+    return () => {
+      cancelled = true;
+    };
+  }, [initialFile?.path, initialFile?.nonce]);
 
   const updateCursorFromElement = useCallback((el: HTMLTextAreaElement | null, text: string) => {
     if (!el) {

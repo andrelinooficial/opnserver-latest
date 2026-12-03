@@ -694,7 +694,16 @@ export function DesktopLayout() {
     setDesktopMenuPos(null);
   }
 
-  function handleOpenModule(moduleId: OpnModuleId) {
+  function handleOpenModule(
+    moduleId: OpnModuleId,
+    launchParams?: { filePath?: string }
+  ) {
+    if (moduleId === 'notepad' && launchParams?.filePath) {
+      setNotepadLaunchFile({
+        path: launchParams.filePath,
+        nonce: Date.now(),
+      });
+    }
     setOpenOrder((prev) => (prev.includes(moduleId) ? prev : [...prev, moduleId]));
     focusWindow(moduleId);
     setSelectedIcons([moduleId]);
@@ -702,6 +711,11 @@ export function DesktopLayout() {
     setTaskbarMenuPos(null);
     setDesktopMenuPos(null);
   }
+
+  const [notepadLaunchFile, setNotepadLaunchFile] = useState<{
+    path: string;
+    nonce: number;
+  } | null>(null);
 
   function handleShowDesktop() {
     setMinimizedIds(openOrder);
@@ -936,6 +950,9 @@ export function DesktopLayout() {
               onMinimize={() => handleMinimizeWindow(mod.id)}
               onClose={() => handleCloseWindow(mod.id)}
               onOpenModule={handleOpenModule}
+              notepadLaunchFile={
+                mod.id === 'notepad' ? notepadLaunchFile : undefined
+              }
             />
           );
         })}

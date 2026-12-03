@@ -189,3 +189,106 @@ def paste_entries(payload: ExplorerPastePayload) -> dict[str, Any]:
             "A execução real no Linux aguarda liberação de escrita e integração com /home."
         ),
     )
+
+
+_BLOCKED_FILE_ROOTS = ("/etc", "/root", "/proc", "/sys", "/dev", "/boot", "/run")
+_MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024
+
+
+def _validate_text_file_path(raw_path: str) -> Path:
+    """Resolve o caminho e bloqueia diretórios críticos do sistema operacional."""
+    try:
+        target = Path(raw_path).resolve()
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Caminho de arquivo inválido.",
+        ) from exc
+
+    for blocked in _BLOCKED_FILE_ROOTS:
+        blocked_path = Path(blocked)
+        if target == blocked_path or target.is_relative_to(blocked_path):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Acesso bloqueado ao caminho protegido: {blocked}",
+            )
+    return target
+
+
+@router.get("/file")
+def read_text_file(
+    path: str = Query(..., min_length=1, description="Caminho do arquivo texto no Linux"),
+) -> dict[str, Any]:
+    """Lê o conteúdo de um arquivo texto real no servidor para exibição no Bloco de Notas."""
+    target = _validate_text_file_path(path)
+
+    if not target.exists() or not target.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Arquivo não encontrado: {path}",
+        )
+
+    try:
+        size_bytes = target.stat().st_size
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Sem permissão para acessar {target}.",
+        ) from exc
+
+    if size_bytes > _MAX_TEXT_FILE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Arquivo excede o limite de 2 MB para abertura no Bloco de Notas.",
+        )
+
+    try:
+        raw_bytes = target.read_bytes()
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Sem permissão de leitura para {target}.",
+        ) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Falha ao ler arquivo {target}.",
+        ) from exc
+
+    try:
+        text_content = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="O arquivo não é texto UTF-8 válido.",
+        ) from exc
+
+    line_ending: Literal["LF", "CRLF"] = "CRLF" if "\r\n" in text_content else "LF"
+    return {
+        "path": str(target),
+        "name": target.name,
+        "content": text_content,
+        "encoding": "utf-8",
+        "lineEnding": line_ending,
+        "sizeBytes": size_bytes,
+        "readOnly": True,
+    }
+
+
+class ExplorerFileWritePayload(BaseModel):
+    path: str = Field(..., min_length=1)
+    content: str
+    lineEnding: Literal["LF", "CRLF"] = "LF"
+
+
+@router.put("/file")
+def save_text_file(payload: ExplorerFileWritePayload) -> dict[str, Any]:
+    """Estrutura preparada para gravação controlada de arquivos texto no Linux."""
+    target = _validate_text_file_path(payload.path)
+    raise HTTPException(
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+        detail=(
+            f"Gravação de '{target}' preparada no backend. "
+            "A escrita real no Linux aguarda ativação do helper privilegiado e auditoria."
+        ),
+    )
