@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Button, Text, makeStyles } from '@fluentui/react-components';
+import { Button, Spinner, Text, makeStyles } from '@fluentui/react-components';
 import {
   ArrowRight20Regular,
   Desktop20Regular,
@@ -240,7 +240,7 @@ const useStyles = makeStyles({
 
 export function LoginPage() {
   const styles = useStyles();
-  const { login } = useAuth();
+  const { login, isEnteringDesktop, session } = useAuth();
 
   const [otherUserMode, setOtherUserMode] = useState(false);
   const [username, setUsername] = useState('Administrator');
@@ -328,60 +328,85 @@ export function LoginPage() {
         </div>
 
         <Text className={styles.userTitle}>
-          {otherUserMode ? 'Outro usuário' : 'Administrator'}
+          {isEnteringDesktop
+            ? session?.username ?? 'Administrator'
+            : otherUserMode
+            ? 'Outro usuário'
+            : 'Administrator'}
         </Text>
 
-        <form className={styles.form} onSubmit={(e) => void handleSubmit(e)}>
-          {otherUserMode && (
+        {isEnteringDesktop ? (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: '12px',
+              marginTop: '6px',
+            }}
+          >
+            <Spinner
+              size="large"
+              appearance="inverted"
+              aria-label="Iniciando sessão"
+            />
+            <Text size={300} style={{ color: 'rgba(255, 255, 255, 0.9)' }}>
+              Bem-vindo
+            </Text>
+          </div>
+        ) : (
+          <form className={styles.form} onSubmit={(e) => void handleSubmit(e)}>
+            {otherUserMode && (
+              <div className={styles.inputBox}>
+                <input
+                  type="text"
+                  className={styles.inputField}
+                  placeholder="Nome de usuário"
+                  value={username}
+                  onChange={(e) => setUsername(e.target.value)}
+                  autoFocus
+                />
+              </div>
+            )}
+
             <div className={styles.inputBox}>
               <input
-                type="text"
+                type={showPassword ? 'text' : 'password'}
                 className={styles.inputField}
-                placeholder="Nome de usuário"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                autoFocus
+                placeholder="Senha"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoFocus={!otherUserMode}
               />
+              <button
+                type="button"
+                className={styles.iconButton}
+                aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                onClick={() => setShowPassword((prev) => !prev)}
+              >
+                {showPassword ? <EyeOff20Regular /> : <Eye20Regular />}
+              </button>
+              <button
+                type="submit"
+                className={styles.iconButton}
+                aria-label="Entrar"
+                disabled={submitting}
+              >
+                <ArrowRight20Regular />
+              </button>
             </div>
-          )}
 
-          <div className={styles.inputBox}>
-            <input
-              type={showPassword ? 'text' : 'password'}
-              className={styles.inputField}
-              placeholder="Senha"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoFocus={!otherUserMode}
-            />
-            <button
-              type="button"
-              className={styles.iconButton}
-              aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
-              onClick={() => setShowPassword((prev) => !prev)}
-            >
-              {showPassword ? <EyeOff20Regular /> : <Eye20Regular />}
-            </button>
-            <button
-              type="submit"
-              className={styles.iconButton}
-              aria-label="Entrar"
-              disabled={submitting}
-            >
-              <ArrowRight20Regular />
-            </button>
-          </div>
+            {error && (
+              <Text size={200} className={styles.errorText}>
+                {error}
+              </Text>
+            )}
 
-          {error && (
-            <Text size={200} className={styles.errorText}>
-              {error}
+            <Text size={100} className={styles.hintText}>
+              Teste inicial: Administrator / opnserver
             </Text>
-          )}
-
-          <Text size={100} className={styles.hintText}>
-            Teste inicial: Administrator / opnserver
-          </Text>
-        </form>
+          </form>
+        )}
       </div>
 
       <div className={styles.bottomLeft}>

@@ -12,16 +12,7 @@ import {
   SquareMultiple20Regular,
   Subtract20Regular,
 } from '@fluentui/react-icons';
-import { ActiveDirectoryView } from '../modules/active-directory/ActiveDirectoryView';
-import { DnsManagerView } from '../modules/dns/DnsManagerView';
-import { ExplorerView } from '../modules/explorer/ExplorerView';
-import { NetworkView } from '../modules/network/NetworkView';
-import { ServerManagerView } from '../modules/server-manager/ServerManagerView';
-import { ServicesView } from '../modules/services/ServicesView';
-import { SystemView } from '../modules/system/SystemView';
-import { TaskManagerView } from '../modules/monitoring/TaskManagerView';
-import { TerminalView } from '../modules/terminal/TerminalView';
-import { NotepadView } from '../modules/notepad/NotepadView';
+import { renderModuleContent } from '../modules/moduleRenderer';
 import type { OpnModuleDefinition, OpnModuleId } from '../modules/registry';
 
 interface ModuleWindowProps {
@@ -339,58 +330,27 @@ export function ModuleWindow({
           </button>
         </div>
       </div>
-      {module.id === 'task-manager' ? (
-        <div className={styles.contentFullBleed}>
-          <TaskManagerView />
-        </div>
-      ) : module.id === 'dashboard' ? (
-        <div className={styles.contentFullBleed}>
-          <ServerManagerView
-            initialSection="dashboard"
-            onOpenModule={onOpenModule}
-          />
-        </div>
-      ) : module.id === 'services' ? (
-        <div className={styles.contentFullBleed}>
-          <ServicesView />
-        </div>
-      ) : module.id === 'active-directory' ? (
-        <div className={styles.contentFullBleed}>
-          <ActiveDirectoryView />
-        </div>
-      ) : module.id === 'dns' ? (
-        <div className={styles.contentFullBleed}>
-          <DnsManagerView />
-        </div>
-      ) : module.id === 'network' ? (
-        <div className={styles.contentFullBleed}>
-          <NetworkView />
-        </div>
-      ) : module.id === 'system' ? (
-        <div className={styles.contentFullBleed}>
-          <SystemView />
-        </div>
-      ) : module.id === 'explorer' ? (
-        <div className={styles.contentFullBleed}>
-          <ExplorerView initialSection="this-pc" onOpenModule={onOpenModule} />
-        </div>
-      ) : module.id === 'terminal' ? (
-        <div className={styles.contentFullBleed}>
-          <TerminalView />
-        </div>
-      ) : module.id === 'notepad' ? (
-        <div className={styles.contentFullBleed}>
-          <NotepadView initialFile={notepadLaunchFile} />
-        </div>
-      ) : (
-        <div className={styles.content}>
-          <Title3>{module.title}</Title3>
-          <Text>{module.description}</Text>
-          <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
-            Módulo pronto para integração com os endpoints reais da API REST do backend FastAPI.
-          </Text>
-        </div>
-      )}
+      {(() => {
+        const content = renderModuleContent({
+          module,
+          onOpenModule,
+          notepadLaunchFile,
+        });
+
+        if (content) {
+          return <div className={styles.contentFullBleed}>{content}</div>;
+        }
+
+        return (
+          <div className={styles.content}>
+            <Title3>{module.title}</Title3>
+            <Text>{module.description}</Text>
+            <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
+              Módulo estruturado e pronto para implementação isolada e integração com a API REST.
+            </Text>
+          </div>
+        );
+      })()}
     </Card>
   );
 }

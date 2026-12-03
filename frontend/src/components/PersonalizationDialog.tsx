@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Button,
   Dialog,
+  DialogActions,
   DialogBody,
   DialogContent,
   DialogSurface,
+  DialogTitle,
   MessageBar,
   MessageBarBody,
   Spinner,
@@ -13,19 +15,26 @@ import {
   tokens,
 } from '@fluentui/react-components';
 import {
+  AppsList20Regular,
   ArrowUpload16Regular,
   ChevronRight16Regular,
+  Delete16Regular,
   Dismiss20Regular,
   Image20Regular,
   LockClosed20Regular,
 } from '@fluentui/react-icons';
 import { useAuth } from '../hooks/useAuth';
 import {
+  deleteUploadedWallpaper,
   fetchAppearanceSettings,
+  fetchUploadedWallpapers,
   fetchUserPreferences,
+  saveStartMenuPreference,
   updateDesktopWallpaper,
   updateLockWallpaper,
   uploadWallpaperImage,
+  type StartMenuStyle,
+  type UploadedWallpaperItem,
 } from '../services/systemService';
 
 interface PersonalizationDialogProps {
@@ -184,6 +193,24 @@ const useStyles = makeStyles({
     borderRadius: '2px',
     backgroundColor: '#0078d4',
   },
+  thumbDeleteBtn: {
+    position: 'absolute',
+    top: '4px',
+    right: '4px',
+    width: '22px',
+    height: '22px',
+    borderRadius: '50%',
+    border: 'none',
+    backgroundColor: 'rgba(185, 28, 28, 0.88)',
+    color: '#ffffff',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: '#b91c1c',
+    },
+  },
   settingsList: {
     display: 'flex',
     flexDirection: 'column',
@@ -243,6 +270,13 @@ export function PersonalizationDialog({
   const [activeTarget, setActiveTarget] = useState<'desktop' | 'lock'>('desktop');
   const [desktopUrl, setDesktopUrl] = useState(DEFAULT_DESKTOP_WALLPAPER);
   const [lockUrl, setLockUrl] = useState(DEFAULT_LOCK_WALLPAPER);
+  const [startMenuStyle, setStartMenuStyle] =
+    useState<StartMenuStyle>('standard');
+  const [uploadedItems, setUploadedItems] = useState<UploadedWallpaperItem[]>(
+    []
+  );
+  const [pendingDelete, setPendingDelete] =
+    useState<UploadedWallpaperItem | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -260,9 +294,10 @@ export function PersonalizationDialog({
     async function load() {
       setLoading(true);
       try {
-        const [prefs, appearance] = await Promise.all([
+        const [prefs, appearance, uploads] = await Promise.all([
           fetchUserPreferences(username).catch(() => null),
           fetchAppearanceSettings().catch(() => null),
+          fetchUploadedWallpapers().catch(() => []),
         ]);
         if (cancelled) return;
         if (prefs?.wallpaper_url) {
@@ -278,6 +313,31 @@ export function PersonalizationDialog({
             )
           );
         }
+        let userMenuStyle: StartMenuStyle | null = null;
+        if (prefs?.desktop_layout_json) {
+          try {
+            const parsed = JSON.parse(prefs.desktop_layout_json) as {
+              startMenuStyle?: unknown;
+            };
+            if (
+              parsed?.startMenuStyle === 'standard' ||
+              parsed?.startMenuStyle === 'minimal'
+            ) {
+              userMenuStyle = parsed.startMenuStyle;
+            }
+          } catch {
+            // Ignore malformed desktop layout JSON
+          }
+        }
+        if (userMenuStyle) {
+          setStartMenuStyle(userMenuStyle);
+        } else if (
+          appearance?.startMenuStyle === 'standard' ||
+          appearance?.startMenuStyle === 'minimal'
+        ) {
+          setStartMenuStyle(appearance.startMenuStyle);
+        }
+        setUploadedItems(uploads);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -327,6 +387,38 @@ export function PersonalizationDialog({
     }
   }
 
+  async function handleStartMenuStyleChange(nextStyle: StartMenuStyle) {
+    if (nextStyle === startMenuStyle || saving) {
+      return;
+    }
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await saveStartMenuPreference(username, nextStyle);
+      setStartMenuStyle(nextStyle);
+      window.dispatchEvent(
+        new CustomEvent('opnserver:start-menu-updated', { detail: nextStyle })
+      );
+      setFeedback({
+        intent: 'success',
+        text:
+          nextStyle === 'minimal'
+            ? 'Menu Iniciar alterado para o modo minimalista por categorias.'
+            : 'Menu Iniciar alterado para o modo padrão.',
+      });
+    } catch (err) {
+      setFeedback({
+        intent: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao salvar o estilo do Menu Iniciar.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function handleFileUpload(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = '';
@@ -337,6 +429,8 @@ export function PersonalizationDialog({
     setFeedback(null);
     try {
       const res = await uploadWallpaperImage(effectiveTarget, username, file);
+      const updatedUploads = await fetchUploadedWallpapers().catch(() => []);
+      setUploadedItems(updatedUploads);
       if (effectiveTarget === 'desktop') {
         setDesktopUrl(res.url);
         onDesktopWallpaperChanged?.(res.url);
@@ -367,23 +461,58 @@ export function PersonalizationDialog({
     }
   }
 
-  const galleryItems = [...BUILTIN_WALLPAPERS];
-  if (
-    activePreviewUrl &&
-    !galleryItems.some((item) => item.url === activePreviewUrl)
-  ) {
-    galleryItems.push({ label: 'Personalizado', url: activePreviewUrl });
+  async function confirmDeleteUploaded() {
+    if (!pendingDelete) {
+      return;
+    }
+    const targetItem = pendingDelete;
+    setPendingDelete(null);
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await deleteUploadedWallpaper(targetItem.filename, username);
+      setUploadedItems((prev) =>
+        prev.filter((item) => item.filename !== targetItem.filename)
+      );
+      if (desktopUrl === res.deletedUrl) {
+        setDesktopUrl(res.desktopFallbackUrl);
+        onDesktopWallpaperChanged?.(res.desktopFallbackUrl);
+        window.dispatchEvent(
+          new CustomEvent('opnserver:wallpaper-updated', {
+            detail: res.desktopFallbackUrl,
+          })
+        );
+      }
+      if (lockUrl === res.deletedUrl) {
+        setLockUrl(res.lockFallbackUrl);
+      }
+      setFeedback({
+        intent: 'success',
+        text: 'Imagem personalizada excluída com sucesso.',
+      });
+    } catch (err) {
+      setFeedback({
+        intent: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao excluir imagem personalizada.',
+      });
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(_e, data) => {
-        if (!data.open) {
-          onClose();
-        }
-      }}
-    >
+    <>
+      <Dialog
+        open={open}
+        onOpenChange={(_e, data) => {
+          if (!data.open) {
+            onClose();
+          }
+        }}
+      >
       <DialogSurface
         className={styles.surface}
         onClick={(e) => e.stopPropagation()}
@@ -441,14 +570,14 @@ export function PersonalizationDialog({
                     </Text>
 
                     <div className={styles.thumbsGrid}>
-                      {galleryItems.map((item) => {
+                      {BUILTIN_WALLPAPERS.map((item) => {
                         const selected = activePreviewUrl === item.url;
                         return (
                           <button
                             key={item.url}
                             type="button"
                             disabled={saving}
-                            title={item.label}
+                            title={`${item.label} (padrão do sistema)`}
                             className={`${styles.thumbCard} ${
                               selected ? styles.thumbCardSelected : ''
                             }`}
@@ -459,6 +588,45 @@ export function PersonalizationDialog({
                               <div className={styles.thumbMiniPill} />
                             </div>
                           </button>
+                        );
+                      })}
+
+                      {uploadedItems.map((item) => {
+                        const selected = activePreviewUrl === item.url;
+                        return (
+                          <div
+                            key={item.filename}
+                            role="button"
+                            tabIndex={0}
+                            title={`Imagem enviada (${item.filename})`}
+                            className={`${styles.thumbCard} ${
+                              selected ? styles.thumbCardSelected : ''
+                            }`}
+                            style={{ backgroundImage: `url("${item.url}")` }}
+                            onClick={() => !saving && void applyWallpaper(item.url)}
+                            onKeyDown={(e) => {
+                              if ((e.key === 'Enter' || e.key === ' ') && !saving) {
+                                void applyWallpaper(item.url);
+                              }
+                            }}
+                          >
+                            <button
+                              type="button"
+                              className={styles.thumbDeleteBtn}
+                              title="Excluir imagem enviada"
+                              aria-label={`Excluir ${item.filename}`}
+                              disabled={saving}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPendingDelete(item);
+                              }}
+                            >
+                              <Delete16Regular />
+                            </button>
+                            <div className={styles.thumbMiniCard}>
+                              <div className={styles.thumbMiniPill} />
+                            </div>
+                          </div>
                         );
                       })}
                     </div>
@@ -563,6 +731,55 @@ export function PersonalizationDialog({
                       </div>
                     </div>
                   )}
+
+                  {mode === 'both' && (
+                    <div className={styles.settingRow}>
+                      <div className={styles.settingRowLeft}>
+                        <AppsList20Regular />
+                        <div className={styles.settingRowText}>
+                          <Text size={300} weight="semibold">
+                            Menu Iniciar
+                          </Text>
+                          <Text
+                            size={200}
+                            style={{ color: tokens.colorNeutralForeground3 }}
+                          >
+                            Escolha entre o layout padrão ou minimalista por categorias
+                          </Text>
+                        </div>
+                      </div>
+                      <div className={styles.settingRowRight}>
+                        <Button
+                          size="small"
+                          appearance={
+                            startMenuStyle === 'standard'
+                              ? 'primary'
+                              : 'secondary'
+                          }
+                          disabled={saving}
+                          onClick={() =>
+                            void handleStartMenuStyleChange('standard')
+                          }
+                        >
+                          Padrão
+                        </Button>
+                        <Button
+                          size="small"
+                          appearance={
+                            startMenuStyle === 'minimal'
+                              ? 'primary'
+                              : 'secondary'
+                          }
+                          disabled={saving}
+                          onClick={() =>
+                            void handleStartMenuStyleChange('minimal')
+                          }
+                        >
+                          Minimalista
+                        </Button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </>
             )}
@@ -575,6 +792,41 @@ export function PersonalizationDialog({
           </DialogContent>
         </DialogBody>
       </DialogSurface>
-    </Dialog>
+      </Dialog>
+
+      <Dialog
+        open={pendingDelete !== null}
+        onOpenChange={(_e, data) => {
+          if (!data.open) {
+            setPendingDelete(null);
+          }
+        }}
+      >
+        <DialogSurface onClick={(e) => e.stopPropagation()}>
+          <DialogBody>
+            <DialogTitle>Excluir imagem enviada?</DialogTitle>
+            <DialogContent>
+              Deseja excluir permanentemente a imagem &ldquo;
+              {pendingDelete?.filename}&rdquo;? Se ela estiver em uso, o sistema
+              voltará para a imagem padrão.
+            </DialogContent>
+            <DialogActions>
+              <Button
+                appearance="secondary"
+                onClick={() => setPendingDelete(null)}
+              >
+                Cancelar
+              </Button>
+              <Button
+                appearance="primary"
+                onClick={() => void confirmDeleteUploaded()}
+              >
+                Excluir
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+    </>
   );
 }

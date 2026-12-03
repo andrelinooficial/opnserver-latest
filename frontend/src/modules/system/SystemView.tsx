@@ -1,13 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Button,
-  Dialog,
-  DialogActions,
-  DialogBody,
-  DialogContent,
-  DialogSurface,
-  DialogTitle,
-  Input,
   Link,
   MessageBar,
   MessageBarBody,
@@ -24,11 +17,15 @@ import {
   Image20Regular,
   Shield20Filled,
 } from '@fluentui/react-icons';
+import { useAuth } from '../../hooks/useAuth';
 import {
+  fetchAppearanceSettings,
   fetchSystemInfo,
+  updateWatermarkSetting,
   type SystemInfoResponse,
 } from '../../services/systemService';
 import { PersonalizationDialog } from '../../components/PersonalizationDialog';
+import { SystemPropertiesWindow } from '../../components/SystemPropertiesWindow';
 
 const useStyles = makeStyles({
   root: {
@@ -123,19 +120,33 @@ const useStyles = makeStyles({
 
 export function SystemView() {
   const styles = useStyles();
+  const { session } = useAuth();
+  const username = session?.username ?? 'Administrator';
   const [info, setInfo] = useState<SystemInfoResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [hostnameDialogOpen, setHostnameDialogOpen] = useState(false);
+  const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [personalizationOpen, setPersonalizationOpen] = useState(false);
-  const [newHostname, setNewHostname] = useState('');
+  const [showWatermark, setShowWatermark] = useState<boolean>(() => {
+    try {
+      const stored = window.localStorage.getItem('opnserver.desktop.watermark.v1');
+      return stored === null ? true : stored !== '0';
+    } catch {
+      return true;
+    }
+  });
 
   const loadSystemInfo = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetchSystemInfo();
+      const [res, appearance] = await Promise.all([
+        fetchSystemInfo(),
+        fetchAppearanceSettings().catch(() => null),
+      ]);
       setInfo(res);
-      setNewHostname(res.hostname);
+      if (appearance && typeof appearance.showWatermark === 'boolean') {
+        setShowWatermark(appearance.showWatermark);
+      }
       setError(null);
     } catch (err) {
       setError(
@@ -147,6 +158,22 @@ export function SystemView() {
       setLoading(false);
     }
   }, []);
+
+  async function handleSaveWatermark(nextValue: boolean) {
+    await updateWatermarkSetting(username, nextValue).catch(() => null);
+    setShowWatermark(nextValue);
+    try {
+      window.localStorage.setItem(
+        'opnserver.desktop.watermark.v1',
+        nextValue ? '1' : '0'
+      );
+    } catch {
+      // Ignore storage errors
+    }
+    window.dispatchEvent(
+      new CustomEvent('opnserver:watermark-updated', { detail: nextValue })
+    );
+  }
 
   useEffect(() => {
     void loadSystemInfo();
@@ -272,7 +299,7 @@ export function SystemView() {
 
           <Link
             className={styles.changeAction}
-            onClick={() => setHostnameDialogOpen(true)}
+            onClick={() => setPropertiesOpen(true)}
           >
             <Shield20Filled style={{ color: '#0078d4' }} />
             <span>Alterar configurações</span>
@@ -314,48 +341,15 @@ export function SystemView() {
         </div>
       </section>
 
-      <Dialog
-        open={hostnameDialogOpen}
-        onOpenChange={(_, data) => {
-          if (!data.open) {
-            setHostnameDialogOpen(false);
-          }
-        }}
-      >
-        <DialogSurface onClick={(event) => event.stopPropagation()}>
-          <DialogBody>
-            <DialogTitle>Alterar configurações do servidor</DialogTitle>
-            <DialogContent>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <Text size={200}>Nome do servidor (hostname):</Text>
-                <Input
-                  value={newHostname}
-                  onChange={(_, data) => setNewHostname(data.value)}
-                  placeholder="Ex.: opnserver01"
-                />
-                <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>
-                  A alteração será validada e aplicada pelo backend FastAPI quando permitido.
-                </Text>
-              </div>
-            </DialogContent>
-            <DialogActions>
-              <Button
-                appearance="secondary"
-                onClick={() => setHostnameDialogOpen(false)}
-              >
-                Cancelar
-              </Button>
-              <Button
-                appearance="primary"
-                disabled={!info}
-                onClick={() => setHostnameDialogOpen(false)}
-              >
-                Aplicar
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+      <SystemPropertiesWindow
+        open={propertiesOpen}
+        info={info}
+        username={username}
+        showWatermark={showWatermark}
+        onClose={() => setPropertiesOpen(false)}
+        onSaveWatermark={handleSaveWatermark}
+        onOpenPersonalization={() => setPersonalizationOpen(true)}
+      />
       <PersonalizationDialog
         open={personalizationOpen}
         mode="both"

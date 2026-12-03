@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiRequest } from '../services/apiClient';
+import {
+  fetchAppearanceSettings,
+  type StartMenuStyle,
+} from '../services/systemService';
 import { useAuth } from './useAuth';
 import { OPN_MODULES, type OpnModuleId } from '../modules/registry';
 
@@ -14,6 +18,7 @@ interface PersistedDesktopLayout {
   shortcuts?: OpnModuleId[];
   positions?: DesktopPositions;
   pinned?: OpnModuleId[];
+  startMenuStyle?: StartMenuStyle;
 }
 
 export interface GridPosition {
@@ -28,6 +33,7 @@ const SHORTCUTS_STORAGE_KEY = 'opnserver.desktop.shortcuts.v1';
 const KNOWN_DEFAULTS_STORAGE_KEY = 'opnserver.desktop.known_defaults.v1';
 const PINNED_STORAGE_KEY = 'opnserver.taskbar.pinned.v1';
 const WALLPAPER_STORAGE_KEY = 'opnserver.desktop.wallpaper.v1';
+const START_MENU_STYLE_STORAGE_KEY = 'opnserver.desktop.startMenuStyle.v1';
 
 export const GRID_CELL_WIDTH = 96;
 export const GRID_CELL_HEIGHT = 96;
@@ -209,6 +215,14 @@ export function useDesktopState() {
       return '/images/wallpapers/bg01.jpg';
     }
   });
+  const [startMenuStyle, setStartMenuStyle] = useState<StartMenuStyle>(() => {
+    try {
+      const stored = window.localStorage.getItem(START_MENU_STYLE_STORAGE_KEY);
+      return stored === 'minimal' ? 'minimal' : 'standard';
+    } catch {
+      return 'standard';
+    }
+  });
 
   const prefsMetaRef = useRef<{
     wallpaper_url: string;
@@ -241,6 +255,7 @@ export function useDesktopState() {
         // Ignore storage errors
       }
 
+      let resolvedMenuStyle: StartMenuStyle | null = null;
       if (res.desktop_layout_json) {
         const parsed = JSON.parse(
           res.desktop_layout_json
@@ -254,6 +269,34 @@ export function useDesktopState() {
         }
         if (Array.isArray(parsed.pinned)) {
           setPinnedModules(parsed.pinned);
+        }
+        if (
+          parsed.startMenuStyle === 'standard' ||
+          parsed.startMenuStyle === 'minimal'
+        ) {
+          resolvedMenuStyle = parsed.startMenuStyle;
+        }
+      }
+
+      if (!resolvedMenuStyle) {
+        const appearance = await fetchAppearanceSettings().catch(() => null);
+        if (
+          appearance?.startMenuStyle === 'standard' ||
+          appearance?.startMenuStyle === 'minimal'
+        ) {
+          resolvedMenuStyle = appearance.startMenuStyle;
+        }
+      }
+
+      if (resolvedMenuStyle) {
+        setStartMenuStyle(resolvedMenuStyle);
+        try {
+          window.localStorage.setItem(
+            START_MENU_STYLE_STORAGE_KEY,
+            resolvedMenuStyle
+          );
+        } catch {
+          // Ignore storage errors
         }
       }
     } catch {
@@ -278,14 +321,36 @@ export function useDesktopState() {
         }
       }
     }
+    function handleExternalStartMenuChange(event: Event) {
+      const custom = event as CustomEvent<StartMenuStyle>;
+      if (custom.detail === 'standard' || custom.detail === 'minimal') {
+        setStartMenuStyle(custom.detail);
+        try {
+          window.localStorage.setItem(
+            START_MENU_STYLE_STORAGE_KEY,
+            custom.detail
+          );
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    }
     window.addEventListener(
       'opnserver:wallpaper-updated',
       handleExternalWallpaperChange
+    );
+    window.addEventListener(
+      'opnserver:start-menu-updated',
+      handleExternalStartMenuChange
     );
     return () => {
       window.removeEventListener(
         'opnserver:wallpaper-updated',
         handleExternalWallpaperChange
+      );
+      window.removeEventListener(
+        'opnserver:start-menu-updated',
+        handleExternalStartMenuChange
       );
     };
   }, []);
@@ -304,6 +369,7 @@ export function useDesktopState() {
           shortcuts: desktopShortcutIds,
           positions,
           pinned: pinnedModules,
+          startMenuStyle,
         }),
       };
 
@@ -319,7 +385,7 @@ export function useDesktopState() {
     }, 400);
 
     return () => window.clearTimeout(timer);
-  }, [desktopShortcutIds, positions, pinnedModules, username]);
+  }, [desktopShortcutIds, positions, pinnedModules, startMenuStyle, username]);
 
   useEffect(() => {
     try {
@@ -428,6 +494,7 @@ export function useDesktopState() {
     positions,
     pinnedModules,
     wallpaperUrl,
+    startMenuStyle,
     updateWallpaper,
     moveIcon,
     addDesktopShortcut,

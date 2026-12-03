@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import platform
-from typing import Any
+import re
+from typing import Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -77,3 +79,44 @@ def get_system_info(db: Session = Depends(get_db)) -> dict[str, Any]:
         "ntpEnabled": ntp_enabled,
         "wallpaperUrl": wallpaper_url,
     }
+
+
+_HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+
+
+class SystemIdentityUpdatePayload(BaseModel):
+    hostname: str = Field(..., min_length=1, max_length=63)
+    membershipType: Literal["domain", "workgroup"]
+    domainName: str | None = Field(default=None, max_length=255)
+    workgroupName: str | None = Field(default=None, max_length=64)
+
+
+@router.put("/identity")
+def update_system_identity(payload: SystemIdentityUpdatePayload) -> dict[str, Any]:
+    """Endpoint preparado para alterar hostname e associação de domínio Samba 4 AD DC."""
+    hostname = payload.hostname.strip()
+    if not _HOSTNAME_RE.match(hostname):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nome do computador inválido. Use apenas letras, números e hífen.",
+        )
+
+    if payload.membershipType == "domain":
+        domain = (payload.domainName or "").strip()
+        if not domain or "." not in domain:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Informe um nome de domínio DNS válido (ex.: empresa.local).",
+            )
+        target_desc = f"domínio '{domain}'"
+    else:
+        workgroup = (payload.workgroupName or "").strip() or "WORKGROUP"
+        target_desc = f"grupo de trabalho '{workgroup}'"
+
+    raise HTTPException(
+        status_code=status.HTTP_501_NOT_IMPLEMENTED,
+        detail=(
+            f"Alteração de identidade preparada ({hostname} / {target_desc}). "
+            "A aplicação real aguarda ativação do helper de hostname e integração com o Samba 4 AD DC."
+        ),
+    )

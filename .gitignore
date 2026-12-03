@@ -31,6 +31,7 @@ env/
 docs/
 tests/
 
+
 # Sistema operacional e editores
 .DS_Store
 Thumbs.db

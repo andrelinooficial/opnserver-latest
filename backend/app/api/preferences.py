@@ -146,8 +146,8 @@ def update_preferences(
 
 
 @router.get("/appearance")
-def get_appearance(db: Session = Depends(get_db)) -> dict[str, str]:
-    """Retorna os papéis de parede globais (tela de logon e padrão da área de trabalho)."""
+def get_appearance(db: Session = Depends(get_db)) -> dict[str, str | bool]:
+    """Retorna as preferências visuais globais da interface armazenadas no SQLite."""
     lock_wp = _get_app_setting(
         db, "ui.lock_wallpaper", "/images/wallpapers/bg02.jpg"
     )
@@ -158,10 +158,84 @@ def get_appearance(db: Session = Depends(get_db)) -> dict[str, str]:
     )
     if default_wp == "/images/background.jpg":
         default_wp = "/images/wallpapers/bg01.jpg"
+    show_watermark = _get_app_setting(db, "ui.show_watermark", "1") != "0"
+    start_menu_style = _get_app_setting(db, "ui.start_menu_style", "standard")
+    if start_menu_style not in ("standard", "minimal"):
+        start_menu_style = "standard"
     return {
         "lockWallpaperUrl": lock_wp,
         "defaultWallpaperUrl": default_wp,
+        "showWatermark": show_watermark,
+        "startMenuStyle": start_menu_style,
     }
+
+
+class StartMenuStyleUpdate(BaseModel):
+    startMenuStyle: Literal["standard", "minimal"]
+
+
+@router.put("/appearance/start-menu")
+def update_start_menu_style(
+    payload: StartMenuStyleUpdate,
+    request: Request,
+    username: str = "Administrator",
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Atualiza o estilo do Menu Iniciar (padrão ou minimalista) no SQLite."""
+    actor = _resolve_actor_username(request, username)
+    _set_app_setting(
+        db,
+        "ui.start_menu_style",
+        payload.startMenuStyle,
+        "ui",
+        actor,
+    )
+    db.add(
+        AuditLog(
+            username=actor,
+            module="system",
+            operation="update_start_menu_style",
+            target="ui.start_menu_style",
+            result="success",
+            source_ip=request.client.host if request.client else None,
+        )
+    )
+    db.commit()
+    return {"startMenuStyle": payload.startMenuStyle}
+
+
+class WatermarkUpdate(BaseModel):
+    showWatermark: bool
+
+
+@router.put("/appearance/watermark")
+def update_watermark_setting(
+    payload: WatermarkUpdate,
+    request: Request,
+    username: str = "Administrator",
+    db: Session = Depends(get_db),
+) -> dict[str, bool]:
+    """Ativa ou desativa a marca d'água do OPNServer na área de trabalho."""
+    actor = _resolve_actor_username(request, username)
+    _set_app_setting(
+        db,
+        "ui.show_watermark",
+        "1" if payload.showWatermark else "0",
+        "ui",
+        actor,
+    )
+    db.add(
+        AuditLog(
+            username=actor,
+            module="system",
+            operation="update_watermark",
+            target="ui.show_watermark",
+            result="success",
+            source_ip=request.client.host if request.client else None,
+        )
+    )
+    db.commit()
+    return {"showWatermark": payload.showWatermark}
 
 
 class LockWallpaperUpdate(BaseModel):
@@ -287,3 +361,112 @@ def get_uploaded_wallpaper(filename: str) -> FileResponse:
             detail="Papel de parede não encontrado.",
         )
     return FileResponse(file_path)
+
+
+_PROTECTED_SYSTEM_WALLPAPERS = {
+    "bg01.jpg",
+    "bg02.jpg",
+    "bg03.jpg",
+    "bg04.jpg",
+    "bg05.jpg",
+    "bg06.jpg",
+    "background.jpg",
+    "background-lock.jpg",
+    "logon.jpg",
+}
+
+
+@router.get("/wallpapers")
+def list_uploaded_wallpapers() -> list[dict[str, str]]:
+    """Lista apenas imagens personalizadas enviadas em /var/lib/opnserver/wallpapers/."""
+    wp_dir = _wallpapers_dir()
+    if not wp_dir.is_dir():
+        return []
+    items: list[dict[str, str]] = []
+    for entry in sorted(wp_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if entry.is_file() and _SAFE_FILENAME_RE.match(entry.name):
+            items.append(
+                {
+                    "filename": entry.name,
+                    "url": f"/api/system/wallpapers/{entry.name}",
+                }
+            )
+    return items
+
+
+@router.delete("/wallpapers/{filename}")
+def delete_uploaded_wallpaper(
+    filename: str,
+    request: Request,
+    username: str = "Administrator",
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Exclui uma imagem personalizada enviada; bloqueia qualquer imagem padrão do sistema."""
+    if not _SAFE_FILENAME_RE.match(filename):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nome de arquivo inválido.",
+        )
+
+    if filename.lower() in _PROTECTED_SYSTEM_WALLPAPERS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Imagens padrão do sistema não podem ser excluídas.",
+        )
+
+    wp_dir = _wallpapers_dir().resolve()
+    target = (wp_dir / filename).resolve()
+    if target.parent != wp_dir:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Caminho de exclusão não autorizado.",
+        )
+
+    if not target.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Imagem personalizada não encontrada.",
+        )
+
+    target.unlink()
+
+    deleted_url = f"/api/system/wallpapers/{filename}"
+    default_desktop = "/images/wallpapers/bg01.jpg"
+    default_lock = "/images/wallpapers/bg02.jpg"
+    actor = _resolve_actor_username(request, username)
+
+    prefs_using = (
+        db.execute(
+            select(UserPreference).where(UserPreference.wallpaper_url == deleted_url)
+        )
+        .scalars()
+        .all()
+    )
+    for pref in prefs_using:
+        pref.wallpaper_url = default_desktop
+
+    lock_setting = db.execute(
+        select(AppSetting).where(AppSetting.key == "ui.lock_wallpaper")
+    ).scalar_one_or_none()
+    if lock_setting and lock_setting.value == deleted_url:
+        lock_setting.value = default_lock
+        lock_setting.updated_by = actor
+
+    db.add(
+        AuditLog(
+            username=actor,
+            module="system",
+            operation="delete_wallpaper",
+            target=filename,
+            result="success",
+            source_ip=request.client.host if request.client else None,
+        )
+    )
+    db.commit()
+
+    return {
+        "deleted": filename,
+        "deletedUrl": deleted_url,
+        "desktopFallbackUrl": default_desktop,
+        "lockFallbackUrl": default_lock,
+    }

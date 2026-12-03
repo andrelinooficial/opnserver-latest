@@ -96,3 +96,20 @@ export function pasteExplorerEntries(payload: ExplorerPasteRequest) {
 export function fetchFileServerOverview() {
   return apiRequest<FileServerOverviewResponse>('/fileserver/shares');
 }
+
+export interface CreateFolderPayload {
+  parentPath: string;
+  folderName: string;
+}
+
+export interface CreateFolderResponse {
+  path: string;
+  name: string;
+}
+
+export function createExplorerFolder(payload: CreateFolderPayload) {
+  return apiRequest<CreateFolderResponse>('/explorer/mkdir', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}

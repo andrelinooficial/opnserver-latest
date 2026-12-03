@@ -292,3 +292,57 @@ def save_text_file(payload: ExplorerFileWritePayload) -> dict[str, Any]:
             "A escrita real no Linux aguarda ativação do helper privilegiado e auditoria."
         ),
     )
+
+
+class ExplorerMkdirPayload(BaseModel):
+    parentPath: str = Field(..., min_length=1)
+    folderName: str = Field(..., min_length=1, max_length=128)
+
+
+@router.post("/mkdir")
+def create_directory(payload: ExplorerMkdirPayload) -> dict[str, str]:
+    """Cria uma nova pasta em um diretório autorizado no servidor Linux."""
+    name = payload.folderName.strip()
+    if not name or "/" in name or "\\" in name or name in {".", ".."}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nome de pasta inválido.",
+        )
+
+    parent = _validate_text_file_path(payload.parentPath)
+    if not parent.exists() or not parent.is_dir():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Diretório de destino não encontrado: {parent}",
+        )
+
+    target = (parent / name).resolve()
+    if target.parent != parent:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Operação bloqueada por segurança de caminho.",
+        )
+
+    if target.exists():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Já existe um item com o nome '{name}'.",
+        )
+
+    try:
+        target.mkdir(parents=False, exist_ok=False)
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"Sem permissão para criar pasta em '{parent}'. "
+                "Diretórios fora de /var/lib/opnserver aguardam helper privilegiado."
+            ),
+        ) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Falha ao criar pasta '{name}'.",
+        ) from exc
+
+    return {"path": str(target), "name": name}

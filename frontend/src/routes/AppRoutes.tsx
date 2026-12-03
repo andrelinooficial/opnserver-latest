@@ -4,9 +4,9 @@ import { DashboardPage } from '../pages/DashboardPage';
 import { LoginPage } from '../pages/LoginPage';
 
 export function AppRoutes() {
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, isEnteringDesktop } = useAuth();
 
-  if (!isAuthenticated) {
+  if (!isAuthenticated || isEnteringDesktop) {
     return (
       <Routes>
         <Route path="/login" element={<LoginPage />} />

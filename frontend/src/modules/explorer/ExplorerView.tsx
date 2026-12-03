@@ -41,7 +41,6 @@ import {
   Delete20Regular,
   Desktop20Regular,
   Document20Regular,
-  Folder20Filled,
   Folder20Regular,
   Grid20Regular,
   LayoutRowTwo20Regular,
@@ -55,7 +54,9 @@ import {
   Settings20Regular,
   Share20Regular,
 } from '@fluentui/react-icons';
+import { NewFolderDialog } from '../../components/NewFolderDialog';
 import { ServiceStatusBadge } from '../../components/ServiceStatusBadge';
+import { Win11FolderIcon } from '../../components/Win11FolderIcon';
 import { ModuleIcon } from '../../components/ModuleIcon';
 import { useAuth } from '../../hooks/useAuth';
 import { useDesktopState } from '../../hooks/useDesktopState';
@@ -773,6 +774,7 @@ export function ExplorerView({
     null
   );
   const [selectedItemNames, setSelectedItemNames] = useState<string[]>([]);
+  const [newFolderDialogOpen, setNewFolderDialogOpen] = useState(false);
   const selectedItemName = selectedItemNames[0] ?? null;
   const contentRef = useRef<HTMLElement | null>(null);
   const [selectionBox, setSelectionBox] = useState<SelectionBoxState | null>(null);
@@ -1315,7 +1317,7 @@ export function ExplorerView({
           {isDrive ? (
             <WinDriveIcon />
           ) : (
-            <Folder20Filled style={{ color: '#e6a817', flexShrink: 0 }} />
+            <Win11FolderIcon size={18} />
           )}
           <Text
             size={200}
@@ -1530,6 +1532,11 @@ export function ExplorerView({
             title={
               section === 'fileserver' ? 'Novo compartilhamento' : 'Nova pasta'
             }
+            onClick={() => {
+              if (section === 'directory' && currentPath) {
+                setNewFolderDialogOpen(true);
+              }
+            }}
           >
             <span className={styles.commandLabelWithChevron}>
               <span>Novo</span>
@@ -2171,9 +2178,7 @@ export function ExplorerView({
                       }}
                     >
                       {entry.isDirectory ? (
-                        <Folder20Filled
-                          style={{ width: '48px', height: '48px', color: '#E6A817' }}
-                        />
+                        <Win11FolderIcon size={48} />
                       ) : (
                         <Document20Regular
                           style={{ width: '48px', height: '48px', color: '#475569' }}
@@ -2252,7 +2257,7 @@ export function ExplorerView({
                           }}
                         >
                           {entry.isDirectory ? (
-                            <Folder20Regular />
+                            <Win11FolderIcon size={18} />
                           ) : (
                             <Document20Regular />
                           )}
@@ -2451,7 +2456,7 @@ export function ExplorerView({
                       navigateToSection('directory', targetPath);
                     }}
                   >
-                    <Folder20Filled style={{ color: '#E6A817' }} />
+                    <Win11FolderIcon size={18} />
                     <span>Abrir</span>
                   </button>
                   <div className={styles.sidebarDivider} />
@@ -2530,27 +2535,40 @@ export function ExplorerView({
                 <span>Atualizar</span>
               </button>
               {section === 'directory' && (
-                <button
-                  type="button"
-                  className={styles.contextMenuItem}
-                  disabled={!clipboard}
-                  style={{ opacity: clipboard ? 1 : 0.45 }}
-                  onClick={() => {
-                    setExplorerContextMenu(null);
-                    void handlePaste();
-                  }}
-                >
-                  <ClipboardPaste20Regular />
-                  <span>
-                    {clipboard
-                      ? `Colar (${
-                          clipboard.entries.length === 1
-                            ? clipboard.entries[0].name
-                            : `${clipboard.entries.length} itens`
-                        })`
-                      : 'Colar'}
-                  </span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className={styles.contextMenuItem}
+                    onClick={() => {
+                      setExplorerContextMenu(null);
+                      setNewFolderDialogOpen(true);
+                    }}
+                  >
+                    <Win11FolderIcon size={18} />
+                    <span>Criar nova pasta</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.contextMenuItem}
+                    disabled={!clipboard}
+                    style={{ opacity: clipboard ? 1 : 0.45 }}
+                    onClick={() => {
+                      setExplorerContextMenu(null);
+                      void handlePaste();
+                    }}
+                  >
+                    <ClipboardPaste20Regular />
+                    <span>
+                      {clipboard
+                        ? `Colar (${
+                            clipboard.entries.length === 1
+                              ? clipboard.entries[0].name
+                              : `${clipboard.entries.length} itens`
+                          })`
+                        : 'Colar'}
+                    </span>
+                  </button>
+                </>
               )}
             </>
           )}
@@ -2986,6 +3004,16 @@ export function ExplorerView({
           </DialogBody>
         </DialogSurface>
       </Dialog>
+      <NewFolderDialog
+        open={newFolderDialogOpen}
+        parentPath={currentPath || '/var/lib/opnserver'}
+        onClose={() => setNewFolderDialogOpen(false)}
+        onCreated={() => {
+          if (currentPath) {
+            void loadSectionData('directory', currentPath);
+          }
+        }}
+      />
     </div>
   );
 }

@@ -24,6 +24,7 @@ export interface AuthSession {
 interface AuthContextValue {
   session: AuthSession | null;
   isAuthenticated: boolean;
+  isEnteringDesktop: boolean;
   login: (username: string, password: string) => Promise<void>;
   logout: () => void;
   refreshProvisioningStatus: () => Promise<void>;
@@ -62,6 +63,7 @@ function saveStoredSession(nextSession: AuthSession | null) {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<AuthSession | null>(loadStoredSession);
+  const [isEnteringDesktop, setIsEnteringDesktop] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -85,11 +87,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(async (username: string, password: string) => {
+    let resolvedSession: AuthSession;
     try {
-      const remoteSession = await loginApi(username, password);
-      setSession(remoteSession);
-      saveStoredSession(remoteSession);
-      return;
+      resolvedSession = await loginApi(username, password);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '';
       if (
@@ -106,16 +106,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         throw new Error('Usuário ou senha incorretos.');
       }
 
-      const fallbackSession: AuthSession = {
+      resolvedSession = {
         username: 'Administrator',
         groups: ['Domain Admins'],
         adProvisioned: false,
         initialPasswordChanged: false,
         domainName: null,
       };
-      setSession(fallbackSession);
-      saveStoredSession(fallbackSession);
     }
+
+    setIsEnteringDesktop(true);
+    setSession(resolvedSession);
+    saveStoredSession(resolvedSession);
+    await new Promise<void>((resolve) => {
+      window.setTimeout(() => {
+        setIsEnteringDesktop(false);
+        resolve();
+      }, 3500);
+    });
   }, []);
 
   const logout = useCallback(() => {
@@ -155,6 +163,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         session,
         isAuthenticated: Boolean(session),
+        isEnteringDesktop,
         login,
         logout,
         refreshProvisioningStatus,

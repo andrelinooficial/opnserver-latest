@@ -32,13 +32,17 @@ import {
 import { ModuleIcon } from './ModuleIcon';
 import {
   OPN_MODULES,
+  getModulesByCategory,
+  type OpnModuleCategory,
   type OpnModuleDefinition,
   type OpnModuleId,
 } from '../modules/registry';
+import type { StartMenuStyle } from '../services/systemService';
 
 interface StartMenuProps {
   menuRef?: React.RefObject<HTMLDivElement>;
   username?: string;
+  menuStyle?: StartMenuStyle;
   desktopShortcutIds: OpnModuleId[];
   pinnedModules: OpnModuleId[];
   onSelectModule: (moduleId: OpnModuleId) => void;
@@ -187,7 +191,61 @@ const useStyles = makeStyles({
       backgroundColor: 'rgba(255, 255, 255, 0.7)',
     },
   },
+  containerMinimal: {
+    width: 'min(316px, calc(100vw - 16px))',
+    minHeight: 'auto',
+    maxHeight: 'min(590px, calc(100vh - 58px))',
+  },
+  bodyMinimal: {
+    padding: '14px 14px 10px',
+    gap: '12px',
+  },
+  minimalCategoryList: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '10px',
+  },
+  minimalCategoryGroup: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '2px',
+  },
+  minimalCategoryLabel: {
+    padding: '2px 8px 4px',
+    fontSize: '11px',
+    fontWeight: 600,
+    letterSpacing: '0.04em',
+    textTransform: 'uppercase',
+    color: tokens.colorNeutralForeground3,
+  },
+  minimalItem: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+    width: '100%',
+    padding: '7px 8px',
+    borderRadius: tokens.borderRadiusMedium,
+    border: 'none',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    textAlign: 'left',
+    color: tokens.colorNeutralForeground1,
+    transitionProperty: 'background-color',
+    transitionDuration: '120ms',
+    ':hover': {
+      backgroundColor: 'rgba(255, 255, 255, 0.78)',
+    },
+  },
 });
+
+const MINIMAL_CATEGORY_SECTIONS: Array<{
+  category: OpnModuleCategory;
+  label: string;
+}> = [
+  { category: 'core', label: 'Módulos Principais' },
+  { category: 'system-program', label: 'Recursos do Sistema' },
+  { category: 'infra-support', label: 'Sistema & Suporte' },
+];
 
 const RECOMMENDED_IDS: OpnModuleId[] = [
   'dashboard',
@@ -199,6 +257,7 @@ const RECOMMENDED_IDS: OpnModuleId[] = [
 export function StartMenu({
   menuRef,
   username = 'Administrator',
+  menuStyle = 'standard',
   desktopShortcutIds,
   pinnedModules,
   onSelectModule,
@@ -272,26 +331,81 @@ export function StartMenu({
     );
   }
 
+  const isMinimal = menuStyle === 'minimal';
+
   return (
     <div
       ref={menuRef}
-      className={styles.container}
+      className={
+        isMinimal
+          ? `${styles.container} ${styles.containerMinimal}`
+          : styles.container
+      }
       role="menu"
       aria-label="Menu Iniciar OPNServer"
       onClick={(event) => event.stopPropagation()}
     >
-      <div className={styles.body}>
+      <div className={isMinimal ? `${styles.body} ${styles.bodyMinimal}` : styles.body}>
         <Input
           className={styles.searchInput}
           appearance="outline"
           contentBefore={<Search20Regular />}
-          placeholder="Digite aqui para pesquisar"
+          placeholder={isMinimal ? 'Filtrar módulos...' : 'Digite aqui para pesquisar'}
           value={search}
           onChange={(_, data) => setSearch(data.value)}
           autoFocus
         />
 
-        {isSearching || showAllApps ? (
+        {isMinimal ? (
+          <div className={styles.minimalCategoryList}>
+            {MINIMAL_CATEGORY_SECTIONS.map((section) => {
+              const items = getModulesByCategory(section.category).filter(
+                (mod) =>
+                  !isSearching ||
+                  mod.title.toLowerCase().includes(query) ||
+                  mod.description.toLowerCase().includes(query)
+              );
+              if (items.length === 0) {
+                return null;
+              }
+              return (
+                <div key={section.category} className={styles.minimalCategoryGroup}>
+                  <span className={styles.minimalCategoryLabel}>
+                    {section.label}
+                  </span>
+                  {items.map((mod) =>
+                    wrapWithContextMenu(
+                      mod,
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={styles.minimalItem}
+                        onClick={() => onSelectModule(mod.id)}
+                      >
+                        <ModuleIcon module={mod} size={20} />
+                        <Text size={200} weight="medium">
+                          {mod.title}
+                        </Text>
+                      </button>
+                    )
+                  )}
+                </div>
+              );
+            })}
+            {isSearching && filteredModules.length === 0 && (
+              <Text
+                size={200}
+                style={{
+                  padding: tokens.spacingVerticalM,
+                  textAlign: 'center',
+                  color: tokens.colorNeutralForeground3,
+                }}
+              >
+                Nenhum módulo encontrado.
+              </Text>
+            )}
+          </div>
+        ) : isSearching || showAllApps ? (
           <>
             <div className={styles.sectionHeader}>
               <Text weight="semibold" size={300}>

@@ -41,12 +41,14 @@ import {
   Warning20Filled,
 } from '@fluentui/react-icons';
 import { ModuleIcon } from '../components/ModuleIcon';
+import { NewFolderDialog } from '../components/NewFolderDialog';
 import { PersonalizationDialog } from '../components/PersonalizationDialog';
 import { StartMenu } from '../components/StartMenu';
 import { ModuleWindow } from '../components/ModuleWindow';
 import { OPN_MODULES, type OpnModuleId } from '../modules/registry';
 import { changeAdministratorPasswordApi } from '../services/authService';
 import { fetchNetworkInterfaces } from '../services/networkService';
+import { fetchAppearanceSettings } from '../services/systemService';
 import { useAuth } from '../hooks/useAuth';
 import {
   gridToPixels,
@@ -357,6 +359,7 @@ export function DesktopLayout() {
   } | null>(null);
   const [desktopWallpaperDialogOpen, setDesktopWallpaperDialogOpen] =
     useState(false);
+  const [newFolderDialogOpen, setNewFolderDialogOpen] = useState(false);
   const [now, setNow] = useState(() => new Date());
   const [serverIpSummary, setServerIpSummary] = useState<string>(
     'Consultando IP do servidor...'
@@ -461,6 +464,7 @@ export function DesktopLayout() {
     positions,
     pinnedModules,
     wallpaperUrl,
+    startMenuStyle,
     updateWallpaper,
     moveIcon,
     addDesktopShortcut,
@@ -726,6 +730,56 @@ export function DesktopLayout() {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
     Boolean(typeof document !== 'undefined' && document.fullscreenElement)
   );
+  const [showWatermark, setShowWatermark] = useState<boolean>(() => {
+    try {
+      const stored = window.localStorage.getItem('opnserver.desktop.watermark.v1');
+      return stored === null ? true : stored !== '0';
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchAppearanceSettings()
+      .then((res) => {
+        if (!cancelled && typeof res.showWatermark === 'boolean') {
+          setShowWatermark(res.showWatermark);
+          try {
+            window.localStorage.setItem(
+              'opnserver.desktop.watermark.v1',
+              res.showWatermark ? '1' : '0'
+            );
+          } catch {
+            // Ignore storage errors
+          }
+        }
+      })
+      .catch(() => {});
+
+    function handleWatermarkUpdate(event: Event) {
+      const custom = event as CustomEvent<boolean>;
+      if (typeof custom.detail === 'boolean') {
+        setShowWatermark(custom.detail);
+        try {
+          window.localStorage.setItem(
+            'opnserver.desktop.watermark.v1',
+            custom.detail ? '1' : '0'
+          );
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    }
+    window.addEventListener('opnserver:watermark-updated', handleWatermarkUpdate);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(
+        'opnserver:watermark-updated',
+        handleWatermarkUpdate
+      );
+    };
+  }, []);
 
   useEffect(() => {
     function handleFullscreenChange() {
@@ -985,12 +1039,35 @@ export function DesktopLayout() {
             />
           );
         })}
+        {showWatermark && (
+          <div
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              right: '18px',
+              bottom: '12px',
+              zIndex: 1,
+              pointerEvents: 'none',
+              userSelect: 'none',
+              textAlign: 'right',
+              color: 'rgba(255, 255, 255, 0.42)',
+              textShadow: '0 1px 2px rgba(0, 0, 0, 0.38)',
+              fontSize: '12px',
+              lineHeight: '1.4',
+            }}
+          >
+            <div style={{ fontWeight: 500 }}>OPNServer V1 (0.2.0-alpha)</div>
+            <div>Desenvolvido por: Andrelino Lima</div>
+            <div>https://opnserver.com.br</div>
+          </div>
+        )}
       </main>
 
       {startMenuOpen && (
         <StartMenu
           menuRef={startMenuRef}
           username={session?.username ?? 'Administrator'}
+          menuStyle={startMenuStyle}
           desktopShortcutIds={desktopShortcutIds}
           pinnedModules={pinnedModules}
           onSelectModule={handleOpenModule}
@@ -1062,7 +1139,10 @@ export function DesktopLayout() {
             </MenuItem>
             <MenuItem
               icon={<FolderAdd20Regular />}
-              onClick={() => handleOpenModule('explorer')}
+              onClick={() => {
+                setDesktopMenuPos(null);
+                setNewFolderDialogOpen(true);
+              }}
             >
               Criar nova pasta
             </MenuItem>
@@ -1389,6 +1469,12 @@ export function DesktopLayout() {
         mode="desktop-only"
         onClose={() => setDesktopWallpaperDialogOpen(false)}
         onDesktopWallpaperChanged={(nextUrl) => updateWallpaper(nextUrl)}
+      />
+
+      <NewFolderDialog
+        open={newFolderDialogOpen}
+        parentPath="/var/lib/opnserver"
+        onClose={() => setNewFolderDialogOpen(false)}
       />
     </div>
   );

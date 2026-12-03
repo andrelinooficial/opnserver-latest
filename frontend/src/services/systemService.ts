@@ -15,9 +15,13 @@ export interface SystemInfoResponse {
   wallpaperUrl: string;
 }
 
+export type StartMenuStyle = 'standard' | 'minimal';
+
 export interface AppearanceResponse {
   lockWallpaperUrl: string;
   defaultWallpaperUrl: string;
+  showWatermark?: boolean;
+  startMenuStyle?: StartMenuStyle;
 }
 
 export interface UserPreferencesResponse {
@@ -72,6 +76,123 @@ export function updateLockWallpaper(username: string, wallpaperUrl: string) {
       method: 'PUT',
       body: JSON.stringify({ wallpaper_url: wallpaperUrl }),
     }
+  );
+}
+
+export function updateWatermarkSetting(
+  username: string,
+  showWatermark: boolean
+) {
+  return apiRequest<{ showWatermark: boolean }>(
+    `/system/appearance/watermark?username=${encodeURIComponent(username)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ showWatermark }),
+    }
+  );
+}
+
+export function updateStartMenuStyle(
+  username: string,
+  startMenuStyle: StartMenuStyle
+) {
+  return apiRequest<{ startMenuStyle: StartMenuStyle }>(
+    `/system/appearance/start-menu?username=${encodeURIComponent(username)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ startMenuStyle }),
+    }
+  );
+}
+
+/**
+ * Persiste o tipo de Menu Iniciar no SQLite tanto nas preferências do usuário
+ * (`user_preferences.desktop_layout_json`) quanto na configuração global
+ * (`app_settings.ui.start_menu_style`) para garantir restauração após logout/login.
+ */
+export async function saveStartMenuPreference(
+  username: string,
+  startMenuStyle: StartMenuStyle
+): Promise<StartMenuStyle> {
+  const [current] = await Promise.all([
+    fetchUserPreferences(username).catch(() => ({
+      ad_username: username,
+      wallpaper_url: '/images/wallpapers/bg01.jpg',
+      theme_mode: 'light' as const,
+      desktop_layout_json: null,
+    })),
+    updateStartMenuStyle(username, startMenuStyle),
+  ]);
+
+  let parsedLayout: Record<string, unknown> = {};
+  if (current.desktop_layout_json) {
+    try {
+      const parsed = JSON.parse(current.desktop_layout_json) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parsedLayout = parsed as Record<string, unknown>;
+      }
+    } catch {
+      parsedLayout = {};
+    }
+  }
+
+  await apiRequest<UserPreferenceResponseCompat>(
+    `/system/preferences?username=${encodeURIComponent(username)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        wallpaper_url: current.wallpaper_url || '/images/wallpapers/bg01.jpg',
+        theme_mode: current.theme_mode || 'light',
+        desktop_layout_json: JSON.stringify({
+          ...parsedLayout,
+          startMenuStyle,
+        }),
+      }),
+    }
+  );
+
+  return startMenuStyle;
+}
+
+type UserPreferenceResponseCompat = UserPreferencesResponse;
+
+export interface SystemIdentityUpdatePayload {
+  hostname: string;
+  membershipType: 'domain' | 'workgroup';
+  domainName?: string;
+  workgroupName?: string;
+}
+
+export function updateSystemIdentity(payload: SystemIdentityUpdatePayload) {
+  return apiRequest<{ hostname: string; domainName: string }>(
+    '/system/identity',
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export interface UploadedWallpaperItem {
+  filename: string;
+  url: string;
+}
+
+export interface DeleteWallpaperResponse {
+  deleted: string;
+  deletedUrl: string;
+  desktopFallbackUrl: string;
+  lockFallbackUrl: string;
+}
+
+export function fetchUploadedWallpapers() {
+  return apiRequest<UploadedWallpaperItem[]>('/system/wallpapers');
+}
+
+export function deleteUploadedWallpaper(filename: string, username: string) {
+  return apiRequest<DeleteWallpaperResponse>(
+    `/system/wallpapers/${encodeURIComponent(filename)}?username=${encodeURIComponent(username)}`,
+    { method: 'DELETE' }
   );
 }
 

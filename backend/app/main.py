@@ -1,3 +1,5 @@
+"""Ponto de entrada da API REST do OPNServer (FastAPI)."""
+
 from fastapi import FastAPI
 
 from app.api.auth import router as auth_router
@@ -15,10 +17,18 @@ app = FastAPI(
     openapi_url="/api/openapi.json",
 )
 
+# Base: autenticação, saúde e preferências da interface
 app.include_router(auth_router, prefix="/api")
 app.include_router(health_router, prefix="/api")
 app.include_router(preferences_router, prefix="/api")
+
+# Apoio operacional: sistema e telemetria Linux
 app.include_router(system_router, prefix="/api")
-app.include_router(explorer_router, prefix="/api")
 app.include_router(monitoring_router, prefix="/api")
+
+# Módulos principais V1 (AD, DNS, DHCP, Fileserver e Rede)
 app.include_router(network_router, prefix="/api")
+
+# Recursos do sistema (Explorador de Arquivos / Notepad)
+app.include_router(explorer_router, prefix="/api")
+
