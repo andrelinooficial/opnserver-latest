@@ -1,21 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Text, makeStyles, tokens } from '@fluentui/react-components';
-import {
-  ArrowClockwise20Regular,
-  Delete20Regular,
-} from '@fluentui/react-icons';
+import { makeStyles } from '@fluentui/react-components';
+import { ArrowClockwise16Regular } from '@fluentui/react-icons';
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
-import { useAuth } from '../../hooks/useAuth';
-import {
-  fetchTerminalSession,
-  getTerminalWebSocketUrl,
-  type TerminalSessionInfo,
-} from '../../services/terminalService';
+import { getTerminalWebSocketUrl } from '../../services/terminalService';
+
+type TerminalConnectionState = 'connected' | 'warning' | 'disconnected';
 
 const useStyles = makeStyles({
   root: {
+    position: 'relative',
     display: 'flex',
     flexDirection: 'column',
     height: '100%',
@@ -23,51 +18,23 @@ const useStyles = makeStyles({
     backgroundColor: '#0C0C0C',
     color: '#CCCCCC',
   },
-  toolbar: {
-    display: 'flex',
+  reloadFloatingButton: {
+    position: 'absolute',
+    top: '8px',
+    right: '12px',
+    zIndex: 10,
+    width: '26px',
+    height: '26px',
+    display: 'inline-flex',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: '5px 12px',
-    backgroundColor: '#1F1F1F',
-    borderBottom: '1px solid #2D2D2D',
-    fontFamily: tokens.fontFamilyBase,
-    gap: '8px',
-    flexShrink: 0,
-  },
-  statusGroup: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '8px',
-    minWidth: 0,
-  },
-  statusDot: {
-    width: '8px',
-    height: '8px',
-    borderRadius: '50%',
-    flexShrink: 0,
-  },
-  statusDotOnline: {
-    backgroundColor: '#16C60C',
-  },
-  statusDotOffline: {
-    backgroundColor: '#F9F1A5',
-  },
-  statusText: {
-    color: '#D4D4D4',
-    fontSize: '12px',
-    whiteSpace: 'nowrap',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-  },
-  toolbarActions: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '4px',
-  },
-  toolbarButton: {
-    color: '#D4D4D4',
+    justifyContent: 'center',
+    borderRadius: '4px',
+    border: '1px solid #2A2A2A',
+    backgroundColor: 'rgba(24, 24, 24, 0.88)',
+    color: '#A1A1AA',
+    cursor: 'pointer',
     ':hover': {
-      backgroundColor: '#2D2D2D',
+      backgroundColor: '#2A2A2A',
       color: '#FFFFFF',
     },
   },
@@ -80,48 +47,25 @@ const useStyles = makeStyles({
   },
 });
 
+function emitTerminalStatus(status: TerminalConnectionState) {
+  window.dispatchEvent(
+    new CustomEvent('opnserver:terminal-status', { detail: { status } })
+  );
+}
+
 export function TerminalView() {
   const styles = useStyles();
-  const { session: authSession } = useAuth();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
-
-  const fallbackUser = (authSession?.username ?? 'administrator').replace(
-    /^\.\\/,
-    ''
-  );
-  const [sessionInfo, setSessionInfo] = useState<TerminalSessionInfo>({
-    connected: false,
-    username: fallbackUser,
-    hostname: 'opnserver',
-    cwd: '/home/administrator',
-    shell: '/bin/bash',
-  });
-  const [wsConnected, setWsConnected] = useState(false);
   const [reconnectNonce, setReconnectNonce] = useState(0);
-
-  const loadSessionMeta = useCallback(async () => {
-    try {
-      const info = await fetchTerminalSession();
-      setSessionInfo(info);
-    } catch {
-      setSessionInfo((prev) => ({
-        ...prev,
-        connected: false,
-        username: fallbackUser,
-      }));
-    }
-  }, [fallbackUser]);
-
-  useEffect(() => {
-    void loadSessionMeta();
-  }, [loadSessionMeta]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+
+    emitTerminalStatus('warning');
 
     const term = new Terminal({
       cursorBlink: true,
@@ -135,6 +79,14 @@ export function TerminalView() {
         selectionBackground: 'rgba(59, 130, 246, 0.35)',
       },
       scrollback: 3000,
+    });
+
+    term.attachCustomKeyEventHandler((event) => {
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      return true;
     });
 
     const fitAddon = new FitAddon();
@@ -155,8 +107,11 @@ export function TerminalView() {
     const ws = new WebSocket(getTerminalWebSocketUrl(term.cols, term.rows));
     wsRef.current = ws;
 
+    let hadError = false;
+
     ws.onopen = () => {
-      setWsConnected(true);
+      hadError = false;
+      emitTerminalStatus('connected');
       term.focus();
       ws.send(
         JSON.stringify({
@@ -174,14 +129,17 @@ export function TerminalView() {
     };
 
     ws.onerror = () => {
-      setWsConnected(false);
+      hadError = true;
+      emitTerminalStatus('warning');
     };
 
     ws.onclose = (event) => {
-      setWsConnected(false);
+      emitTerminalStatus(
+        hadError || event.code === 1008 ? 'warning' : 'disconnected'
+      );
       const reason = event.reason ? ` (${event.reason})` : '';
       term.writeln(
-        `\r\n\x1b[33m[Conexão PTY encerrada${reason}. Clique em Reconectar para iniciar nova sessão.]\x1b[0m`
+        `\r\n\x1b[33m[Conexão PTY encerrada${reason}. Clique em Recarregar no canto superior direito para iniciar nova sessão.]\x1b[0m`
       );
     };
 
@@ -221,59 +179,31 @@ export function TerminalView() {
     };
   }, [reconnectNonce]);
 
-  const handleClear = useCallback(() => {
-    termRef.current?.clear();
-    termRef.current?.focus();
-  }, []);
-
   const handleReconnect = useCallback(() => {
     setReconnectNonce((n) => n + 1);
-    void loadSessionMeta();
-  }, [loadSessionMeta]);
+  }, []);
 
   return (
     <div className={styles.root}>
-      <div className={styles.toolbar}>
-        <div className={styles.statusGroup}>
-          <span
-            className={`${styles.statusDot} ${
-              wsConnected ? styles.statusDotOnline : styles.statusDotOffline
-            }`}
-          />
-          <Text className={styles.statusText}>
-            {sessionInfo.username}@{sessionInfo.hostname} • {sessionInfo.shell}
-            {wsConnected
-              ? ' (PTY ativo — sudo habilitado)'
-              : ' (Desconectado)'}
-          </Text>
-        </div>
-
-        <div className={styles.toolbarActions}>
-          <Button
-            size="small"
-            appearance="subtle"
-            className={styles.toolbarButton}
-            icon={<Delete20Regular />}
-            onClick={handleClear}
-          >
-            Limpar
-          </Button>
-          <Button
-            size="small"
-            appearance="subtle"
-            className={styles.toolbarButton}
-            icon={<ArrowClockwise20Regular />}
-            onClick={handleReconnect}
-          >
-            Reconectar
-          </Button>
-        </div>
-      </div>
+      <button
+        type="button"
+        className={styles.reloadFloatingButton}
+        title="Recarregar sessão do terminal"
+        aria-label="Recarregar sessão do terminal"
+        onClick={handleReconnect}
+      >
+        <ArrowClockwise16Regular />
+      </button>
 
       <div
         ref={containerRef}
         className={styles.xtermContainer}
         onClick={() => termRef.current?.focus()}
+        onKeyDown={(event) => {
+          if (event.key === 'Tab') {
+            event.preventDefault();
+          }
+        }}
       />
     </div>
   );

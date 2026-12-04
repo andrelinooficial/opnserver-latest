@@ -217,7 +217,7 @@ def _open_pty_session(username: str, cols: int, rows: int) -> tuple[dict, int | 
             }
             target_cwd = pw.pw_dir if os.path.isdir(pw.pw_dir) else "/"
             os.chdir(target_cwd)
-            os.execve(pw.pw_shell, [pw.pw_shell, "-l"], clean_env)
+            os.execve(pw.pw_shell, [pw.pw_shell, "-i", "-l"], clean_env)
         except Exception:
             os._exit(1)
 

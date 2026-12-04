@@ -89,6 +89,18 @@ const useStyles = makeStyles({
   titleBarUnfocused: {
     backgroundColor: tokens.colorNeutralBackground3,
   },
+  titleBarDark: {
+    backgroundColor: '#181818',
+    borderBottom: 'none',
+    color: '#E5E7EB',
+  },
+  captionButtonDark: {
+    color: '#D4D4D4',
+    ':hover': {
+      backgroundColor: '#2B2B2B',
+      color: '#FFFFFF',
+    },
+  },
   titleLeft: {
     display: 'flex',
     alignItems: 'center',
@@ -176,6 +188,26 @@ export function ModuleWindow({
   explorerLaunchSection,
 }: ModuleWindowProps) {
   const styles = useStyles();
+  const [terminalStatus, setTerminalStatus] = useState<
+    'connected' | 'warning' | 'disconnected'
+  >('warning');
+
+  useEffect(() => {
+    if (module.id !== 'terminal') return;
+    const handleStatus = (event: Event) => {
+      const next = (
+        event as CustomEvent<{
+          status?: 'connected' | 'warning' | 'disconnected';
+        }>
+      ).detail?.status;
+      if (next) {
+        setTerminalStatus(next);
+      }
+    };
+    window.addEventListener('opnserver:terminal-status', handleStatus);
+    return () =>
+      window.removeEventListener('opnserver:terminal-status', handleStatus);
+  }, [module.id]);
   const windowRef = useRef<HTMLDivElement | null>(null);
   const offset = (cascadeIndex % 6) * 24;
 
@@ -249,6 +281,8 @@ export function ModuleWindow({
         width: isMaximized ? '100%' : undefined,
         height: isMaximized ? '100%' : undefined,
         borderRadius: isMaximized ? '0px' : undefined,
+        backgroundColor: module.id === 'terminal' ? '#0C0C0C' : undefined,
+        borderColor: module.id === 'terminal' ? '#2A2A2A' : undefined,
         zIndex,
         display: isMinimized ? 'none' : 'flex',
       }}
@@ -261,7 +295,14 @@ export function ModuleWindow({
       <div
         className={`${styles.titleBar} ${
           isMaximized ? styles.titleBarMaximized : ''
-        } ${!isFocused ? styles.titleBarUnfocused : ''}`}
+        } ${!isFocused ? styles.titleBarUnfocused : ''} ${
+          module.id === 'terminal' ? styles.titleBarDark : ''
+        }`}
+        style={
+          module.id === 'terminal'
+            ? { borderBottom: 'none', backgroundColor: '#181818' }
+            : undefined
+        }
         onPointerDown={(event) => {
           if (event.button !== 0 || isMaximized) {
             return;
@@ -289,6 +330,35 @@ export function ModuleWindow({
               draggable={false}
             />
           )}
+          {module.id === 'terminal' && (
+            <span
+              title={
+                terminalStatus === 'connected'
+                  ? 'Conectado e comunicando via PTY'
+                  : terminalStatus === 'warning'
+                    ? 'Conectando ou com instabilidade na comunicação PTY'
+                    : 'Desconectado do PTY'
+              }
+              style={{
+                width: '8px',
+                height: '8px',
+                borderRadius: '50%',
+                flexShrink: 0,
+                backgroundColor:
+                  terminalStatus === 'connected'
+                    ? '#16C60C'
+                    : terminalStatus === 'warning'
+                      ? '#F59E0B'
+                      : '#EF4444',
+                boxShadow:
+                  terminalStatus === 'connected'
+                    ? '0 0 6px rgba(22, 198, 12, 0.55)'
+                    : terminalStatus === 'warning'
+                      ? '0 0 6px rgba(245, 158, 11, 0.55)'
+                      : '0 0 6px rgba(239, 68, 68, 0.55)',
+              }}
+            />
+          )}
           <Text weight="semibold">{module.title}</Text>
         </div>
         <div
@@ -297,7 +367,9 @@ export function ModuleWindow({
         >
           <button
             type="button"
-            className={styles.captionButton}
+            className={`${styles.captionButton} ${
+              module.id === 'terminal' ? styles.captionButtonDark : ''
+            }`}
             aria-label={`Minimizar ${module.title}`}
             title="Minimizar"
             onClick={(event) => {
@@ -309,7 +381,9 @@ export function ModuleWindow({
           </button>
           <button
             type="button"
-            className={styles.captionButton}
+            className={`${styles.captionButton} ${
+              module.id === 'terminal' ? styles.captionButtonDark : ''
+            }`}
             aria-label={
               isMaximized
                 ? `Restaurar ${module.title}`
@@ -325,7 +399,9 @@ export function ModuleWindow({
           </button>
           <button
             type="button"
-            className={`${styles.captionButton} ${styles.captionCloseButton}`}
+            className={`${styles.captionButton} ${styles.captionCloseButton} ${
+              module.id === 'terminal' ? styles.captionButtonDark : ''
+            }`}
             aria-label={`Fechar ${module.title}`}
             title="Fechar"
             onClick={(event) => {
