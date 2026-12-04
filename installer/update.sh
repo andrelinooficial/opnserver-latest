@@ -431,7 +431,16 @@ step_6_verify_update() {
     fi
 
     if id -u "${LOCAL_ADMIN_USER}" >/dev/null 2>&1; then
-        check_item "Usuário Local Ubuntu" "OK" "${LOCAL_ADMIN_USER} preservado"
+        local admin_home="/home/${LOCAL_ADMIN_USER}"
+        install -d -o "${LOCAL_ADMIN_USER}" -g "${LOCAL_ADMIN_USER}" -m 0755 "${admin_home}"
+        local folder_name
+        for folder_name in "Área de Trabalho" "Documentos" "Downloads" "Imagens" "Vídeos"; do
+            local target_dir="${admin_home}/${folder_name}"
+            if [[ ! -d "${target_dir}" ]]; then
+                install -d -o "${LOCAL_ADMIN_USER}" -g "${LOCAL_ADMIN_USER}" -m 0755 "${target_dir}"
+            fi
+        done
+        check_item "Usuário Local Ubuntu" "OK" "${LOCAL_ADMIN_USER} + pastas pessoais preservadas"
     else
         check_item "Usuário Local Ubuntu" "ATENCAO" "Usuário ${LOCAL_ADMIN_USER} não encontrado"
         HAS_WARNING=1

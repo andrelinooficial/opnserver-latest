@@ -537,6 +537,17 @@ step_7_create_local_admin() {
         warn "Grupo 'sudo' não encontrado; verifique permissões administrativas do usuário '${LOCAL_ADMIN_USER}'."
     fi
 
+    local admin_home="/home/${LOCAL_ADMIN_USER}"
+    install -d -o "${LOCAL_ADMIN_USER}" -g "${LOCAL_ADMIN_USER}" -m 0755 "${admin_home}"
+    local folder_name
+    for folder_name in "Área de Trabalho" "Documentos" "Downloads" "Imagens" "Vídeos"; do
+        local target_dir="${admin_home}/${folder_name}"
+        if [[ ! -d "${target_dir}" ]]; then
+            install -d -o "${LOCAL_ADMIN_USER}" -g "${LOCAL_ADMIN_USER}" -m 0755 "${target_dir}"
+        fi
+    done
+    log "Pastas nativas do usuário preparadas em ${admin_home} (arquivos existentes preservados)."
+
     log "Usuário administrador local '${LOCAL_ADMIN_USER}' configurado com sucesso."
 }
 
