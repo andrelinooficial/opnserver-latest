@@ -272,6 +272,12 @@ export function ModuleWindow({
       ref={windowRef}
       role="dialog"
       aria-label={module.title}
+      data-terminal-window={module.id === 'terminal' ? 'true' : undefined}
+      data-terminal-focused={
+        module.id === 'terminal' && isFocused && !isMinimized
+          ? 'true'
+          : undefined
+      }
       className={`${styles.window} ${
         isMaximized ? styles.windowMaximized : ''
       } ${!isFocused ? styles.windowUnfocused : ''}`}
@@ -367,6 +373,7 @@ export function ModuleWindow({
         >
           <button
             type="button"
+            tabIndex={module.id === 'terminal' ? -1 : undefined}
             className={`${styles.captionButton} ${
               module.id === 'terminal' ? styles.captionButtonDark : ''
             }`}
@@ -381,6 +388,7 @@ export function ModuleWindow({
           </button>
           <button
             type="button"
+            tabIndex={module.id === 'terminal' ? -1 : undefined}
             className={`${styles.captionButton} ${
               module.id === 'terminal' ? styles.captionButtonDark : ''
             }`}
@@ -399,6 +407,7 @@ export function ModuleWindow({
           </button>
           <button
             type="button"
+            tabIndex={module.id === 'terminal' ? -1 : undefined}
             className={`${styles.captionButton} ${styles.captionCloseButton} ${
               module.id === 'terminal' ? styles.captionButtonDark : ''
             }`}

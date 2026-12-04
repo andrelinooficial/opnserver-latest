@@ -85,6 +85,13 @@ export function TerminalView() {
       if (event.key === 'Tab') {
         event.preventDefault();
         event.stopPropagation();
+        if (
+          event.type === 'keydown' &&
+          wsRef.current?.readyState === WebSocket.OPEN
+        ) {
+          wsRef.current.send(JSON.stringify({ type: 'input', data: '\t' }));
+        }
+        return false;
       }
       return true;
     });
@@ -163,7 +170,28 @@ export function TerminalView() {
     });
     resizeObserver.observe(container);
 
+    const handleWindowTabCapture = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab') return;
+      const focusedTerminalWin = document.querySelector(
+        '[data-terminal-focused="true"]'
+      );
+      const activeInTerminal =
+        document.activeElement?.closest('[data-terminal-window="true"]') !==
+        null;
+      if (!focusedTerminalWin && !activeInTerminal) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'input', data: '\t' }));
+      }
+      term.focus();
+    };
+    window.addEventListener('keydown', handleWindowTabCapture, true);
+
     return () => {
+      window.removeEventListener('keydown', handleWindowTabCapture, true);
       resizeObserver.disconnect();
       dataDisposable.dispose();
       if (
@@ -187,6 +215,7 @@ export function TerminalView() {
     <div className={styles.root}>
       <button
         type="button"
+        tabIndex={-1}
         className={styles.reloadFloatingButton}
         title="Recarregar sessão do terminal"
         aria-label="Recarregar sessão do terminal"
