@@ -13,6 +13,7 @@ import {
   Subtract20Regular,
 } from '@fluentui/react-icons';
 import { renderModuleContent } from '../modules/moduleRenderer';
+import type { ExplorerSection } from '../modules/explorer/ExplorerView';
 import type { OpnModuleDefinition, OpnModuleId } from '../modules/registry';
 
 interface ModuleWindowProps {
@@ -30,6 +31,7 @@ interface ModuleWindowProps {
     launchParams?: { filePath?: string }
   ) => void;
   notepadLaunchFile?: { path: string; nonce: number } | null;
+  explorerLaunchSection?: { section: ExplorerSection; nonce: number } | null;
 }
 
 interface WindowDragState {
@@ -167,6 +169,7 @@ export function ModuleWindow({
   onClose,
   onOpenModule,
   notepadLaunchFile,
+  explorerLaunchSection,
 }: ModuleWindowProps) {
   const styles = useStyles();
   const windowRef = useRef<HTMLDivElement | null>(null);
@@ -335,6 +338,7 @@ export function ModuleWindow({
           module,
           onOpenModule,
           notepadLaunchFile,
+          explorerLaunchSection,
         });
 
         if (content) {

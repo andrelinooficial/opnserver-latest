@@ -8,7 +8,6 @@ import {
   DialogSurface,
   DialogTitle,
   Divider,
-  Input,
   Menu,
   MenuItemRadio,
   MenuList,
@@ -58,6 +57,7 @@ import {
 import { NewFolderDialog } from '../../components/NewFolderDialog';
 import { ServiceStatusBadge } from '../../components/ServiceStatusBadge';
 import { Win11FolderIcon } from '../../components/Win11FolderIcon';
+import { WinTrashIcon } from '../../components/WinTrashIcon';
 import { ModuleIcon } from '../../components/ModuleIcon';
 import { useAuth } from '../../hooks/useAuth';
 import { useDesktopState } from '../../hooks/useDesktopState';
@@ -68,20 +68,30 @@ import {
 } from '../registry';
 import {
   deleteExplorerEntry,
+  deleteTrashEntry,
+  emptyTrash,
   fetchExplorerDirectory,
   fetchFileServerOverview,
   fetchLinuxDisks,
   fetchUserFolder,
+  listTrashEntries,
   pasteExplorerEntries,
   renameExplorerEntry,
+  restoreTrashEntries,
   type ExplorerClipboardOperation,
   type ExplorerEntry,
   type FileServerOverviewResponse,
   type LinuxDiskInfo,
+  type TrashEntry,
   type UserFolderKey,
 } from '../../services/explorerService';
 
-export type ExplorerSection = 'this-pc' | 'desktop' | 'directory' | 'fileserver';
+export type ExplorerSection =
+  | 'this-pc'
+  | 'desktop'
+  | 'directory'
+  | 'fileserver'
+  | 'trash';
 export type ExplorerViewMode = 'details' | 'large-icons';
 
 const EXPLORER_VIEW_MODE_STORAGE_KEY = 'opnserver.explorer.viewMode.v1';
@@ -97,6 +107,7 @@ function loadStoredExplorerViewMode(): ExplorerViewMode {
 
 interface ExplorerViewProps {
   initialSection?: 'this-pc' | 'fileserver';
+  launchSection?: { section: ExplorerSection; nonce: number } | null;
   onOpenModule?: (
     moduleId: OpnModuleId,
     launchParams?: { filePath?: string }
@@ -459,6 +470,7 @@ const useStyles = makeStyles({
     backgroundColor: 'transparent',
     cursor: 'default',
     textAlign: 'center',
+    minWidth: 0,
     color: tokens.colorNeutralForeground1,
     ':hover': {
       backgroundColor: '#EEF5FC',
@@ -690,6 +702,50 @@ const useStyles = makeStyles({
     whiteSpace: 'nowrap',
     fontVariantNumeric: 'tabular-nums',
   },
+  inlineRenameInput: {
+    fontSize: '12.5px',
+    fontFamily: 'inherit',
+    color: '#111827',
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #0078D4',
+    borderRadius: '2px',
+    padding: '1px 4px',
+    outline: 'none',
+    boxShadow: '0 0 0 1px #0078D4',
+    minWidth: '160px',
+    maxWidth: '320px',
+    lineHeight: '18px',
+    '::selection': {
+      backgroundColor: '#0078D4',
+      color: '#FFFFFF',
+    },
+  },
+  inlineRenameInputLarge: {
+    width: '100%',
+    minWidth: '0',
+    maxWidth: '100%',
+    boxSizing: 'border-box',
+    fontSize: '12px',
+    fontFamily: 'inherit',
+    color: '#111827',
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #0078D4',
+    borderRadius: '2px',
+    padding: '1px 3px',
+    outline: 'none',
+    boxShadow: '0 0 0 1px #0078D4',
+    textAlign: 'center',
+    lineHeight: '1.3',
+    resize: 'none',
+    overflow: 'hidden',
+    wordBreak: 'break-word',
+    overflowWrap: 'anywhere',
+    display: 'block',
+    '::selection': {
+      backgroundColor: '#0078D4',
+      color: '#FFFFFF',
+    },
+  },
 });
 
 const FILE_TYPE_LABELS: Record<string, string> = {
@@ -913,10 +969,13 @@ type ExplorerContextMenuState =
   | { kind: 'this-pc'; x: number; y: number }
   | { kind: 'disk'; x: number; y: number; mountpoint: string; label: string }
   | { kind: 'entry'; x: number; y: number; entry: ExplorerEntry }
-  | { kind: 'directory-empty'; x: number; y: number };
+  | { kind: 'directory-empty'; x: number; y: number }
+  | { kind: 'trash-entry'; x: number; y: number; entry: TrashEntry }
+  | { kind: 'trash-empty'; x: number; y: number };
 
 export function ExplorerView({
   initialSection = 'this-pc',
+  launchSection,
   onOpenModule,
 }: ExplorerViewProps) {
   const styles = useStyles();
@@ -959,10 +1018,61 @@ export function ExplorerView({
   const [error, setError] = useState<string | null>(null);
   const [resolvedDirectoryPath, setResolvedDirectoryPath] = useState('');
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [permanentDeleteMode, setPermanentDeleteMode] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [trashItems, setTrashItems] = useState<TrashEntry[]>([]);
+  const [confirmEmptyTrashOpen, setConfirmEmptyTrashOpen] = useState(false);
+  const [emptyingTrash, setEmptyingTrash] = useState(false);
   const [renameTarget, setRenameTarget] = useState<ExplorerEntry | null>(null);
   const [renameInput, setRenameInput] = useState('');
   const [renaming, setRenaming] = useState(false);
+  const renameInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(
+    null
+  );
+  const renameCommitLockRef = useRef(false);
+
+  const startInlineRename = useCallback((entry: ExplorerEntry) => {
+    if (entry.protected) return;
+    renameCommitLockRef.current = false;
+    setSelectedItemNames([entry.name]);
+    setRenameTarget(entry);
+    setRenameInput(entry.name);
+  }, []);
+
+  const cancelInlineRename = useCallback(() => {
+    renameCommitLockRef.current = true;
+    setRenameTarget(null);
+  }, []);
+
+  useEffect(() => {
+    if (!renameTarget) return;
+    const timer = window.setTimeout(() => {
+      const input = renameInputRef.current;
+      if (!input) return;
+      if (input instanceof HTMLTextAreaElement) {
+        input.style.height = 'auto';
+        input.style.height = `${input.scrollHeight}px`;
+      }
+      input.focus();
+      if (!renameTarget.isDirectory) {
+        const lastDot = renameTarget.name.lastIndexOf('.');
+        if (lastDot > 0) {
+          input.setSelectionRange(0, lastDot);
+          return;
+        }
+      }
+      input.select();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [renameTarget]);
+
+  useEffect(() => {
+    const input = renameInputRef.current;
+    if (input instanceof HTMLTextAreaElement) {
+      input.style.height = 'auto';
+      input.style.height = `${input.scrollHeight}px`;
+    }
+  }, [renameInput]);
   const [clipboard, setClipboard] = useState<ExplorerClipboardState | null>(null);
   const [clipboardFeedback, setClipboardFeedback] = useState<string | null>(null);
   const [explorerContextMenu, setExplorerContextMenu] =
@@ -1119,6 +1229,18 @@ export function ExplorerView({
           setError(null);
           return;
         }
+        if (targetSection === 'trash') {
+          const trashRes = await listTrashEntries();
+          setTrashItems(trashRes.items);
+          window.dispatchEvent(
+            new CustomEvent('opnserver:trash-changed', {
+              detail: { count: trashRes.items.length },
+            })
+          );
+          setResolvedDirectoryPath('');
+          setError(null);
+          return;
+        }
         if (targetSection === 'this-pc') {
           const diskList = await fetchLinuxDisks();
           setDisks(diskList);
@@ -1166,6 +1288,142 @@ export function ExplorerView({
   useEffect(() => {
     void loadSectionData(section, currentPath);
   }, [section, currentPath, loadSectionData]);
+
+  const refreshTrashCount = useCallback(async () => {
+    try {
+      const res = await listTrashEntries();
+      setTrashItems(res.items);
+      window.dispatchEvent(
+        new CustomEvent('opnserver:trash-changed', {
+          detail: { count: res.items.length },
+        })
+      );
+    } catch {
+      // Ignore background trash count errors
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshTrashCount();
+  }, [refreshTrashCount]);
+
+  useEffect(() => {
+    const handleExternalTrashChange = () => {
+      if (section === 'trash') {
+        void loadSectionData('trash');
+      } else {
+        void listTrashEntries()
+          .then((res) => setTrashItems(res.items))
+          .catch(() => {});
+      }
+    };
+    window.addEventListener('opnserver:trash-changed', handleExternalTrashChange);
+    return () =>
+      window.removeEventListener(
+        'opnserver:trash-changed',
+        handleExternalTrashChange
+      );
+  }, [loadSectionData, section]);
+
+  useEffect(() => {
+    if (!launchSection) return;
+    setSection(launchSection.section);
+    setCurrentPath('');
+    setHistory((prev) => [
+      ...prev.slice(0, historyIndex + 1),
+      { section: launchSection.section, path: '' },
+    ]);
+    setHistoryIndex((prev) => prev + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [launchSection?.nonce]);
+
+  const handleRestoreTrashItems = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      try {
+        const res = await restoreTrashEntries(ids);
+        setClipboardFeedback(
+          res.restored.length === 1
+            ? 'Item restaurado para o local original.'
+            : `${res.restored.length} itens restaurados.`
+        );
+        await loadSectionData('trash');
+      } catch (err) {
+        setClipboardFeedback(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível restaurar da Lixeira.'
+        );
+      }
+    },
+    [loadSectionData]
+  );
+
+  const handleDeleteTrashItems = useCallback(
+    async (ids: string[]) => {
+      if (ids.length === 0) return;
+      try {
+        for (const id of ids) {
+          await deleteTrashEntry(id);
+        }
+        setClipboardFeedback(
+          ids.length === 1
+            ? 'Item excluído permanentemente.'
+            : `${ids.length} itens excluídos permanentemente.`
+        );
+        await loadSectionData('trash');
+      } catch (err) {
+        setClipboardFeedback(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível excluir permanentemente.'
+        );
+      }
+    },
+    [loadSectionData]
+  );
+
+  const handleEmptyTrash = useCallback(async () => {
+    setEmptyingTrash(true);
+    try {
+      await emptyTrash();
+      setClipboardFeedback('Lixeira esvaziada.');
+      setConfirmEmptyTrashOpen(false);
+      await loadSectionData('trash');
+    } catch (err) {
+      setClipboardFeedback(
+        err instanceof Error ? err.message : 'Não foi possível esvaziar a Lixeira.'
+      );
+      setConfirmEmptyTrashOpen(false);
+    } finally {
+      setEmptyingTrash(false);
+    }
+  }, [loadSectionData]);
+
+  const commitInlineRename = useCallback(async () => {
+    if (renameCommitLockRef.current || !renameTarget) return;
+    renameCommitLockRef.current = true;
+    const trimmed = renameInput.trim();
+    if (!trimmed || trimmed === renameTarget.name) {
+      setRenameTarget(null);
+      return;
+    }
+    setRenaming(true);
+    try {
+      await renameExplorerEntry(renameTarget.path, trimmed);
+      setClipboardFeedback(`Renomeado para "${trimmed}".`);
+      setRenameTarget(null);
+      setSelectedItemNames([trimmed]);
+      await loadSectionData(section, currentPath);
+    } catch (err) {
+      setClipboardFeedback(
+        err instanceof Error ? err.message : 'Não foi possível renomear.'
+      );
+      setRenameTarget(null);
+    } finally {
+      setRenaming(false);
+    }
+  }, [currentPath, loadSectionData, renameInput, renameTarget, section]);
 
   const query = search.trim().toLowerCase();
 
@@ -1230,6 +1488,17 @@ export function ExplorerView({
     );
   }, [fileServer, query]);
 
+  const filteredTrashItems = useMemo(() => {
+    if (!query) {
+      return trashItems;
+    }
+    return trashItems.filter(
+      (item) =>
+        item.name.toLowerCase().includes(query) ||
+        item.originalParent.toLowerCase().includes(query)
+    );
+  }, [trashItems, query]);
+
   const itemCount =
     section === 'this-pc'
       ? (showRootDiskCard ? 1 : 0) + otherFilteredDisks.length
@@ -1237,7 +1506,9 @@ export function ExplorerView({
         ? filteredDesktopPrograms.length
         : section === 'directory'
           ? filteredEntries.length
-          : filteredShares.length;
+          : section === 'trash'
+            ? filteredTrashItems.length
+            : filteredShares.length;
 
   useEffect(() => {
     if (!selectionBox) {
@@ -1394,7 +1665,7 @@ export function ExplorerView({
   const canGoBack = historyIndex > 0;
   const canGoForward = historyIndex < history.length - 1;
   const canGoUp =
-    section === 'directory' || section === 'fileserver';
+    section === 'directory' || section === 'fileserver' || section === 'trash';
 
   function handleGoBack() {
     if (!canGoBack) {
@@ -1419,7 +1690,7 @@ export function ExplorerView({
   }
 
   function handleGoUp() {
-    if (section === 'fileserver') {
+    if (section === 'fileserver' || section === 'trash') {
       navigateToSection('this-pc');
       return;
     }
@@ -1595,6 +1866,9 @@ export function ExplorerView({
           {section === 'desktop' && <WinDesktopIcon />}
           {section === 'directory' && <Folder20Regular />}
           {section === 'fileserver' && <Server20Regular />}
+          {section === 'trash' && (
+            <WinTrashIcon hasItems={trashItems.length > 0} />
+          )}
 
           {section === 'this-pc' && (
             <button
@@ -1603,6 +1877,16 @@ export function ExplorerView({
               onClick={() => navigateToSection('this-pc')}
             >
               Este Computador
+            </button>
+          )}
+
+          {section === 'trash' && (
+            <button
+              type="button"
+              className={`${styles.addressCrumb} ${styles.addressCrumbCurrent}`}
+              onClick={() => navigateToSection('trash')}
+            >
+              Lixeira
             </button>
           )}
 
@@ -1615,6 +1899,196 @@ export function ExplorerView({
               Área de Trabalho
             </button>
           )}
+
+          {section === 'trash' &&
+            (viewMode === 'large-icons' ? (
+              filteredTrashItems.length > 0 ? (
+                <div
+                  className={styles.largeIconsGrid}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setExplorerContextMenu({
+                      kind: 'trash-empty',
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
+                >
+                  {filteredTrashItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-explorer-item={item.id}
+                      className={`${styles.largeIconTile} ${
+                        selectedItemNames.includes(item.id)
+                          ? styles.largeIconTileSelected
+                          : ''
+                      }`}
+                      onClick={(event) =>
+                        handleSelectSingleOrToggle(
+                          item.id,
+                          event.ctrlKey || event.metaKey
+                        )
+                      }
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!selectedItemNames.includes(item.id)) {
+                          setSelectedItemNames([item.id]);
+                        }
+                        setExplorerContextMenu({
+                          kind: 'trash-entry',
+                          x: event.clientX,
+                          y: event.clientY,
+                          entry: item,
+                        });
+                      }}
+                    >
+                      {item.isDirectory ? (
+                        <Win11FolderIcon size={48} />
+                      ) : (
+                        <Document20Regular
+                          style={{ width: '48px', height: '48px', color: '#475569' }}
+                        />
+                      )}
+                      <span className={styles.largeIconLabel}>{item.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div
+                  className={styles.emptyState}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setExplorerContextMenu({
+                      kind: 'trash-empty',
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
+                >
+                  <Text size={200}>A Lixeira está vazia.</Text>
+                </div>
+              )
+            ) : filteredTrashItems.length > 0 ? (
+              <Table
+                size="small"
+                className={styles.detailsTable}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setExplorerContextMenu({
+                    kind: 'trash-empty',
+                    x: event.clientX,
+                    y: event.clientY,
+                  });
+                }}
+              >
+                <TableHeader>
+                  <TableRow className={styles.detailsHeaderRow}>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Nome
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Local original
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Data da exclusão
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Tipo
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Tamanho
+                    </TableHeaderCell>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredTrashItems.map((item) => (
+                    <TableRow
+                      key={item.id}
+                      data-explorer-item={item.id}
+                      className={styles.detailsRow}
+                      style={{
+                        backgroundColor: selectedItemNames.includes(item.id)
+                          ? '#E5F1FB'
+                          : undefined,
+                      }}
+                      onClick={(event) =>
+                        handleSelectSingleOrToggle(
+                          item.id,
+                          event.ctrlKey || event.metaKey
+                        )
+                      }
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!selectedItemNames.includes(item.id)) {
+                          setSelectedItemNames([item.id]);
+                        }
+                        setExplorerContextMenu({
+                          kind: 'trash-entry',
+                          x: event.clientX,
+                          y: event.clientY,
+                          entry: item,
+                        });
+                      }}
+                    >
+                      <TableCell className={styles.detailsCell}>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                          }}
+                        >
+                          {item.isDirectory ? (
+                            <Win11FolderIcon size={18} />
+                          ) : (
+                            <Document20Regular />
+                          )}
+                          {item.name}
+                        </span>
+                      </TableCell>
+                      <TableCell className={styles.detailsCellMuted}>
+                        {item.originalParent}
+                      </TableCell>
+                      <TableCell className={styles.detailsCellMuted}>
+                        {formatModifiedDate(item.deletedAt)}
+                      </TableCell>
+                      <TableCell className={styles.detailsCellMuted}>
+                        {getEntryTypeLabel({
+                          name: item.name,
+                          path: item.originalPath,
+                          isDirectory: item.isDirectory,
+                          sizeBytes: item.sizeBytes,
+                          owner: '',
+                          group: '',
+                          permissions: '',
+                          modifiedAt: item.deletedAt,
+                        })}
+                      </TableCell>
+                      <TableCell className={styles.detailsCellSize}>
+                        {item.isDirectory ? '' : formatBytes(item.sizeBytes)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : (
+              <div
+                className={styles.emptyState}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setExplorerContextMenu({
+                    kind: 'trash-empty',
+                    x: event.clientX,
+                    y: event.clientY,
+                  });
+                }}
+              >
+                <Text size={200}>A Lixeira está vazia.</Text>
+              </div>
+            ))}
 
           {section === 'fileserver' && (
             <>
@@ -1773,8 +2247,7 @@ export function ExplorerView({
             onClick={() => {
               const target = entries.find((e) => e.name === selectedItemName);
               if (target && !target.protected) {
-                setRenameTarget(target);
-                setRenameInput(target.name);
+                startInlineRename(target);
               }
             }}
           />
@@ -1793,16 +2266,62 @@ export function ExplorerView({
             className={styles.commandIconButton}
             icon={<Delete20Regular />}
             aria-label="Excluir"
-            title="Excluir"
-            disabled={
-              !selectedItemName ||
-              section === 'this-pc' ||
-              Boolean(
-                entries.find((e) => e.name === selectedItemName)?.protected
-              )
+            title={
+              section === 'trash'
+                ? 'Excluir permanentemente'
+                : 'Mover para a Lixeira'
             }
-            onClick={() => setConfirmDeleteOpen(true)}
+            disabled={
+              section === 'trash'
+                ? selectedItemNames.length === 0
+                : !selectedItemName ||
+                  section === 'this-pc' ||
+                  Boolean(
+                    entries.find((e) => e.name === selectedItemName)?.protected
+                  )
+            }
+            onClick={() => {
+              if (section === 'trash') {
+                const targetIds = trashItems
+                  .filter((item) => selectedItemNames.includes(item.id))
+                  .map((item) => item.id);
+                void handleDeleteTrashItems(targetIds);
+                return;
+              }
+              setPermanentDeleteMode(false);
+              setConfirmDeleteOpen(true);
+            }}
           />
+          {section === 'trash' && (
+            <>
+              <Divider vertical style={{ height: '20px', margin: '0 6px' }} />
+              <Button
+                size="small"
+                appearance="subtle"
+                className={styles.commandActionButton}
+                icon={<ArrowClockwise20Regular style={{ color: '#0078D4' }} />}
+                disabled={selectedItemNames.length === 0}
+                onClick={() => {
+                  const targetIds = trashItems
+                    .filter((item) => selectedItemNames.includes(item.id))
+                    .map((item) => item.id);
+                  void handleRestoreTrashItems(targetIds);
+                }}
+              >
+                Restaurar
+              </Button>
+              <Button
+                size="small"
+                appearance="subtle"
+                className={styles.commandActionButton}
+                icon={<Delete20Regular style={{ color: '#DC2626' }} />}
+                disabled={trashItems.length === 0}
+                onClick={() => setConfirmEmptyTrashOpen(true)}
+              >
+                Esvaziar Lixeira
+              </Button>
+            </>
+          )}
           <Divider vertical style={{ height: '20px', margin: '0 6px' }} />
           <Button
             size="small"
@@ -2394,7 +2913,41 @@ export function ExplorerView({
                           style={{ width: '48px', height: '48px', color: '#475569' }}
                         />
                       )}
-                      <span className={styles.largeIconLabel}>{entry.name}</span>
+                      {renameTarget?.path === entry.path ? (
+                        <textarea
+                          ref={(el) => {
+                            renameInputRef.current = el;
+                          }}
+                          rows={1}
+                          value={renameInput}
+                          disabled={renaming}
+                          className={styles.inlineRenameInputLarge}
+                          onChange={(event) =>
+                            setRenameInput(
+                              event.target.value.replace(/[\r\n]+/g, '')
+                            )
+                          }
+                          onBlur={() => {
+                            void commitInlineRename();
+                          }}
+                          onClick={(event) => event.stopPropagation()}
+                          onDoubleClick={(event) => event.stopPropagation()}
+                          onMouseDown={(event) => event.stopPropagation()}
+                          onContextMenu={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => {
+                            event.stopPropagation();
+                            if (event.key === 'Enter') {
+                              event.preventDefault();
+                              void commitInlineRename();
+                            } else if (event.key === 'Escape') {
+                              event.preventDefault();
+                              cancelInlineRename();
+                            }
+                          }}
+                        />
+                      ) : (
+                        <span className={styles.largeIconLabel}>{entry.name}</span>
+                      )}
                     </button>
                   ))}
                 </div>
@@ -2480,7 +3033,39 @@ export function ExplorerView({
                           ) : (
                             <Document20Regular />
                           )}
-                          {entry.name}
+                          {renameTarget?.path === entry.path ? (
+                            <input
+                              ref={(el) => {
+                                renameInputRef.current = el;
+                              }}
+                              type="text"
+                              value={renameInput}
+                              disabled={renaming}
+                              className={styles.inlineRenameInput}
+                              onChange={(event) =>
+                                setRenameInput(event.target.value)
+                              }
+                              onBlur={() => {
+                                void commitInlineRename();
+                              }}
+                              onClick={(event) => event.stopPropagation()}
+                              onDoubleClick={(event) => event.stopPropagation()}
+                              onMouseDown={(event) => event.stopPropagation()}
+                              onContextMenu={(event) => event.stopPropagation()}
+                              onKeyDown={(event) => {
+                                event.stopPropagation();
+                                if (event.key === 'Enter') {
+                                  event.preventDefault();
+                                  void commitInlineRename();
+                                } else if (event.key === 'Escape') {
+                                  event.preventDefault();
+                                  cancelInlineRename();
+                                }
+                              }}
+                            />
+                          ) : (
+                            entry.name
+                          )}
                         </span>
                       </TableCell>
                       <TableCell className={styles.detailsCellMuted}>
@@ -2501,6 +3086,196 @@ export function ExplorerView({
                 <Text size={200}>
                   {userFolderNotice ?? 'Esta pasta está vazia.'}
                 </Text>
+              </div>
+            ))}
+
+          {section === 'trash' &&
+            (viewMode === 'large-icons' ? (
+              filteredTrashItems.length > 0 ? (
+                <div
+                  className={styles.largeIconsGrid}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setExplorerContextMenu({
+                      kind: 'trash-empty',
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
+                >
+                  {filteredTrashItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      data-explorer-item={item.id}
+                      className={`${styles.largeIconTile} ${
+                        selectedItemNames.includes(item.id)
+                          ? styles.largeIconTileSelected
+                          : ''
+                      }`}
+                      onClick={(event) =>
+                        handleSelectSingleOrToggle(
+                          item.id,
+                          event.ctrlKey || event.metaKey
+                        )
+                      }
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!selectedItemNames.includes(item.id)) {
+                          setSelectedItemNames([item.id]);
+                        }
+                        setExplorerContextMenu({
+                          kind: 'trash-entry',
+                          x: event.clientX,
+                          y: event.clientY,
+                          entry: item,
+                        });
+                      }}
+                    >
+                      {item.isDirectory ? (
+                        <Win11FolderIcon size={48} />
+                      ) : (
+                        <Document20Regular
+                          style={{ width: '48px', height: '48px', color: '#475569' }}
+                        />
+                      )}
+                      <span className={styles.largeIconLabel}>{item.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div
+                  className={styles.emptyState}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setExplorerContextMenu({
+                      kind: 'trash-empty',
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
+                >
+                  <Text size={200}>A Lixeira está vazia.</Text>
+                </div>
+              )
+            ) : filteredTrashItems.length > 0 ? (
+              <Table
+                size="small"
+                className={styles.detailsTable}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setExplorerContextMenu({
+                    kind: 'trash-empty',
+                    x: event.clientX,
+                    y: event.clientY,
+                  });
+                }}
+              >
+                <TableHeader>
+                  <TableRow className={styles.detailsHeaderRow}>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Nome
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Local original
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Data da exclusão
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Tipo
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Tamanho
+                    </TableHeaderCell>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredTrashItems.map((item) => (
+                    <TableRow
+                      key={item.id}
+                      data-explorer-item={item.id}
+                      className={styles.detailsRow}
+                      style={{
+                        backgroundColor: selectedItemNames.includes(item.id)
+                          ? '#E5F1FB'
+                          : undefined,
+                      }}
+                      onClick={(event) =>
+                        handleSelectSingleOrToggle(
+                          item.id,
+                          event.ctrlKey || event.metaKey
+                        )
+                      }
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!selectedItemNames.includes(item.id)) {
+                          setSelectedItemNames([item.id]);
+                        }
+                        setExplorerContextMenu({
+                          kind: 'trash-entry',
+                          x: event.clientX,
+                          y: event.clientY,
+                          entry: item,
+                        });
+                      }}
+                    >
+                      <TableCell className={styles.detailsCell}>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                          }}
+                        >
+                          {item.isDirectory ? (
+                            <Win11FolderIcon size={18} />
+                          ) : (
+                            <Document20Regular />
+                          )}
+                          {item.name}
+                        </span>
+                      </TableCell>
+                      <TableCell className={styles.detailsCellMuted}>
+                        {item.originalParent}
+                      </TableCell>
+                      <TableCell className={styles.detailsCellMuted}>
+                        {formatModifiedDate(item.deletedAt)}
+                      </TableCell>
+                      <TableCell className={styles.detailsCellMuted}>
+                        {getEntryTypeLabel({
+                          name: item.name,
+                          path: item.originalPath,
+                          isDirectory: item.isDirectory,
+                          sizeBytes: item.sizeBytes,
+                          owner: '',
+                          group: '',
+                          permissions: '',
+                          modifiedAt: item.deletedAt,
+                        })}
+                      </TableCell>
+                      <TableCell className={styles.detailsCellSize}>
+                        {item.isDirectory ? '' : formatBytes(item.sizeBytes)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            ) : (
+              <div
+                className={styles.emptyState}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setExplorerContextMenu({
+                    kind: 'trash-empty',
+                    x: event.clientX,
+                    y: event.clientY,
+                  });
+                }}
+              >
+                <Text size={200}>A Lixeira está vazia.</Text>
               </div>
             ))}
 
@@ -2733,24 +3508,94 @@ export function ExplorerView({
                   onClick={() => {
                     const target = explorerContextMenu.entry;
                     setExplorerContextMenu(null);
-                    setRenameTarget(target);
-                    setRenameInput(target.name);
+                    startInlineRename(target);
                   }}
                 >
                   <Rename20Regular />
                   <span>Renomear</span>
                 </button>
               )}
-              <button
+                <button
                 type="button"
                 className={styles.contextMenuItem}
                 onClick={() => {
                   setExplorerContextMenu(null);
+                  setPermanentDeleteMode(false);
                   setConfirmDeleteOpen(true);
                 }}
               >
                 <Delete20Regular />
                 <span>Excluir</span>
+              </button>
+            </>
+          )}
+
+          {explorerContextMenu.kind === 'trash-entry' && (
+            <>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  const selectedIds = trashItems
+                    .filter((item) => selectedItemNames.includes(item.id))
+                    .map((item) => item.id);
+                  const targetIds =
+                    selectedIds.length > 0
+                      ? selectedIds
+                      : [explorerContextMenu.entry.id];
+                  setExplorerContextMenu(null);
+                  void handleRestoreTrashItems(targetIds);
+                }}
+              >
+                <ArrowClockwise20Regular />
+                <span>Restaurar</span>
+              </button>
+              <div className={styles.sidebarDivider} />
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  const selectedIds = trashItems
+                    .filter((item) => selectedItemNames.includes(item.id))
+                    .map((item) => item.id);
+                  const targetIds =
+                    selectedIds.length > 0
+                      ? selectedIds
+                      : [explorerContextMenu.entry.id];
+                  setExplorerContextMenu(null);
+                  void handleDeleteTrashItems(targetIds);
+                }}
+              >
+                <Delete20Regular />
+                <span>Excluir permanentemente</span>
+              </button>
+            </>
+          )}
+
+          {explorerContextMenu.kind === 'trash-empty' && (
+            <>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  void loadSectionData('trash');
+                }}
+              >
+                <ArrowClockwise20Regular />
+                <span>Atualizar</span>
+              </button>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                disabled={trashItems.length === 0}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  setConfirmEmptyTrashOpen(true);
+                }}
+              >
+                <Delete20Regular />
+                <span>Esvaziar Lixeira</span>
               </button>
             </>
           )}
@@ -3217,9 +4062,36 @@ export function ExplorerView({
       >
         <DialogSurface onClick={(event) => event.stopPropagation()}>
           <DialogBody>
-            <DialogTitle>Confirmar exclusão</DialogTitle>
+            <DialogTitle>
+              {permanentDeleteMode
+                ? 'Confirmar exclusão permanente'
+                : 'Mover para a Lixeira'}
+            </DialogTitle>
             <DialogContent>
-              Deseja realmente remover &quot;{selectedItemName}&quot;? Esta operação será registrada em auditoria.
+              <div>
+                {permanentDeleteMode
+                  ? `Deseja excluir definitivamente "${selectedItemName}"? Esta ação não pode ser desfeita.`
+                  : `Deseja mover "${selectedItemName}" para a Lixeira?`}
+              </div>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  marginTop: '12px',
+                  fontSize: '12.5px',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={permanentDeleteMode}
+                  onChange={(event) =>
+                    setPermanentDeleteMode(event.target.checked)
+                  }
+                />
+                <span>Excluir permanentemente (não enviar para a Lixeira)</span>
+              </label>
             </DialogContent>
             <DialogActions>
               <Button
@@ -3242,10 +4114,18 @@ export function ExplorerView({
                   }
                   setDeleting(true);
                   try {
-                    await deleteExplorerEntry(target.path);
-                    setClipboardFeedback(`"${target.name}" excluído.`);
+                    const res = await deleteExplorerEntry(
+                      target.path,
+                      permanentDeleteMode
+                    );
+                    setClipboardFeedback(
+                      res.trashed
+                        ? `"${target.name}" movido para a Lixeira.`
+                        : `"${target.name}" excluído permanentemente.`
+                    );
                     setConfirmDeleteOpen(false);
                     await loadSectionData(section, currentPath);
+                    void refreshTrashCount();
                   } catch (err) {
                     setClipboardFeedback(
                       err instanceof Error
@@ -3258,7 +4138,11 @@ export function ExplorerView({
                   }
                 }}
               >
-                {deleting ? 'Excluindo...' : 'Confirmar'}
+                {deleting
+                  ? 'Processando...'
+                  : permanentDeleteMode
+                    ? 'Excluir definitivamente'
+                    : 'Mover para a Lixeira'}
               </Button>
             </DialogActions>
           </DialogBody>
@@ -3266,70 +4150,39 @@ export function ExplorerView({
       </Dialog>
 
       <Dialog
-        open={renameTarget !== null}
+        open={confirmEmptyTrashOpen}
         onOpenChange={(_, data) => {
-          if (!data.open && !renaming) {
-            setRenameTarget(null);
+          if (!data.open && !emptyingTrash) {
+            setConfirmEmptyTrashOpen(false);
           }
         }}
       >
         <DialogSurface onClick={(event) => event.stopPropagation()}>
-          <form
-            onSubmit={async (event) => {
-              event.preventDefault();
-              if (!renameTarget || renaming || !renameInput.trim()) return;
-              const trimmed = renameInput.trim();
-              if (trimmed === renameTarget.name) {
-                setRenameTarget(null);
-                return;
-              }
-              setRenaming(true);
-              try {
-                await renameExplorerEntry(renameTarget.path, trimmed);
-                setClipboardFeedback(`Renomeado para "${trimmed}".`);
-                setRenameTarget(null);
-                await loadSectionData(section, currentPath);
-              } catch (err) {
-                setClipboardFeedback(
-                  err instanceof Error
-                    ? err.message
-                    : 'Não foi possível renomear.'
-                );
-                setRenameTarget(null);
-              } finally {
-                setRenaming(false);
-              }
-            }}
-          >
-            <DialogBody>
-              <DialogTitle>Renomear item</DialogTitle>
-              <DialogContent>
-                <Input
-                  value={renameInput}
-                  onChange={(_, data) => setRenameInput(data.value)}
-                  style={{ width: '100%', marginTop: '8px' }}
-                  autoFocus
-                />
-              </DialogContent>
-              <DialogActions>
-                <Button
-                  type="button"
-                  appearance="secondary"
-                  disabled={renaming}
-                  onClick={() => setRenameTarget(null)}
-                >
-                  Cancelar
-                </Button>
-                <Button
-                  type="submit"
-                  appearance="primary"
-                  disabled={renaming || !renameInput.trim()}
-                >
-                  {renaming ? 'Salvando...' : 'Salvar'}
-                </Button>
-              </DialogActions>
-            </DialogBody>
-          </form>
+          <DialogBody>
+            <DialogTitle>Esvaziar Lixeira</DialogTitle>
+            <DialogContent>
+              Deseja excluir permanentemente todos os {trashItems.length} itens
+              da Lixeira? Esta ação não pode ser desfeita.
+            </DialogContent>
+            <DialogActions>
+              <Button
+                appearance="secondary"
+                disabled={emptyingTrash}
+                onClick={() => setConfirmEmptyTrashOpen(false)}
+              >
+                Cancelar
+              </Button>
+              <Button
+                appearance="primary"
+                disabled={emptyingTrash}
+                onClick={() => {
+                  void handleEmptyTrash();
+                }}
+              >
+                {emptyingTrash ? 'Esvaziando...' : 'Esvaziar Lixeira'}
+              </Button>
+            </DialogActions>
+          </DialogBody>
         </DialogSurface>
       </Dialog>
 

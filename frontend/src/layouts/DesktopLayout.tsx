@@ -43,6 +43,8 @@ import {
 import { ModuleIcon } from '../components/ModuleIcon';
 import { NewFolderDialog } from '../components/NewFolderDialog';
 import { PersonalizationDialog } from '../components/PersonalizationDialog';
+import type { ExplorerSection } from '../modules/explorer/ExplorerView';
+import { emptyTrash, listTrashEntries } from '../services/explorerService';
 import { StartMenu } from '../components/StartMenu';
 import { ModuleWindow } from '../components/ModuleWindow';
 import { OPN_MODULES, type OpnModuleId } from '../modules/registry';
@@ -53,6 +55,7 @@ import { useAuth } from '../hooks/useAuth';
 import {
   gridToPixels,
   pixelsToGrid,
+  resolveDesktopPositions,
   useDesktopState,
 } from '../hooks/useDesktopState';
 
@@ -474,6 +477,41 @@ export function DesktopLayout() {
     refreshDesktopState,
   } = useDesktopState();
 
+  const [workspaceSize, setWorkspaceSize] = useState<{
+    width: number;
+    height: number;
+  }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1280,
+    height: typeof window !== 'undefined' ? Math.max(200, window.innerHeight - 48) : 720,
+  }));
+
+  useEffect(() => {
+    const el = workspaceRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setWorkspaceSize({ width: rect.width, height: rect.height });
+      }
+    };
+    updateSize();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(updateSize);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const resolvedPositions = useMemo(
+    () =>
+      resolveDesktopPositions(
+        positions,
+        desktopShortcutIds,
+        workspaceSize.width,
+        workspaceSize.height
+      ),
+    [positions, desktopShortcutIds, workspaceSize.width, workspaceSize.height]
+  );
+
   const desktopShortcuts = useMemo(
     () =>
       desktopShortcutIds
@@ -581,7 +619,11 @@ export function DesktopLayout() {
               rect.width,
               rect.height
             );
-            moveIcon(prev.moduleId, targetCell);
+            moveIcon(
+              prev.moduleId,
+              targetCell,
+              resolvedPositions[prev.moduleId]
+            );
           }
         }
         return null;
@@ -597,7 +639,7 @@ export function DesktopLayout() {
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
     };
-  }, [dragState !== null, moveIcon, pinToTaskbar]);
+  }, [dragState !== null, moveIcon, pinToTaskbar, resolvedPositions]);
 
   useEffect(() => {
     if (!selectionBox) {
@@ -631,7 +673,7 @@ export function DesktopLayout() {
         if (right - left >= 4 || bottom - top >= 4) {
           const intersecting = desktopShortcuts
             .filter((shortcut) => {
-              const pos = positions[shortcut.id] ?? { col: 0, row: 0 };
+              const pos = resolvedPositions[shortcut.id] ?? { col: 0, row: 0 };
               const coords = gridToPixels(pos);
               const iconRight = coords.x + 88;
               const iconBottom = coords.y + 82;
@@ -667,7 +709,7 @@ export function DesktopLayout() {
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
     };
-  }, [selectionBox !== null, desktopShortcuts, positions]);
+  }, [selectionBox !== null, desktopShortcuts, resolvedPositions]);
 
   useEffect(() => {
     if (!startMenuOpen) {
@@ -709,6 +751,18 @@ export function DesktopLayout() {
     moduleId: OpnModuleId,
     launchParams?: { filePath?: string }
   ) {
+    if (moduleId === 'trash') {
+      setExplorerLaunchSection({ section: 'trash', nonce: Date.now() });
+      setOpenOrder((prev) =>
+        prev.includes('explorer') ? prev : [...prev, 'explorer']
+      );
+      focusWindow('explorer');
+      setSelectedIcons(['trash']);
+      setStartMenuOpen(false);
+      setTaskbarMenuPos(null);
+      setDesktopMenuPos(null);
+      return;
+    }
     if (moduleId === 'notepad' && launchParams?.filePath) {
       setNotepadLaunchFile({
         path: launchParams.filePath,
@@ -727,6 +781,31 @@ export function DesktopLayout() {
     path: string;
     nonce: number;
   } | null>(null);
+  const [explorerLaunchSection, setExplorerLaunchSection] = useState<{
+    section: ExplorerSection;
+    nonce: number;
+  } | null>(null);
+  const [trashHasItems, setTrashHasItems] = useState(false);
+
+  useEffect(() => {
+    const syncTrash = () => {
+      void listTrashEntries()
+        .then((res) => setTrashHasItems(res.items.length > 0))
+        .catch(() => {});
+    };
+    syncTrash();
+    const handleTrashEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{ count?: number }>).detail;
+      if (typeof detail?.count === 'number') {
+        setTrashHasItems(detail.count > 0);
+      } else {
+        syncTrash();
+      }
+    };
+    window.addEventListener('opnserver:trash-changed', handleTrashEvent);
+    return () =>
+      window.removeEventListener('opnserver:trash-changed', handleTrashEvent);
+  }, []);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
     Boolean(typeof document !== 'undefined' && document.fullscreenElement)
   );
@@ -880,7 +959,7 @@ export function DesktopLayout() {
         {desktopShortcuts.map((shortcut) => {
           const isBeingDragged =
             dragState?.moduleId === shortcut.id && dragState.isDragging;
-          const gridPos = positions[shortcut.id] ?? { col: 0, row: 0 };
+          const gridPos = resolvedPositions[shortcut.id] ?? { col: 0, row: 0 };
           const coords = isBeingDragged
             ? { x: dragState.currentX, y: dragState.currentY }
             : gridToPixels(gridPos);
@@ -937,6 +1016,9 @@ export function DesktopLayout() {
                     module={shortcut}
                     size={38}
                     className={styles.shortcutIcon}
+                    trashHasItems={
+                      shortcut.id === 'trash' ? trashHasItems : false
+                    }
                   />
                   <span className={styles.shortcutLabel}>{shortcut.title}</span>
                 </button>
@@ -949,51 +1031,77 @@ export function DesktopLayout() {
                   >
                     Abrir
                   </MenuItem>
-                  <MenuDivider />
-                  <MenuItem
-                    icon={isPinned ? <PinOff20Regular /> : <Pin20Regular />}
-                    onClick={() =>
-                      isPinned
-                        ? unpinFromTaskbar(shortcut.id)
-                        : pinToTaskbar(shortcut.id)
-                    }
-                  >
-                    {isPinned
-                      ? 'Desafixar da barra de tarefas'
-                      : 'Fixar na barra de tarefas'}
-                  </MenuItem>
-                  <MenuDivider />
-                  <MenuItem
-                    icon={<Cut20Regular />}
-                    onClick={() =>
-                      setDesktopClipboard({
-                        operation: 'cut',
-                        moduleId: shortcut.id,
-                        title: shortcut.title,
-                      })
-                    }
-                  >
-                    Recortar
-                  </MenuItem>
-                  <MenuItem
-                    icon={<Copy20Regular />}
-                    onClick={() =>
-                      setDesktopClipboard({
-                        operation: 'copy',
-                        moduleId: shortcut.id,
-                        title: shortcut.title,
-                      })
-                    }
-                  >
-                    Copiar
-                  </MenuItem>
-                  <MenuDivider />
-                  <MenuItem
-                    icon={<Delete20Regular />}
-                    onClick={() => removeDesktopShortcut(shortcut.id)}
-                  >
-                    Remover atalho
-                  </MenuItem>
+                  {shortcut.id === 'trash' ? (
+                    <>
+                      <MenuDivider />
+                      <MenuItem
+                        icon={<Delete20Regular />}
+                        disabled={!trashHasItems}
+                        onClick={() => {
+                          void emptyTrash()
+                            .then(() => {
+                              setTrashHasItems(false);
+                              window.dispatchEvent(
+                                new CustomEvent('opnserver:trash-changed', {
+                                  detail: { count: 0 },
+                                })
+                              );
+                            })
+                            .catch(() => {});
+                        }}
+                      >
+                        Esvaziar Lixeira
+                      </MenuItem>
+                    </>
+                  ) : (
+                    <>
+                      <MenuDivider />
+                      <MenuItem
+                        icon={isPinned ? <PinOff20Regular /> : <Pin20Regular />}
+                        onClick={() =>
+                          isPinned
+                            ? unpinFromTaskbar(shortcut.id)
+                            : pinToTaskbar(shortcut.id)
+                        }
+                      >
+                        {isPinned
+                          ? 'Desafixar da barra de tarefas'
+                          : 'Fixar na barra de tarefas'}
+                      </MenuItem>
+                      <MenuDivider />
+                      <MenuItem
+                        icon={<Cut20Regular />}
+                        onClick={() =>
+                          setDesktopClipboard({
+                            operation: 'cut',
+                            moduleId: shortcut.id,
+                            title: shortcut.title,
+                          })
+                        }
+                      >
+                        Recortar
+                      </MenuItem>
+                      <MenuItem
+                        icon={<Copy20Regular />}
+                        onClick={() =>
+                          setDesktopClipboard({
+                            operation: 'copy',
+                            moduleId: shortcut.id,
+                            title: shortcut.title,
+                          })
+                        }
+                      >
+                        Copiar
+                      </MenuItem>
+                      <MenuDivider />
+                      <MenuItem
+                        icon={<Delete20Regular />}
+                        onClick={() => removeDesktopShortcut(shortcut.id)}
+                      >
+                        Remover atalho
+                      </MenuItem>
+                    </>
+                  )}
                 </MenuList>
               </MenuPopover>
             </Menu>
@@ -1035,6 +1143,9 @@ export function DesktopLayout() {
               onOpenModule={handleOpenModule}
               notepadLaunchFile={
                 mod.id === 'notepad' ? notepadLaunchFile : undefined
+              }
+              explorerLaunchSection={
+                mod.id === 'explorer' ? explorerLaunchSection : undefined
               }
             />
           );

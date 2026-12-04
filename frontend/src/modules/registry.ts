@@ -19,7 +19,8 @@ export type OpnModuleId =
   | 'task-manager'
   | 'terminal'
   | 'notepad'
-  | 'calculator';
+  | 'calculator'
+  | 'trash';
 
 /**
  * Categorias oficiais da arquitetura V1:
@@ -36,6 +37,7 @@ export interface OpnModuleDefinition {
   category: OpnModuleCategory;
   iconSrc?: string;
   showOnDesktop?: boolean;
+  nonRemovable?: boolean;
 }
 
 export const OPN_MODULES: OpnModuleDefinition[] = [
@@ -87,6 +89,14 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     category: 'system-program',
     iconSrc: '/images/icons/icon-files-opnserver.svg',
     showOnDesktop: true,
+  },
+  {
+    id: 'trash',
+    title: 'Lixeira',
+    description: 'Itens excluídos aguardando restauração ou remoção definitiva',
+    category: 'system-program',
+    showOnDesktop: true,
+    nonRemovable: true,
   },
   {
     id: 'notepad',

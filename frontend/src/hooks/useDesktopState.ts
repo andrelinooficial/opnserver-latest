@@ -35,10 +35,12 @@ const PINNED_STORAGE_KEY = 'opnserver.taskbar.pinned.v1';
 const WALLPAPER_STORAGE_KEY = 'opnserver.desktop.wallpaper.v1';
 const START_MENU_STYLE_STORAGE_KEY = 'opnserver.desktop.startMenuStyle.v1';
 
-export const GRID_CELL_WIDTH = 96;
-export const GRID_CELL_HEIGHT = 96;
-export const WORKSPACE_PADDING_X = 12;
-export const WORKSPACE_PADDING_Y = 16;
+export const ICON_WIDTH = 88;
+export const ICON_HEIGHT = 82;
+export const GRID_CELL_WIDTH = 92;
+export const GRID_CELL_HEIGHT = 90;
+export const WORKSPACE_PADDING_X = 8;
+export const WORKSPACE_PADDING_Y = 8;
 
 function buildDefaultShortcuts(): OpnModuleId[] {
   return OPN_MODULES.filter((mod) => mod.showOnDesktop).map((mod) => mod.id);
@@ -64,7 +66,9 @@ function mergeNewDefaultShortcuts(existing: OpnModuleId[]): OpnModuleId[] {
   const known = INITIAL_KNOWN_DEFAULTS ?? existing;
 
   const newDefaults = defaults.filter(
-    (id) => !known.includes(id) && !existing.includes(id)
+    (id) =>
+      (id === 'trash' && !existing.includes(id)) ||
+      (!known.includes(id) && !existing.includes(id))
   );
 
   try {
@@ -154,6 +158,101 @@ function findNextFreeCell(
   return { col: 0, row: 0 };
 }
 
+export function getGridBounds(workspaceWidth: number, workspaceHeight: number) {
+  const maxCol = Math.max(
+    0,
+    Math.floor(
+      (workspaceWidth - WORKSPACE_PADDING_X * 2 - ICON_WIDTH) / GRID_CELL_WIDTH
+    )
+  );
+  const maxRow = Math.max(
+    0,
+    Math.floor(
+      (workspaceHeight - WORKSPACE_PADDING_Y * 2 - ICON_HEIGHT) /
+        GRID_CELL_HEIGHT
+    )
+  );
+  return { maxCol, maxRow };
+}
+
+export function findNearestFreeCell(
+  desired: GridPosition,
+  occupied: Set<string>,
+  maxCol: number,
+  maxRow: number
+): GridPosition {
+  const clampedCol = Math.min(maxCol, Math.max(0, desired.col));
+  const clampedRow = Math.min(maxRow, Math.max(0, desired.row));
+  if (!occupied.has(`${clampedCol}:${clampedRow}`)) {
+    return { col: clampedCol, row: clampedRow };
+  }
+
+  const maxDist = maxCol + maxRow + 2;
+  for (let dist = 1; dist <= maxDist; dist += 1) {
+    for (let dc = -dist; dc <= dist; dc += 1) {
+      const drAbs = dist - Math.abs(dc);
+      const rowCandidates = drAbs === 0 ? [0] : [-drAbs, drAbs];
+      for (const dr of rowCandidates) {
+        const c = clampedCol + dc;
+        const r = clampedRow + dr;
+        if (c < 0 || c > maxCol || r < 0 || r > maxRow) {
+          continue;
+        }
+        if (!occupied.has(`${c}:${r}`)) {
+          return { col: c, row: r };
+        }
+      }
+    }
+  }
+
+  for (let col = 0; col <= maxCol; col += 1) {
+    for (let row = 0; row <= maxRow; row += 1) {
+      if (!occupied.has(`${col}:${row}`)) {
+        return { col, row };
+      }
+    }
+  }
+  return { col: 0, row: 0 };
+}
+
+export function resolveDesktopPositions(
+  positions: DesktopPositions,
+  activeIds: OpnModuleId[],
+  workspaceWidth: number,
+  workspaceHeight: number
+): DesktopPositions {
+  const { maxCol, maxRow } = getGridBounds(workspaceWidth, workspaceHeight);
+  const resolved: DesktopPositions = {};
+  const occupied = new Set<string>();
+  const deferred: OpnModuleId[] = [];
+
+  for (const id of activeIds) {
+    const pos = positions[id];
+    if (
+      pos &&
+      pos.col >= 0 &&
+      pos.col <= maxCol &&
+      pos.row >= 0 &&
+      pos.row <= maxRow &&
+      !occupied.has(`${pos.col}:${pos.row}`)
+    ) {
+      resolved[id] = pos;
+      occupied.add(`${pos.col}:${pos.row}`);
+    } else {
+      deferred.push(id);
+    }
+  }
+
+  for (const id of deferred) {
+    const raw = positions[id] ?? { col: 0, row: 0 };
+    const free = findNearestFreeCell(raw, occupied, maxCol, maxRow);
+    resolved[id] = free;
+    occupied.add(`${free.col}:${free.row}`);
+  }
+
+  return resolved;
+}
+
 export function gridToPixels(pos: GridPosition) {
   return {
     x: WORKSPACE_PADDING_X + pos.col * GRID_CELL_WIDTH,
@@ -167,20 +266,7 @@ export function pixelsToGrid(
   workspaceWidth: number,
   workspaceHeight: number
 ): GridPosition {
-  const maxCol = Math.max(
-    0,
-    Math.floor(
-      (workspaceWidth - WORKSPACE_PADDING_X * 2 - GRID_CELL_WIDTH) /
-      GRID_CELL_WIDTH
-    )
-  );
-  const maxRow = Math.max(
-    0,
-    Math.floor(
-      (workspaceHeight - WORKSPACE_PADDING_Y * 2 - GRID_CELL_HEIGHT) /
-      GRID_CELL_HEIGHT
-    )
-  );
+  const { maxCol, maxRow } = getGridBounds(workspaceWidth, workspaceHeight);
 
   const col = Math.min(
     maxCol,
@@ -420,30 +506,37 @@ export function useDesktopState() {
     }
   }, [pinnedModules]);
 
-  const moveIcon = useCallback((moduleId: OpnModuleId, target: GridPosition) => {
-    hasLocalMutationRef.current = true;
-    setPositions((prev) => {
-      const occupiedByOther = Object.entries(prev).find(
-        ([id, pos]) =>
-          id !== moduleId &&
-          pos &&
-          pos.col === target.col &&
-          pos.row === target.row
-      );
+  const moveIcon = useCallback(
+    (
+      moduleId: OpnModuleId,
+      target: GridPosition,
+      fallbackPrevious?: GridPosition
+    ) => {
+      hasLocalMutationRef.current = true;
+      setPositions((prev) => {
+        const occupiedByOther = desktopShortcutIds
+          .filter((id) => id !== moduleId)
+          .map((id) => [id, prev[id]] as const)
+          .find(
+            ([, pos]) =>
+              pos && pos.col === target.col && pos.row === target.row
+          );
 
-      if (!occupiedByOther) {
-        return { ...prev, [moduleId]: target };
-      }
+        if (!occupiedByOther) {
+          return { ...prev, [moduleId]: target };
+        }
 
-      const [otherId] = occupiedByOther;
-      const previousPos = prev[moduleId];
-      return {
-        ...prev,
-        [moduleId]: target,
-        ...(previousPos ? { [otherId]: previousPos } : {}),
-      };
-    });
-  }, []);
+        const [otherId] = occupiedByOther;
+        const previousPos = prev[moduleId] ?? fallbackPrevious;
+        return {
+          ...prev,
+          [moduleId]: target,
+          ...(previousPos ? { [otherId]: previousPos } : {}),
+        };
+      });
+    },
+    [desktopShortcutIds]
+  );
 
   const addDesktopShortcut = useCallback(
     (moduleId: OpnModuleId) => {
@@ -463,6 +556,9 @@ export function useDesktopState() {
   );
 
   const removeDesktopShortcut = useCallback((moduleId: OpnModuleId) => {
+    if (moduleId === 'trash') {
+      return;
+    }
     hasLocalMutationRef.current = true;
     setDesktopShortcutIds((prev) => prev.filter((id) => id !== moduleId));
   }, []);

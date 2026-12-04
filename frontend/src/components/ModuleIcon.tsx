@@ -5,18 +5,31 @@ import {
   ShieldLock24Regular,
 } from '@fluentui/react-icons';
 import type { OpnModuleDefinition } from '../modules/registry';
+import { WinTrashIcon } from './WinTrashIcon';
 
 interface ModuleIconProps {
   module: OpnModuleDefinition;
   size?: number;
   className?: string;
+  trashHasItems?: boolean;
 }
 
 export function ModuleIcon({
   module,
   size = 24,
   className,
+  trashHasItems = false,
 }: ModuleIconProps) {
+  if (module.id === 'trash') {
+    return (
+      <WinTrashIcon
+        hasItems={trashHasItems}
+        size={size}
+        className={className}
+      />
+    );
+  }
+
   if (module.iconSrc) {
     return (
       <img

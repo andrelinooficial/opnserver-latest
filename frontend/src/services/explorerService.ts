@@ -122,9 +122,54 @@ export function renameExplorerEntry(path: string, newName: string) {
   });
 }
 
-export function deleteExplorerEntry(path: string) {
+export function deleteExplorerEntry(path: string, permanent = false) {
   const query = new URLSearchParams({ path });
-  return apiRequest<{ deleted: string }>(`/explorer/entry?${query.toString()}`, {
+  if (permanent) {
+    query.set('permanent', 'true');
+  }
+  return apiRequest<{ deleted: string; trashed?: boolean; trashId?: string }>(
+    `/explorer/entry?${query.toString()}`,
+    {
+      method: 'DELETE',
+    }
+  );
+}
+
+export interface TrashEntry {
+  id: string;
+  name: string;
+  originalPath: string;
+  originalParent: string;
+  deletedAt: string;
+  isDirectory: boolean;
+  sizeBytes: number;
+}
+
+export interface TrashListResponse {
+  trashPath: string;
+  items: TrashEntry[];
+}
+
+export function listTrashEntries() {
+  return apiRequest<TrashListResponse>('/explorer/trash');
+}
+
+export function restoreTrashEntries(ids: string[]) {
+  return apiRequest<{ restored: string[] }>('/explorer/trash/restore', {
+    method: 'POST',
+    body: JSON.stringify({ ids }),
+  });
+}
+
+export function deleteTrashEntry(id: string) {
+  const query = new URLSearchParams({ id });
+  return apiRequest<{ deleted: string }>(`/explorer/trash?${query.toString()}`, {
+    method: 'DELETE',
+  });
+}
+
+export function emptyTrash() {
+  return apiRequest<{ emptied: number }>('/explorer/trash', {
     method: 'DELETE',
   });
 }

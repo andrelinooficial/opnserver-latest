@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { ActiveDirectoryView } from './active-directory/ActiveDirectoryView';
 import { DnsManagerView } from './dns/DnsManagerView';
-import { ExplorerView } from './explorer/ExplorerView';
+import { ExplorerView, type ExplorerSection } from './explorer/ExplorerView';
 import { TaskManagerView } from './monitoring/TaskManagerView';
 import { NetworkView } from './network/NetworkView';
 import { NotepadView } from './notepad/NotepadView';
@@ -18,6 +18,7 @@ export interface ModuleRenderContext {
     launchParams?: { filePath?: string }
   ) => void;
   notepadLaunchFile?: { path: string; nonce: number } | null;
+  explorerLaunchSection?: { section: ExplorerSection; nonce: number } | null;
 }
 
 /**
@@ -31,6 +32,7 @@ export function renderModuleContent({
   module,
   onOpenModule,
   notepadLaunchFile,
+  explorerLaunchSection,
 }: ModuleRenderContext): ReactNode | null {
   switch (module.id) {
     // Módulos principais V1
@@ -43,7 +45,13 @@ export function renderModuleContent({
 
     // Recursos do sistema
     case 'explorer':
-      return <ExplorerView initialSection="this-pc" onOpenModule={onOpenModule} />;
+      return (
+        <ExplorerView
+          initialSection="this-pc"
+          launchSection={explorerLaunchSection}
+          onOpenModule={onOpenModule}
+        />
+      );
     case 'notepad':
       return <NotepadView initialFile={notepadLaunchFile} />;
 
