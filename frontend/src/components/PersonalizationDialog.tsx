@@ -22,9 +22,11 @@ import {
   Dismiss20Regular,
   Image20Regular,
   LockClosed20Regular,
+  Person20Regular,
 } from '@fluentui/react-icons';
 import { useAuth } from '../hooks/useAuth';
 import {
+  deleteAvatarImage,
   deleteUploadedWallpaper,
   fetchAppearanceSettings,
   fetchUploadedWallpapers,
@@ -32,6 +34,7 @@ import {
   saveStartMenuPreference,
   updateDesktopWallpaper,
   updateLockWallpaper,
+  uploadAvatarImage,
   uploadWallpaperImage,
   type StartMenuStyle,
   type UploadedWallpaperItem,
@@ -266,10 +269,12 @@ export function PersonalizationDialog({
   const { session } = useAuth();
   const username = session?.username ?? 'Administrator';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const avatarInputRef = useRef<HTMLInputElement | null>(null);
 
   const [activeTarget, setActiveTarget] = useState<'desktop' | 'lock'>('desktop');
   const [desktopUrl, setDesktopUrl] = useState(DEFAULT_DESKTOP_WALLPAPER);
   const [lockUrl, setLockUrl] = useState(DEFAULT_LOCK_WALLPAPER);
+  const [avatarUrl, setAvatarUrl] = useState('');
   const [startMenuStyle, setStartMenuStyle] =
     useState<StartMenuStyle>('standard');
   const [uploadedItems, setUploadedItems] = useState<UploadedWallpaperItem[]>(
@@ -296,10 +301,11 @@ export function PersonalizationDialog({
       try {
         const [prefs, appearance, uploads] = await Promise.all([
           fetchUserPreferences(username).catch(() => null),
-          fetchAppearanceSettings().catch(() => null),
+          fetchAppearanceSettings(username).catch(() => null),
           fetchUploadedWallpapers().catch(() => []),
         ]);
         if (cancelled) return;
+        setAvatarUrl(appearance?.avatarUrl ?? '');
         if (prefs?.wallpaper_url) {
           setDesktopUrl(
             normalizeWallpaperUrl(prefs.wallpaper_url, DEFAULT_DESKTOP_WALLPAPER)
@@ -347,6 +353,65 @@ export function PersonalizationDialog({
       cancelled = true;
     };
   }, [open, username]);
+
+  async function handleAvatarUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const res = await uploadAvatarImage(username, file);
+      setAvatarUrl(res.avatarUrl);
+      window.dispatchEvent(
+        new CustomEvent('opnserver:avatar-changed', {
+          detail: { avatarUrl: res.avatarUrl },
+        })
+      );
+      setFeedback({
+        intent: 'success',
+        text: 'Foto de perfil atualizada com sucesso.',
+      });
+    } catch (err) {
+      setFeedback({
+        intent: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao enviar foto de perfil.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleRemoveAvatar() {
+    setSaving(true);
+    setFeedback(null);
+    try {
+      await deleteAvatarImage(username);
+      setAvatarUrl('');
+      window.dispatchEvent(
+        new CustomEvent('opnserver:avatar-changed', {
+          detail: { avatarUrl: '' },
+        })
+      );
+      setFeedback({
+        intent: 'success',
+        text: 'Foto de perfil removida.',
+      });
+    } catch (err) {
+      setFeedback({
+        intent: 'error',
+        text:
+          err instanceof Error
+            ? err.message
+            : 'Falha ao remover foto de perfil.',
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const effectiveTarget = mode === 'desktop-only' ? 'desktop' : activeTarget;
   const activePreviewUrl = effectiveTarget === 'desktop' ? desktopUrl : lockUrl;
@@ -540,6 +605,13 @@ export function PersonalizationDialog({
               style={{ display: 'none' }}
               onChange={(e) => void handleFileUpload(e)}
             />
+            <input
+              ref={avatarInputRef}
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              style={{ display: 'none' }}
+              onChange={(e) => void handleAvatarUpload(e)}
+            />
 
             {loading ? (
               <Spinner size="small" label="Carregando configurações..." />
@@ -728,6 +800,62 @@ export function PersonalizationDialog({
                           Procurar fotos
                         </Button>
                         <ChevronRight16Regular />
+                      </div>
+                    </div>
+                  )}
+
+                  {mode === 'both' && (
+                    <div className={styles.settingRow}>
+                      <div className={styles.settingRowLeft}>
+                        {avatarUrl ? (
+                          <img
+                            src={avatarUrl}
+                            alt="Foto de perfil"
+                            style={{
+                              width: '32px',
+                              height: '32px',
+                              borderRadius: '50%',
+                              objectFit: 'cover',
+                              border: '1px solid rgba(0, 0, 0, 0.14)',
+                              flexShrink: 0,
+                            }}
+                          />
+                        ) : (
+                          <Person20Regular />
+                        )}
+                        <div className={styles.settingRowText}>
+                          <Text size={300} weight="semibold">
+                            Foto de perfil
+                          </Text>
+                          <Text
+                            size={200}
+                            style={{ color: tokens.colorNeutralForeground3 }}
+                          >
+                            Imagem exibida no login e no Menu Iniciar (PNG, JPG ou WEBP até 2 MB)
+                          </Text>
+                        </div>
+                      </div>
+                      <div className={styles.settingRowRight}>
+                        {avatarUrl && (
+                          <Button
+                            size="small"
+                            appearance="subtle"
+                            icon={<Delete16Regular />}
+                            disabled={saving}
+                            onClick={() => void handleRemoveAvatar()}
+                          >
+                            Remover
+                          </Button>
+                        )}
+                        <Button
+                          size="small"
+                          appearance="secondary"
+                          icon={<ArrowUpload16Regular />}
+                          disabled={saving}
+                          onClick={() => avatarInputRef.current?.click()}
+                        >
+                          Procurar foto
+                        </Button>
                       </div>
                     </div>
                   )}

@@ -317,17 +317,22 @@ export function LoginPage() {
   const [lockWallpaperUrl, setLockWallpaperUrl] = useState(
     '/images/wallpapers/bg02.jpg'
   );
+  const [adminAvatarUrl, setAdminAvatarUrl] = useState('');
 
   useEffect(() => {
     let cancelled = false;
-    fetchAppearanceSettings()
+    fetchAppearanceSettings('administrator')
       .then((res) => {
-        if (!cancelled && res.lockWallpaperUrl) {
+        if (cancelled) return;
+        if (res.lockWallpaperUrl) {
           setLockWallpaperUrl(
             res.lockWallpaperUrl === '/images/background-lock.jpg'
               ? '/images/wallpapers/bg02.jpg'
               : res.lockWallpaperUrl
           );
+        }
+        if (res.adminAvatarUrl || res.avatarUrl) {
+          setAdminAvatarUrl(res.adminAvatarUrl || res.avatarUrl || '');
         }
       })
       .catch(() => {
@@ -407,8 +412,21 @@ export function LoginPage() {
       <div className={styles.waveOverlay} />
 
       <div className={styles.centerCard}>
-        <div className={styles.avatarCircle}>
-          <Person48Filled style={{ width: '64px', height: '64px' }} />
+        <div className={styles.avatarCircle} style={{ overflow: 'hidden' }}>
+          {!otherUserMode && adminAvatarUrl ? (
+            <img
+              src={adminAvatarUrl}
+              alt="Administrator"
+              style={{
+                width: '100%',
+                height: '100%',
+                objectFit: 'cover',
+                borderRadius: '50%',
+              }}
+            />
+          ) : (
+            <Person48Filled style={{ width: '64px', height: '64px' }} />
+          )}
         </div>
 
         <Text className={styles.userTitle}>
@@ -586,8 +604,21 @@ export function LoginPage() {
             setError(null);
           }}
         >
-          <span className={styles.switchUserAvatar}>
-            <Person20Filled />
+          <span className={styles.switchUserAvatar} style={{ overflow: 'hidden' }}>
+            {adminAvatarUrl ? (
+              <img
+                src={adminAvatarUrl}
+                alt="Administrator"
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  borderRadius: '50%',
+                }}
+              />
+            ) : (
+              <Person20Filled />
+            )}
           </span>
           <Text size={200} style={{ color: '#ffffff' }}>
             Administrator
@@ -606,8 +637,21 @@ export function LoginPage() {
             setError(null);
           }}
         >
-          <span className={styles.switchUserAvatar}>
-            <Person20Filled />
+          <span className={styles.switchUserAvatar} style={{ overflow: 'hidden' }}>
+            {adminAvatarUrl ? (
+              <img
+                src={adminAvatarUrl}
+                alt="Administrator"
+                style={{
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  borderRadius: '50%',
+                }}
+              />
+            ) : (
+              <Person20Filled />
+            )}
           </span>
           <Text size={200} style={{ color: '#ffffff' }}>
             Trocar usuário

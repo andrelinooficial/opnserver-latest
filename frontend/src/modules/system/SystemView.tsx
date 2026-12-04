@@ -329,14 +329,16 @@ export function SystemView() {
             checked={info?.ntpEnabled ?? true}
             disabled={!info}
           />
+        </div>
 
+        <div className={styles.controlsRow} style={{ marginTop: '10px' }}>
           <Button
             size="small"
             appearance="outline"
             icon={<Image20Regular />}
             onClick={() => setPersonalizationOpen(true)}
           >
-            Personalização (Papel de Parede)
+            Personalização
           </Button>
         </div>
       </section>

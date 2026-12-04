@@ -22,6 +22,8 @@ export interface AppearanceResponse {
   defaultWallpaperUrl: string;
   showWatermark?: boolean;
   startMenuStyle?: StartMenuStyle;
+  avatarUrl?: string;
+  adminAvatarUrl?: string;
 }
 
 export interface UserPreferencesResponse {
@@ -35,8 +37,11 @@ export function fetchSystemInfo() {
   return apiRequest<SystemInfoResponse>('/system/info');
 }
 
-export function fetchAppearanceSettings() {
-  return apiRequest<AppearanceResponse>('/system/appearance');
+export function fetchAppearanceSettings(username?: string) {
+  const query = username
+    ? `?username=${encodeURIComponent(username)}`
+    : '';
+  return apiRequest<AppearanceResponse>(`/system/appearance${query}`);
 }
 
 export function fetchUserPreferences(username: string) {
@@ -227,4 +232,60 @@ export function uploadWallpaperImage(
       reject(new Error('Erro ao ler o arquivo de imagem.'));
     reader.readAsDataURL(file);
   });
+}
+
+const ALLOWED_AVATAR_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+]);
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024;
+
+export function uploadAvatarImage(
+  username: string,
+  file: File
+): Promise<{ avatarUrl: string }> {
+  if (!ALLOWED_AVATAR_MIME_TYPES.has(file.type)) {
+    return Promise.reject(
+      new Error('Formato inválido. Envie uma imagem PNG, JPG ou WEBP.')
+    );
+  }
+  if (file.size > MAX_AVATAR_BYTES) {
+    return Promise.reject(
+      new Error('A foto de perfil deve ter no máximo 2 MB.')
+    );
+  }
+
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) {
+        reject(new Error('Não foi possível ler a foto selecionada.'));
+        return;
+      }
+      apiRequest<{ avatarUrl: string }>(
+        `/system/avatar/upload?username=${encodeURIComponent(username)}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            filename: file.name,
+            dataUrl,
+          }),
+        }
+      )
+        .then(resolve)
+        .catch(reject);
+    };
+    reader.onerror = () =>
+      reject(new Error('Erro ao ler o arquivo de imagem.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function deleteAvatarImage(username: string) {
+  return apiRequest<{ avatarUrl: string }>(
+    `/system/avatar?username=${encodeURIComponent(username)}`,
+    { method: 'DELETE' }
+  );
 }

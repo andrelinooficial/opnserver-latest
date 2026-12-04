@@ -30,10 +30,43 @@ _WALLPAPER_DATA_RE = re.compile(
 )
 _SAFE_FILENAME_RE = re.compile(r"^[a-zA-Z0-9._-]+$")
 _MAX_WALLPAPER_BYTES = 5 * 1024 * 1024
+_MAX_AVATAR_BYTES = 2 * 1024 * 1024
+_AVATAR_FORBIDDEN_MARKERS = (b"<script", b"<?php", b"<!doctype html", b"<html")
 
 
 def _wallpapers_dir() -> Path:
     return settings.opnserver_db_path.parent / "wallpapers"
+
+
+def _avatars_dir() -> Path:
+    return settings.opnserver_db_path.parent / "avatars"
+
+
+def _normalize_avatar_key(username: str) -> str:
+    raw = username.strip()
+    if raw.startswith(".\\"):
+        raw = raw[2:]
+    elif "\\" in raw:
+        raw = raw.split("\\", 1)[1]
+    elif "@" in raw:
+        raw = raw.split("@", 1)[0]
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]", "", raw.lower())
+    return cleaned or "administrator"
+
+
+def _validate_image_magic_bytes(raw_bytes: bytes, ext: str) -> bool:
+    """Valida a assinatura binária (magic bytes) e bloqueia marcadores de script."""
+    head = raw_bytes[:4096].lower()
+    if any(marker in head for marker in _AVATAR_FORBIDDEN_MARKERS):
+        return False
+
+    if ext == "png":
+        return raw_bytes.startswith(b"\x89PNG\r\n\x1a\n") and b"IHDR" in raw_bytes[:32]
+    if ext in ("jpg", "jpeg"):
+        return len(raw_bytes) > 16 and raw_bytes.startswith(b"\xff\xd8\xff")
+    if ext == "webp":
+        return len(raw_bytes) > 16 and raw_bytes[:4] == b"RIFF" and raw_bytes[8:12] == b"WEBP"
+    return False
 
 
 def _resolve_actor_username(request: Request, fallback: str = "Administrator") -> str:
@@ -158,7 +191,10 @@ def update_preferences(
 
 
 @router.get("/appearance")
-def get_appearance(db: Session = Depends(get_db)) -> dict[str, str | bool]:
+def get_appearance(
+    username: str = "administrator",
+    db: Session = Depends(get_db),
+) -> dict[str, str | bool]:
     """Retorna as preferências visuais globais da interface armazenadas no SQLite."""
     lock_wp = _get_app_setting(
         db, "ui.lock_wallpaper", "/images/wallpapers/bg02.jpg"
@@ -174,11 +210,16 @@ def get_appearance(db: Session = Depends(get_db)) -> dict[str, str | bool]:
     start_menu_style = _get_app_setting(db, "ui.start_menu_style", "standard")
     if start_menu_style not in ("standard", "minimal"):
         start_menu_style = "standard"
+    avatar_key = _normalize_avatar_key(username)
+    avatar_url = _get_app_setting(db, f"ui.avatar.{avatar_key}", "")
+    admin_avatar_url = _get_app_setting(db, "ui.avatar.administrator", "")
     return {
         "lockWallpaperUrl": lock_wp,
         "defaultWallpaperUrl": default_wp,
         "showWatermark": show_watermark,
         "startMenuStyle": start_menu_style,
+        "avatarUrl": avatar_url,
+        "adminAvatarUrl": admin_avatar_url,
     }
 
 
@@ -368,6 +409,146 @@ def upload_wallpaper(
     db.commit()
 
     return {"url": public_url, "target": payload.target}
+
+
+class AvatarUploadPayload(BaseModel):
+    filename: str = Field(min_length=1, max_length=128)
+    dataUrl: str = Field(min_length=16, max_length=4_000_000)
+
+
+@router.post(
+    "/avatar/upload",
+    dependencies=[Depends(require_active_session)],
+)
+def upload_avatar(
+    payload: AvatarUploadPayload,
+    request: Request,
+    username: str = "Administrator",
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Valida assinatura binária, tamanho e salva foto de perfil com nome seguro."""
+    match = _WALLPAPER_DATA_RE.match(payload.dataUrl.strip())
+    if not match:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Formato de imagem inválido. Utilize apenas PNG, JPG ou WEBP.",
+        )
+
+    ext = match.group(1).lower()
+    if ext == "jpeg":
+        ext = "jpg"
+
+    try:
+        raw_bytes = base64.b64decode(match.group(2), validate=True)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Conteúdo base64 da imagem inválido.",
+        ) from exc
+
+    if len(raw_bytes) > _MAX_AVATAR_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="A foto de perfil excede o limite máximo de 2 MB.",
+        )
+
+    if not _validate_image_magic_bytes(raw_bytes, ext):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Arquivo rejeitado: assinatura binária não corresponde a uma imagem PNG, JPG ou WEBP válida.",
+        )
+
+    actor = _resolve_actor_username(request, username)
+    avatar_key = _normalize_avatar_key(actor)
+    avatars_dir = _avatars_dir().resolve()
+    avatars_dir.mkdir(parents=True, exist_ok=True)
+
+    previous_url = _get_app_setting(db, f"ui.avatar.{avatar_key}", "")
+    if previous_url.startswith("/api/system/avatar/"):
+        old_name = previous_url.rsplit("/", 1)[-1]
+        if _SAFE_FILENAME_RE.match(old_name):
+            old_path = (avatars_dir / old_name).resolve()
+            if old_path.parent == avatars_dir and old_path.is_file():
+                old_path.unlink(missing_ok=True)
+
+    stored_name = f"avatar_{avatar_key}_{uuid.uuid4().hex[:12]}.{ext}"
+    (avatars_dir / stored_name).write_bytes(raw_bytes)
+    public_url = f"/api/system/avatar/{stored_name}"
+
+    _set_app_setting(db, f"ui.avatar.{avatar_key}", public_url, "ui", actor)
+    db.add(
+        AuditLog(
+            username=actor,
+            module="system",
+            operation="upload_avatar",
+            target=stored_name,
+            result="success",
+            source_ip=request.client.host if request.client else None,
+        )
+    )
+    db.commit()
+    return {"avatarUrl": public_url}
+
+
+@router.delete(
+    "/avatar",
+    dependencies=[Depends(require_active_session)],
+)
+def delete_avatar(
+    request: Request,
+    username: str = "Administrator",
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Remove a foto de perfil personalizada do usuário atual."""
+    actor = _resolve_actor_username(request, username)
+    avatar_key = _normalize_avatar_key(actor)
+    avatars_dir = _avatars_dir().resolve()
+
+    previous_url = _get_app_setting(db, f"ui.avatar.{avatar_key}", "")
+    if previous_url.startswith("/api/system/avatar/"):
+        old_name = previous_url.rsplit("/", 1)[-1]
+        if _SAFE_FILENAME_RE.match(old_name):
+            old_path = (avatars_dir / old_name).resolve()
+            if old_path.parent == avatars_dir and old_path.is_file():
+                old_path.unlink(missing_ok=True)
+
+    _set_app_setting(db, f"ui.avatar.{avatar_key}", "", "ui", actor)
+    db.add(
+        AuditLog(
+            username=actor,
+            module="system",
+            operation="delete_avatar",
+            target=avatar_key,
+            result="success",
+            source_ip=request.client.host if request.client else None,
+        )
+    )
+    db.commit()
+    return {"avatarUrl": ""}
+
+
+@router.get("/avatar/{filename}")
+def get_uploaded_avatar(filename: str) -> FileResponse:
+    """Serve uma foto de perfil armazenada com cabeçalho nosniff."""
+    if not _SAFE_FILENAME_RE.match(filename):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nome de arquivo inválido.",
+        )
+    avatars_dir = _avatars_dir().resolve()
+    file_path = (avatars_dir / filename).resolve()
+    if file_path.parent != avatars_dir or not file_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Foto de perfil não encontrada.",
+        )
+    return FileResponse(
+        file_path,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "public, max-age=300",
+        },
+    )
 
 
 @router.get("/wallpapers/{filename}")

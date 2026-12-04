@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactElement } from 'react';
+import { useEffect, useMemo, useState, type ReactElement } from 'react';
 import {
   Avatar,
   Button,
@@ -39,7 +39,10 @@ import {
   type OpnModuleDefinition,
   type OpnModuleId,
 } from '../modules/registry';
-import type { StartMenuStyle } from '../services/systemService';
+import {
+  fetchAppearanceSettings,
+  type StartMenuStyle,
+} from '../services/systemService';
 
 interface StartMenuProps {
   menuRef?: React.RefObject<HTMLDivElement>;
@@ -301,6 +304,30 @@ export function StartMenu({
   const [pendingPowerAction, setPendingPowerAction] = useState<
     'restart' | 'shutdown' | null
   >(null);
+  const [avatarUrl, setAvatarUrl] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchAppearanceSettings(username)
+      .then((res) => {
+        if (!cancelled) {
+          setAvatarUrl(res.avatarUrl ?? '');
+        }
+      })
+      .catch(() => {});
+
+    const handleAvatarChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ avatarUrl?: string }>).detail;
+      if (typeof detail?.avatarUrl === 'string') {
+        setAvatarUrl(detail.avatarUrl);
+      }
+    };
+    window.addEventListener('opnserver:avatar-changed', handleAvatarChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('opnserver:avatar-changed', handleAvatarChanged);
+    };
+  }, [username]);
 
   const query = search.trim().toLowerCase();
   const isSearching = query.length > 0;
@@ -570,7 +597,12 @@ export function StartMenu({
               className={styles.profileButton}
               aria-label="Opções do usuário"
             >
-              <Avatar name={username} size={28} color="brand" />
+              <Avatar
+                name={username}
+                size={28}
+                color="brand"
+                image={avatarUrl ? { src: avatarUrl } : undefined}
+              />
               <Text size={200} weight="semibold">
                 {username}
               </Text>
