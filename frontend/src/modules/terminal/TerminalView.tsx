@@ -85,12 +85,6 @@ export function TerminalView() {
       if (event.key === 'Tab') {
         event.preventDefault();
         event.stopPropagation();
-        if (
-          event.type === 'keydown' &&
-          wsRef.current?.readyState === WebSocket.OPEN
-        ) {
-          wsRef.current.send(JSON.stringify({ type: 'input', data: '\t' }));
-        }
         return false;
       }
       return true;
