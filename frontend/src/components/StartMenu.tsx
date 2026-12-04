@@ -305,6 +305,7 @@ export function StartMenu({
     'restart' | 'shutdown' | null
   >(null);
   const [avatarUrl, setAvatarUrl] = useState('');
+  const displayUsername = username.replace(/^\.\\/, '') || 'administrator';
 
   useEffect(() => {
     let cancelled = false;
@@ -598,13 +599,13 @@ export function StartMenu({
               aria-label="Opções do usuário"
             >
               <Avatar
-                name={username}
+                name={displayUsername}
                 size={28}
                 color="brand"
                 image={avatarUrl ? { src: avatarUrl } : undefined}
               />
               <Text size={200} weight="semibold">
-                {username}
+                {displayUsername}
               </Text>
             </button>
           </MenuTrigger>

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import grp
+import os
 import pwd
 import re
 import shutil
@@ -13,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.linux_telemetry import get_linux_disks, get_services_status
 from app.core.security import require_active_session
@@ -122,12 +124,36 @@ def _get_user_trash_paths(user_home: Path) -> tuple[Path, Path, Path]:
     return trash_root, trash_root / "files", trash_root / "info"
 
 
-def _ensure_trash_dirs(user_home: Path) -> tuple[Path, Path]:
-    """Garante que os diretórios da Lixeira (~/.local/share/Trash/{files,info}) existam."""
-    _, files_dir, info_dir = _get_user_trash_paths(user_home)
-    files_dir.mkdir(parents=True, exist_ok=True)
-    info_dir.mkdir(parents=True, exist_ok=True)
-    return files_dir, info_dir
+def _get_fallback_trash_paths(username: str) -> tuple[Path, Path, Path]:
+    """Fallback gravável em /var/lib/opnserver/trash/<user> quando ~/.local não é acessível."""
+    trash_root = settings.opnserver_db_path.parent / "trash" / username
+    return trash_root, trash_root / "files", trash_root / "info"
+
+
+def _get_user_trash_candidates(session: dict[str, Any]) -> list[tuple[Path, Path, Path]]:
+    """Lista os diretórios de Lixeira do usuário (FreeDesktop primário + fallback do serviço)."""
+    username = _sanitize_username(str(session.get("sub") or "administrator"))
+    user_home = _resolve_user_home(session)
+    return [
+        _get_user_trash_paths(user_home),
+        _get_fallback_trash_paths(username),
+    ]
+
+
+def _ensure_trash_dirs(session: dict[str, Any]) -> tuple[Path, Path]:
+    """Garante diretórios da Lixeira graváveis pelo processo do backend."""
+    for _, files_dir, info_dir in _get_user_trash_candidates(session):
+        try:
+            files_dir.mkdir(parents=True, exist_ok=True)
+            info_dir.mkdir(parents=True, exist_ok=True)
+            if os.access(files_dir, os.W_OK | os.X_OK) and os.access(info_dir, os.W_OK | os.X_OK):
+                return files_dir, info_dir
+        except OSError:
+            continue
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Sem permissão para inicializar a Lixeira do usuário.",
+    )
 
 
 def _is_inside_trash(target: Path, user_home: Path) -> bool:
@@ -684,6 +710,7 @@ def rename_entry(
 
 class TrashRestorePayload(BaseModel):
     ids: list[str] = Field(..., min_length=1)
+    overwrite: bool = False
 
 
 def _validate_trash_id(trash_id: str) -> str:
@@ -701,42 +728,51 @@ def list_trash(
     session: dict[str, Any] = Depends(require_active_session),
 ) -> dict[str, Any]:
     """Lista os itens atualmente na Lixeira do usuário logado."""
-    user_home = _resolve_user_home(session)
-    _, files_dir, info_dir = _get_user_trash_paths(user_home)
-    if not files_dir.exists() or not info_dir.exists():
-        return {"trashPath": str(files_dir), "items": []}
-
     items: list[dict[str, Any]] = []
-    for info_file in info_dir.glob("*.trashinfo"):
-        trash_id = info_file.name[: -len(".trashinfo")]
-        trashed_file = files_dir / trash_id
-        if not trashed_file.exists():
-            continue
+    seen_ids: set[str] = set()
+    primary_files_dir = ""
 
-        original_path, deleted_at = _parse_trashinfo(info_file)
-        if original_path is None:
-            continue
-
+    for _, files_dir, info_dir in _get_user_trash_candidates(session):
+        if not primary_files_dir:
+            primary_files_dir = str(files_dir)
         try:
-            st = trashed_file.lstat()
-            is_dir = trashed_file.is_dir()
-            items.append(
-                {
-                    "id": trash_id,
-                    "name": original_path.name or trash_id,
-                    "originalPath": str(original_path),
-                    "originalParent": str(original_path.parent),
-                    "deletedAt": deleted_at
-                    or datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
-                    "isDirectory": is_dir,
-                    "sizeBytes": 0 if is_dir else st.st_size,
-                }
-            )
+            if not files_dir.exists() or not info_dir.exists():
+                continue
+            info_files = list(info_dir.glob("*.trashinfo"))
         except OSError:
             continue
 
+        for info_file in info_files:
+            trash_id = info_file.name[: -len(".trashinfo")]
+            if trash_id in seen_ids:
+                continue
+            trashed_file = files_dir / trash_id
+            try:
+                if not trashed_file.exists():
+                    continue
+                original_path, deleted_at = _parse_trashinfo(info_file)
+                if original_path is None:
+                    continue
+                st = trashed_file.lstat()
+                is_dir = trashed_file.is_dir()
+                seen_ids.add(trash_id)
+                items.append(
+                    {
+                        "id": trash_id,
+                        "name": original_path.name or trash_id,
+                        "originalPath": str(original_path),
+                        "originalParent": str(original_path.parent),
+                        "deletedAt": deleted_at
+                        or datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+                        "isDirectory": is_dir,
+                        "sizeBytes": 0 if is_dir else st.st_size,
+                    }
+                )
+            except OSError:
+                continue
+
     items.sort(key=lambda item: item["deletedAt"], reverse=True)
-    return {"trashPath": str(files_dir), "items": items}
+    return {"trashPath": primary_files_dir, "items": items}
 
 
 @router.post("/trash/restore")
@@ -749,14 +785,25 @@ def restore_from_trash(
     """Restaura um ou mais itens da Lixeira para seu local original."""
     user_home = _resolve_user_home(session)
     user_home_resolved = user_home.resolve() if user_home.exists() else user_home
-    _, files_dir, info_dir = _get_user_trash_paths(user_home)
+    candidates = _get_user_trash_candidates(session)
 
     restored: list[str] = []
     for raw_id in payload.ids:
         trash_id = _validate_trash_id(raw_id)
-        info_file = info_dir / f"{trash_id}.trashinfo"
-        trashed_file = files_dir / trash_id
-        if not info_file.exists() or not trashed_file.exists():
+        info_file: Path | None = None
+        trashed_file: Path | None = None
+        for _, files_dir, info_dir in candidates:
+            cand_info = info_dir / f"{trash_id}.trashinfo"
+            cand_file = files_dir / trash_id
+            try:
+                if cand_info.exists() and cand_file.exists():
+                    info_file = cand_info
+                    trashed_file = cand_file
+                    break
+            except OSError:
+                continue
+
+        if info_file is None or trashed_file is None:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Item não encontrado na Lixeira: {trash_id}",
@@ -780,10 +827,26 @@ def restore_from_trash(
             )
 
         if dest_resolved.exists():
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=f"Já existe um item chamado '{dest_resolved.name}' em {dest_resolved.parent}.",
-            )
+            if not payload.overwrite:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Já existe um item chamado '{dest_resolved.name}' em {dest_resolved.parent}.",
+                )
+            if _is_protected_native_folder(dest_resolved):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"A pasta nativa '{dest_resolved.name}' é protegida e não pode ser substituída.",
+                )
+            try:
+                if dest_resolved.is_dir():
+                    shutil.rmtree(dest_resolved)
+                else:
+                    dest_resolved.unlink()
+            except PermissionError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Sem permissão para substituir '{dest_resolved.name}'.",
+                ) from exc
 
         try:
             dest_resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -811,46 +874,57 @@ def delete_or_empty_trash(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Exclui permanentemente um item da Lixeira ou esvazia toda a Lixeira."""
-    user_home = _resolve_user_home(session)
-    _, files_dir, info_dir = _get_user_trash_paths(user_home)
+    candidates = _get_user_trash_candidates(session)
 
     if trash_id is not None:
         cleaned_id = _validate_trash_id(trash_id)
-        trashed_file = files_dir / cleaned_id
-        info_file = info_dir / f"{cleaned_id}.trashinfo"
-        if not trashed_file.exists() and not info_file.exists():
+        found = False
+        for _, files_dir, info_dir in candidates:
+            trashed_file = files_dir / cleaned_id
+            info_file = info_dir / f"{cleaned_id}.trashinfo"
+            try:
+                if not trashed_file.exists() and not info_file.exists():
+                    continue
+                found = True
+                if trashed_file.is_dir():
+                    shutil.rmtree(trashed_file)
+                elif trashed_file.exists() or trashed_file.is_symlink():
+                    trashed_file.unlink()
+                info_file.unlink(missing_ok=True)
+            except PermissionError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=f"Sem permissão para excluir definitivamente '{cleaned_id}'.",
+                ) from exc
+            except OSError:
+                continue
+
+        if not found:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Item não encontrado na Lixeira: {cleaned_id}",
             )
-        try:
-            if trashed_file.is_dir():
-                shutil.rmtree(trashed_file)
-            elif trashed_file.exists() or trashed_file.is_symlink():
-                trashed_file.unlink()
-            info_file.unlink(missing_ok=True)
-        except PermissionError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Sem permissão para excluir definitivamente '{cleaned_id}'.",
-            ) from exc
 
         _record_explorer_audit(db, session, request, "trash_delete", cleaned_id)
         return {"deleted": cleaned_id}
 
     removed_count = 0
-    if files_dir.exists():
-        for entry in list(files_dir.iterdir()):
-            if entry.is_dir():
-                shutil.rmtree(entry)
-            else:
-                entry.unlink(missing_ok=True)
-            removed_count += 1
-    if info_dir.exists():
-        for info_file in list(info_dir.glob("*.trashinfo")):
-            info_file.unlink(missing_ok=True)
+    for _, files_dir, info_dir in candidates:
+        try:
+            if files_dir.exists():
+                for entry in list(files_dir.iterdir()):
+                    if entry.is_dir():
+                        shutil.rmtree(entry)
+                    else:
+                        entry.unlink(missing_ok=True)
+                    removed_count += 1
+            if info_dir.exists():
+                for info_file in list(info_dir.glob("*.trashinfo")):
+                    info_file.unlink(missing_ok=True)
+        except OSError:
+            continue
 
-    _record_explorer_audit(db, session, request, "trash_empty", str(files_dir))
+    _record_explorer_audit(db, session, request, "trash_empty", "all")
     return {"emptied": removed_count}
 
 
@@ -890,8 +964,7 @@ def delete_entry(
         _record_explorer_audit(db, session, request, "delete", str(target))
         return {"deleted": str(target), "trashed": False}
 
-    user_home = _resolve_user_home(session)
-    files_dir, info_dir = _ensure_trash_dirs(user_home)
+    files_dir, info_dir = _ensure_trash_dirs(session)
     trash_id = _generate_unique_trash_id(files_dir, info_dir, target.name)
     trashed_dest = files_dir / trash_id
     info_file = info_dir / f"{trash_id}.trashinfo"
@@ -899,11 +972,21 @@ def delete_entry(
     try:
         shutil.move(str(target), str(trashed_dest))
         _write_trashinfo(info_file, target, datetime.now(timezone.utc))
-    except PermissionError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Sem permissão para mover '{target.name}' para a Lixeira.",
-        ) from exc
+    except PermissionError:
+        # Se ~/.local/share/Trash falhar por permissão, usa o fallback do serviço em /var/lib/opnserver/trash
+        username = _sanitize_username(str(session.get("sub") or "administrator"))
+        _, fb_files_dir, fb_info_dir = _get_fallback_trash_paths(username)
+        try:
+            fb_files_dir.mkdir(parents=True, exist_ok=True)
+            fb_info_dir.mkdir(parents=True, exist_ok=True)
+            trash_id = _generate_unique_trash_id(fb_files_dir, fb_info_dir, target.name)
+            shutil.move(str(target), str(fb_files_dir / trash_id))
+            _write_trashinfo(fb_info_dir / f"{trash_id}.trashinfo", target, datetime.now(timezone.utc))
+        except PermissionError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Sem permissão para mover '{target.name}' para a Lixeira.",
+            ) from exc
 
     _record_explorer_audit(db, session, request, "trash", f"{target} -> {trash_id}")
     return {"deleted": str(target), "trashed": True, "trashId": trash_id}

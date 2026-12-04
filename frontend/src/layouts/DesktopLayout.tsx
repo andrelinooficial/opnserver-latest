@@ -674,7 +674,11 @@ export function DesktopLayout() {
           const intersecting = desktopShortcuts
             .filter((shortcut) => {
               const pos = resolvedPositions[shortcut.id] ?? { col: 0, row: 0 };
-              const coords = gridToPixels(pos);
+              const coords = gridToPixels(
+                pos,
+                workspaceSize.width,
+                workspaceSize.height
+              );
               const iconRight = coords.x + 88;
               const iconBottom = coords.y + 82;
               return (
@@ -709,7 +713,7 @@ export function DesktopLayout() {
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
     };
-  }, [selectionBox !== null, desktopShortcuts, resolvedPositions]);
+  }, [selectionBox !== null, desktopShortcuts, resolvedPositions, workspaceSize]);
 
   useEffect(() => {
     if (!startMenuOpen) {
@@ -962,7 +966,7 @@ export function DesktopLayout() {
           const gridPos = resolvedPositions[shortcut.id] ?? { col: 0, row: 0 };
           const coords = isBeingDragged
             ? { x: dragState.currentX, y: dragState.currentY }
-            : gridToPixels(gridPos);
+            : gridToPixels(gridPos, workspaceSize.width, workspaceSize.height);
           const isSelected = selectedIcons.includes(shortcut.id);
           const isPinned = pinnedModules.includes(shortcut.id);
 

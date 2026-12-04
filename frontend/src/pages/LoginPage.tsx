@@ -413,10 +413,10 @@ export function LoginPage() {
 
       <div className={styles.centerCard}>
         <div className={styles.avatarCircle} style={{ overflow: 'hidden' }}>
-          {!otherUserMode && adminAvatarUrl ? (
+          {isEnteringDesktop && adminAvatarUrl ? (
             <img
               src={adminAvatarUrl}
-              alt="Administrator"
+              alt={session?.username ?? 'Administrator'}
               style={{
                 width: '100%',
                 height: '100%',
@@ -431,12 +431,12 @@ export function LoginPage() {
 
         <Text className={styles.userTitle}>
           {isEnteringDesktop
-            ? session?.username ?? '.\\administrator'
+            ? (session?.username ?? 'administrator').replace(/^\.\\/, '')
             : mustChangePassword
             ? 'Alterar senha inicial'
             : otherUserMode
             ? 'Outro usuário'
-            : '.\\administrator'}
+            : 'administrator'}
         </Text>
 
         {isEnteringDesktop ? (
@@ -472,7 +472,10 @@ export function LoginPage() {
               }}
             >
               Por segurança, defina uma nova senha forte para{' '}
-              <strong>{session?.username ?? '.\\administrator'}</strong> antes
+              <strong>
+                {(session?.username ?? 'administrator').replace(/^\.\\/, '')}
+              </strong>{' '}
+              antes
               de acessar o painel.
             </Text>
 
@@ -604,21 +607,8 @@ export function LoginPage() {
             setError(null);
           }}
         >
-          <span className={styles.switchUserAvatar} style={{ overflow: 'hidden' }}>
-            {adminAvatarUrl ? (
-              <img
-                src={adminAvatarUrl}
-                alt="Administrator"
-                style={{
-                  width: '100%',
-                  height: '100%',
-                  objectFit: 'cover',
-                  borderRadius: '50%',
-                }}
-              />
-            ) : (
-              <Person20Filled />
-            )}
+          <span className={styles.switchUserAvatar}>
+            <Person20Filled />
           </span>
           <Text size={200} style={{ color: '#ffffff' }}>
             Administrator
@@ -637,21 +627,8 @@ export function LoginPage() {
             setError(null);
           }}
         >
-          <span className={styles.switchUserAvatar} style={{ overflow: 'hidden' }}>
-            {adminAvatarUrl ? (
-              <img
-                src={adminAvatarUrl}
-                alt="Administrator"
-                style={{
-                  width: '100%',
-                  height: '100%',
-                  objectFit: 'cover',
-                  borderRadius: '50%',
-                }}
-              />
-            ) : (
-              <Person20Filled />
-            )}
+          <span className={styles.switchUserAvatar}>
+            <Person20Filled />
           </span>
           <Text size={200} style={{ color: '#ffffff' }}>
             Trocar usuário

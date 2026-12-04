@@ -154,10 +154,10 @@ export function listTrashEntries() {
   return apiRequest<TrashListResponse>('/explorer/trash');
 }
 
-export function restoreTrashEntries(ids: string[]) {
+export function restoreTrashEntries(ids: string[], overwrite = false) {
   return apiRequest<{ restored: string[] }>('/explorer/trash/restore', {
     method: 'POST',
-    body: JSON.stringify({ ids }),
+    body: JSON.stringify({ ids, overwrite }),
   });
 }
 

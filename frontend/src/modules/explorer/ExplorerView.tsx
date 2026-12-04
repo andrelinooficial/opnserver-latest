@@ -1017,12 +1017,14 @@ export function ExplorerView({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resolvedDirectoryPath, setResolvedDirectoryPath] = useState('');
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [permanentDeleteMode, setPermanentDeleteMode] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const [trashItems, setTrashItems] = useState<TrashEntry[]>([]);
   const [confirmEmptyTrashOpen, setConfirmEmptyTrashOpen] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
+  const [restoreConflict, setRestoreConflict] = useState<{
+    ids: string[];
+    message: string;
+  } | null>(null);
+  const [restoringOverwrite, setRestoringOverwrite] = useState(false);
   const [renameTarget, setRenameTarget] = useState<ExplorerEntry | null>(null);
   const [renameInput, setRenameInput] = useState('');
   const [renaming, setRenaming] = useState(false);
@@ -1337,11 +1339,39 @@ export function ExplorerView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [launchSection?.nonce]);
 
+  const handleMoveToTrash = useCallback(
+    async (targets: ExplorerEntry[]) => {
+      const movable = targets.filter((e) => !e.protected);
+      if (movable.length === 0) return;
+      try {
+        for (const target of movable) {
+          await deleteExplorerEntry(target.path, false);
+        }
+        setClipboardFeedback(
+          movable.length === 1
+            ? `"${movable[0].name}" movido para a Lixeira.`
+            : `${movable.length} itens movidos para a Lixeira.`
+        );
+        await loadSectionData(section, currentPath);
+        void refreshTrashCount();
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível mover para a Lixeira.';
+        setError(msg);
+        setClipboardFeedback(msg);
+      }
+    },
+    [currentPath, loadSectionData, refreshTrashCount, section]
+  );
+
   const handleRestoreTrashItems = useCallback(
-    async (ids: string[]) => {
+    async (ids: string[], overwrite = false) => {
       if (ids.length === 0) return;
       try {
-        const res = await restoreTrashEntries(ids);
+        const res = await restoreTrashEntries(ids, overwrite);
+        setRestoreConflict(null);
         setClipboardFeedback(
           res.restored.length === 1
             ? 'Item restaurado para o local original.'
@@ -1349,11 +1379,16 @@ export function ExplorerView({
         );
         await loadSectionData('trash');
       } catch (err) {
-        setClipboardFeedback(
+        const msg =
           err instanceof Error
             ? err.message
-            : 'Não foi possível restaurar da Lixeira.'
-        );
+            : 'Não foi possível restaurar da Lixeira.';
+        if (!overwrite && msg.includes('Já existe um item')) {
+          setRestoreConflict({ ids, message: msg });
+          return;
+        }
+        setError(msg);
+        setClipboardFeedback(msg);
       }
     },
     [loadSectionData]
@@ -2288,8 +2323,11 @@ export function ExplorerView({
                 void handleDeleteTrashItems(targetIds);
                 return;
               }
-              setPermanentDeleteMode(false);
-              setConfirmDeleteOpen(true);
+              const targets =
+                selectedEntries.length > 0
+                  ? selectedEntries
+                  : entries.filter((e) => e.name === selectedItemName);
+              void handleMoveToTrash(targets);
             }}
           />
           {section === 'trash' && (
@@ -3519,9 +3557,12 @@ export function ExplorerView({
                 type="button"
                 className={styles.contextMenuItem}
                 onClick={() => {
+                  const targets =
+                    selectedEntries.length > 0
+                      ? selectedEntries
+                      : [explorerContextMenu.entry];
                   setExplorerContextMenu(null);
-                  setPermanentDeleteMode(false);
-                  setConfirmDeleteOpen(true);
+                  void handleMoveToTrash(targets);
                 }}
               >
                 <Delete20Regular />
@@ -4053,96 +4094,45 @@ export function ExplorerView({
       )}
 
       <Dialog
-        open={confirmDeleteOpen}
+        open={restoreConflict !== null}
         onOpenChange={(_, data) => {
-          if (!data.open && !deleting) {
-            setConfirmDeleteOpen(false);
+          if (!data.open && !restoringOverwrite) {
+            setRestoreConflict(null);
           }
         }}
       >
         <DialogSurface onClick={(event) => event.stopPropagation()}>
           <DialogBody>
-            <DialogTitle>
-              {permanentDeleteMode
-                ? 'Confirmar exclusão permanente'
-                : 'Mover para a Lixeira'}
-            </DialogTitle>
+            <DialogTitle>Substituir item existente</DialogTitle>
             <DialogContent>
-              <div>
-                {permanentDeleteMode
-                  ? `Deseja excluir definitivamente "${selectedItemName}"? Esta ação não pode ser desfeita.`
-                  : `Deseja mover "${selectedItemName}" para a Lixeira?`}
-              </div>
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  marginTop: '12px',
-                  fontSize: '12.5px',
-                  cursor: 'pointer',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={permanentDeleteMode}
-                  onChange={(event) =>
-                    setPermanentDeleteMode(event.target.checked)
-                  }
-                />
-                <span>Excluir permanentemente (não enviar para a Lixeira)</span>
-              </label>
+              {restoreConflict?.message ??
+                'Já existe um arquivo ou pasta com esse nome no local de destino.'}{' '}
+              Deseja restaurar e substituir?
             </DialogContent>
             <DialogActions>
               <Button
                 appearance="secondary"
-                disabled={deleting}
-                onClick={() => setConfirmDeleteOpen(false)}
+                disabled={restoringOverwrite}
+                onClick={() => setRestoreConflict(null)}
               >
                 Cancelar
               </Button>
               <Button
                 appearance="primary"
-                disabled={deleting}
+                disabled={restoringOverwrite}
                 onClick={async () => {
-                  const target = entries.find(
-                    (e) => e.name === selectedItemName
-                  );
-                  if (!target) {
-                    setConfirmDeleteOpen(false);
-                    return;
-                  }
-                  setDeleting(true);
+                  if (!restoreConflict) return;
+                  setRestoringOverwrite(true);
                   try {
-                    const res = await deleteExplorerEntry(
-                      target.path,
-                      permanentDeleteMode
-                    );
-                    setClipboardFeedback(
-                      res.trashed
-                        ? `"${target.name}" movido para a Lixeira.`
-                        : `"${target.name}" excluído permanentemente.`
-                    );
-                    setConfirmDeleteOpen(false);
-                    await loadSectionData(section, currentPath);
-                    void refreshTrashCount();
-                  } catch (err) {
-                    setClipboardFeedback(
-                      err instanceof Error
-                        ? err.message
-                        : 'Não foi possível excluir o item.'
-                    );
-                    setConfirmDeleteOpen(false);
+                    await handleRestoreTrashItems(restoreConflict.ids, true);
                   } finally {
-                    setDeleting(false);
+                    setRestoringOverwrite(false);
                   }
                 }}
               >
-                {deleting
-                  ? 'Processando...'
-                  : permanentDeleteMode
-                    ? 'Excluir definitivamente'
-                    : 'Mover para a Lixeira'}
+                {restoringOverwrite
+                  ? 'Restaurando...'
+                  : 'Restaurar e substituir'}
               </Button>
             </DialogActions>
           </DialogBody>

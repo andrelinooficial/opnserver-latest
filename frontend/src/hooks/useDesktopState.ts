@@ -158,20 +158,27 @@ function findNextFreeCell(
   return { col: 0, row: 0 };
 }
 
-export function getGridBounds(workspaceWidth: number, workspaceHeight: number) {
+export function getGridMetrics(workspaceWidth: number, workspaceHeight: number) {
+  const usableWidth = Math.max(ICON_WIDTH, workspaceWidth - WORKSPACE_PADDING_X * 2);
+  const usableHeight = Math.max(ICON_HEIGHT, workspaceHeight - WORKSPACE_PADDING_Y * 2);
+
   const maxCol = Math.max(
     0,
-    Math.floor(
-      (workspaceWidth - WORKSPACE_PADDING_X * 2 - ICON_WIDTH) / GRID_CELL_WIDTH
-    )
+    Math.floor((usableWidth - ICON_WIDTH) / GRID_CELL_WIDTH)
   );
   const maxRow = Math.max(
     0,
-    Math.floor(
-      (workspaceHeight - WORKSPACE_PADDING_Y * 2 - ICON_HEIGHT) /
-        GRID_CELL_HEIGHT
-    )
+    Math.floor((usableHeight - ICON_HEIGHT) / GRID_CELL_HEIGHT)
   );
+
+  const stepX = maxCol > 0 ? (usableWidth - ICON_WIDTH) / maxCol : GRID_CELL_WIDTH;
+  const stepY = maxRow > 0 ? (usableHeight - ICON_HEIGHT) / maxRow : GRID_CELL_HEIGHT;
+
+  return { maxCol, maxRow, stepX, stepY };
+}
+
+export function getGridBounds(workspaceWidth: number, workspaceHeight: number) {
+  const { maxCol, maxRow } = getGridMetrics(workspaceWidth, workspaceHeight);
   return { maxCol, maxRow };
 }
 
@@ -253,10 +260,15 @@ export function resolveDesktopPositions(
   return resolved;
 }
 
-export function gridToPixels(pos: GridPosition) {
+export function gridToPixels(
+  pos: GridPosition,
+  workspaceWidth = 1280,
+  workspaceHeight = 720
+) {
+  const { stepX, stepY } = getGridMetrics(workspaceWidth, workspaceHeight);
   return {
-    x: WORKSPACE_PADDING_X + pos.col * GRID_CELL_WIDTH,
-    y: WORKSPACE_PADDING_Y + pos.row * GRID_CELL_HEIGHT,
+    x: Math.round(WORKSPACE_PADDING_X + pos.col * stepX),
+    y: Math.round(WORKSPACE_PADDING_Y + pos.row * stepY),
   };
 }
 
@@ -266,15 +278,18 @@ export function pixelsToGrid(
   workspaceWidth: number,
   workspaceHeight: number
 ): GridPosition {
-  const { maxCol, maxRow } = getGridBounds(workspaceWidth, workspaceHeight);
+  const { maxCol, maxRow, stepX, stepY } = getGridMetrics(
+    workspaceWidth,
+    workspaceHeight
+  );
 
   const col = Math.min(
     maxCol,
-    Math.max(0, Math.round((x - WORKSPACE_PADDING_X) / GRID_CELL_WIDTH))
+    Math.max(0, Math.round((x - WORKSPACE_PADDING_X) / stepX))
   );
   const row = Math.min(
     maxRow,
-    Math.max(0, Math.round((y - WORKSPACE_PADDING_Y) / GRID_CELL_HEIGHT))
+    Math.max(0, Math.round((y - WORKSPACE_PADDING_Y) / stepY))
   );
 
   return { col, row };
