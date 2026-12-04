@@ -391,11 +391,34 @@ step_5_prepare_database() {
     log "Preparando diretório de dados ${DB_DIR}..."
     install -d -o "${DB_USER}" -g "${DB_GROUP}" -m 0770 "${DB_DIR}"
 
-    local migration_file="${REPO_DIR}/database/migrations/001_initial_schema.sql"
-    [[ -f "${migration_file}" ]] || { echo "Migração inicial não encontrada em ${migration_file}."; return 1; }
+    local migrations_dir="${REPO_DIR}/database/migrations"
+    [[ -d "${migrations_dir}" ]] || { echo "Diretório de migrações não encontrado em ${migrations_dir}."; return 1; }
 
-    log "Aplicando schema inicial no banco ${DB_FILE}..."
-    sqlite3 "${DB_FILE}" < "${migration_file}"
+    local has_migrations_table
+    has_migrations_table="$(sqlite3 "${DB_FILE}" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='schema_migrations';" 2>/dev/null || echo 0)"
+
+    local applied_count=0
+    local mig_file
+    for mig_file in $(find "${migrations_dir}" -maxdepth 1 -type f -name '*.sql' | sort); do
+        local mig_name
+        mig_name="$(basename "${mig_file}" .sql)"
+
+        local already_applied="0"
+        if [[ "${has_migrations_table}" == "1" ]]; then
+            already_applied="$(sqlite3 "${DB_FILE}" "SELECT count(*) FROM schema_migrations WHERE version='${mig_name}';" 2>/dev/null || echo 0)"
+        fi
+
+        if [[ "${already_applied}" == "0" ]]; then
+            log "Aplicando migração SQLite: ${mig_name}..."
+            sqlite3 "${DB_FILE}" < "${mig_file}"
+            sqlite3 "${DB_FILE}" "INSERT OR IGNORE INTO schema_migrations (version) VALUES ('${mig_name}');"
+            has_migrations_table="1"
+            applied_count=$((applied_count + 1))
+        else
+            log "Migração já aplicada (ignorada): ${mig_name}"
+        fi
+    done
+
     sqlite3 "${DB_FILE}" "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;" >/dev/null
 
     chown "${DB_USER}:${DB_GROUP}" "${DB_DIR}"/opnserver.db*
@@ -404,7 +427,7 @@ step_5_prepare_database() {
     local tables
     tables="$(sqlite3 "${DB_FILE}" '.tables')"
     [[ -n "${tables}" ]] || { echo "Nenhuma tabela encontrada em ${DB_FILE}."; return 1; }
-    log "Banco SQLite pronto em ${DB_FILE}. Tabelas: ${tables}"
+    log "Banco SQLite pronto em ${DB_FILE} (${applied_count} migração(ões) aplicada(s)). Tabelas: ${tables}"
 }
 
 # ===========================================================================

@@ -1,8 +1,15 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Button, Spinner, Text, makeStyles } from '@fluentui/react-components';
+import {
+  Button,
+  Spinner,
+  Text,
+  makeStyles,
+  tokens,
+} from '@fluentui/react-components';
 import {
   ArrowRight20Regular,
   Desktop20Regular,
+  Dismiss20Regular,
   Eye20Regular,
   EyeOff20Regular,
   FullScreenMaximize20Regular,
@@ -196,44 +203,88 @@ const useStyles = makeStyles({
     position: 'fixed',
     inset: 0,
     zIndex: 20,
-    backgroundColor: 'rgba(4, 12, 34, 0.58)',
-    backdropFilter: 'blur(10px)',
+    backgroundColor: 'rgba(15, 23, 42, 0.42)',
+    backdropFilter: 'blur(8px)',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
     padding: '16px',
   },
   fullscreenModal: {
-    width: 'min(420px, 100%)',
-    backgroundColor: 'rgba(13, 30, 68, 0.92)',
-    border: '1px solid rgba(118, 175, 255, 0.4)',
+    width: 'min(460px, 100%)',
+    backgroundColor: tokens.colorNeutralBackground1,
+    border: `1px solid ${tokens.colorNeutralStroke2}`,
     borderRadius: '10px',
-    padding: '24px 22px',
     display: 'flex',
     flexDirection: 'column',
+    overflow: 'hidden',
+    boxShadow: tokens.shadow64,
+    color: tokens.colorNeutralForeground1,
+  },
+  fullscreenTitleBar: {
+    height: '40px',
+    display: 'flex',
     alignItems: 'center',
-    textAlign: 'center',
-    gap: '14px',
-    boxShadow: '0 18px 48px rgba(0, 0, 0, 0.45)',
-    color: '#ffffff',
+    justifyContent: 'space-between',
+    paddingLeft: '14px',
+    paddingRight: 0,
+    backgroundColor: tokens.colorNeutralBackground2,
+    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+  },
+  fullscreenTitleLeft: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    color: tokens.colorNeutralForeground1,
+  },
+  fullscreenCloseButton: {
+    width: '46px',
+    height: '100%',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    border: 'none',
+    backgroundColor: 'transparent',
+    color: tokens.colorNeutralForeground1,
+    cursor: 'pointer',
+    transitionProperty: 'background-color, color',
+    transitionDuration: '100ms',
+    ':hover': {
+      backgroundColor: '#c42b1c',
+      color: '#ffffff',
+    },
+  },
+  fullscreenBody: {
+    padding: '22px 24px 20px',
+    display: 'flex',
+    alignItems: 'flex-start',
+    gap: '16px',
   },
   fullscreenIconBadge: {
-    width: '48px',
-    height: '48px',
-    borderRadius: '50%',
-    backgroundColor: 'rgba(0, 120, 212, 0.28)',
-    border: '1px solid rgba(118, 175, 255, 0.45)',
+    width: '44px',
+    height: '44px',
+    borderRadius: '8px',
+    backgroundColor: '#eff6fc',
+    border: '1px solid #cfe4fa',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    color: '#7cc4ff',
+    color: '#0078d4',
+    flexShrink: 0,
+  },
+  fullscreenTextBlock: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '6px',
   },
   fullscreenActions: {
+    padding: '14px 24px',
+    backgroundColor: tokens.colorNeutralBackground2,
+    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
     display: 'flex',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: '10px',
-    marginTop: '4px',
+    justifyContent: 'flex-end',
+    gap: '8px',
     flexWrap: 'wrap',
   },
 });
@@ -476,33 +527,68 @@ export function LoginPage() {
 
       {!isFullscreen && !fullscreenPromptDismissed && (
         <div className={styles.fullscreenBackdrop}>
-          <div className={styles.fullscreenModal} role="dialog" aria-modal="true">
-            <div className={styles.fullscreenIconBadge}>
-              <FullScreenMaximize24Regular />
+          <div
+            className={styles.fullscreenModal}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="fullscreen-dialog-title"
+          >
+            <div className={styles.fullscreenTitleBar}>
+              <div className={styles.fullscreenTitleLeft}>
+                <FullScreenMaximize20Regular style={{ color: '#0078d4' }} />
+                <Text size={200} weight="semibold">
+                  OPNServer — Modo Tela Cheia
+                </Text>
+              </div>
+              <button
+                type="button"
+                className={styles.fullscreenCloseButton}
+                aria-label="Fechar aviso"
+                title="Fechar"
+                onClick={() => setFullscreenPromptDismissed(true)}
+              >
+                <Dismiss20Regular />
+              </button>
             </div>
-            <Text size={400} weight="semibold" style={{ color: '#ffffff' }}>
-              Para uma melhor experiência, maximize a tela do sistema
-            </Text>
-            <Text
-              size={200}
-              style={{ color: 'rgba(255, 255, 255, 0.78)', lineHeight: '1.45' }}
-            >
-              A área de trabalho será exibida em tela cheia, sem barras superiores.
-            </Text>
+
+            <div className={styles.fullscreenBody}>
+              <div className={styles.fullscreenIconBadge}>
+                <FullScreenMaximize24Regular />
+              </div>
+              <div className={styles.fullscreenTextBlock}>
+                <Text
+                  id="fullscreen-dialog-title"
+                  size={400}
+                  weight="semibold"
+                  style={{ color: tokens.colorNeutralForeground1 }}
+                >
+                  Para uma melhor experiência, maximize a tela do sistema
+                </Text>
+                <Text
+                  size={200}
+                  style={{
+                    color: tokens.colorNeutralForeground2,
+                    lineHeight: '1.5',
+                  }}
+                >
+                  A área de trabalho administrativa será exibida em tela cheia, sem barras do navegador.
+                </Text>
+              </div>
+            </div>
+
             <div className={styles.fullscreenActions}>
+              <Button
+                appearance="secondary"
+                onClick={() => setFullscreenPromptDismissed(true)}
+              >
+                Agora não
+              </Button>
               <Button
                 appearance="primary"
                 icon={<FullScreenMaximize20Regular />}
                 onClick={() => void handleToggleFullscreen()}
               >
                 Maximizar
-              </Button>
-              <Button
-                appearance="subtle"
-                style={{ color: 'rgba(255, 255, 255, 0.85)' }}
-                onClick={() => setFullscreenPromptDismissed(true)}
-              >
-                Agora não
               </Button>
             </div>
           </div>
