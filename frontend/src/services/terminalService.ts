@@ -23,19 +23,19 @@ export interface TerminalExecuteResponse {
 }
 
 export function fetchTerminalSession(): Promise<TerminalSessionInfo> {
-  return apiRequest<TerminalSessionInfo>('/api/terminal/session');
+  return apiRequest<TerminalSessionInfo>('/terminal/session');
 }
 
 export function executeTerminalCommand(
   payload: TerminalExecuteRequest
 ): Promise<TerminalExecuteResponse> {
-  return apiRequest<TerminalExecuteResponse>('/api/terminal/execute', {
+  return apiRequest<TerminalExecuteResponse>('/terminal/execute', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
 }
 
-export function getTerminalWebSocketUrl(): string {
+export function getTerminalWebSocketUrl(cols = 100, rows = 28): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${protocol}//${window.location.host}/api/terminal/ws`;
+  return `${protocol}//${window.location.host}/api/terminal/ws?cols=${cols}&rows=${rows}`;
 }

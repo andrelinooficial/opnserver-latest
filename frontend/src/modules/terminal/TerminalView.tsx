@@ -1,33 +1,18 @@
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type KeyboardEvent,
-} from 'react';
-import {
-  Button,
-  Text,
-  makeStyles,
-  tokens,
-} from '@fluentui/react-components';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Button, Text, makeStyles, tokens } from '@fluentui/react-components';
 import {
   ArrowClockwise20Regular,
   Delete20Regular,
 } from '@fluentui/react-icons';
+import { FitAddon } from '@xterm/addon-fit';
+import { Terminal } from '@xterm/xterm';
+import '@xterm/xterm/css/xterm.css';
 import { useAuth } from '../../hooks/useAuth';
 import {
-  executeTerminalCommand,
   fetchTerminalSession,
+  getTerminalWebSocketUrl,
   type TerminalSessionInfo,
 } from '../../services/terminalService';
-
-interface TerminalEntry {
-  id: string;
-  kind: 'prompt' | 'stdout' | 'stderr' | 'system';
-  promptLabel?: string;
-  text: string;
-}
 
 const useStyles = makeStyles({
   root: {
@@ -37,7 +22,6 @@ const useStyles = makeStyles({
     minHeight: 0,
     backgroundColor: '#0C0C0C',
     color: '#CCCCCC',
-    fontFamily: "'Consolas', 'Cascadia Mono', 'Lucida Console', monospace",
   },
   toolbar: {
     display: 'flex',
@@ -81,102 +65,49 @@ const useStyles = makeStyles({
     gap: '4px',
   },
   toolbarButton: {
-    color: '#E5E5E5',
-    minWidth: 'auto',
+    color: '#D4D4D4',
     ':hover': {
-      backgroundColor: '#333333',
+      backgroundColor: '#2D2D2D',
       color: '#FFFFFF',
     },
   },
-  viewport: {
+  xtermContainer: {
     flex: 1,
     minHeight: 0,
-    overflowY: 'auto',
-    padding: '10px 14px',
-    fontSize: '13.5px',
-    lineHeight: '1.4',
-    cursor: 'text',
-    userSelect: 'text',
-  },
-  entryLine: {
-    margin: 0,
-    whiteSpace: 'pre-wrap',
-    wordBreak: 'break-word',
-  },
-  promptText: {
-    color: '#F2F2F2',
-  },
-  stderrText: {
-    color: '#E74856',
-  },
-  systemText: {
-    color: '#CCCCCC',
-  },
-  inputRow: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: '6px',
-    marginTop: '2px',
-  },
-  promptPrefix: {
-    flexShrink: 0,
-    whiteSpace: 'nowrap',
-    color: '#F2F2F2',
-  },
-  commandInput: {
-    flex: 1,
-    minWidth: 0,
-    backgroundColor: 'transparent',
-    border: 'none',
-    outline: 'none',
-    color: '#F2F2F2',
-    fontFamily: "'Consolas', 'Cascadia Mono', 'Lucida Console', monospace",
-    fontSize: '13.5px',
-    lineHeight: '1.4',
-    padding: 0,
-    caretColor: '#F2F2F2',
+    padding: '8px 10px',
+    backgroundColor: '#0C0C0C',
+    overflow: 'hidden',
   },
 });
-
-function createEntryId() {
-  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-}
 
 export function TerminalView() {
   const styles = useStyles();
   const { session: authSession } = useAuth();
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const inputRef = useRef<HTMLInputElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitAddonRef = useRef<FitAddon | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
 
-  const fallbackUser = (authSession?.username ?? 'administrator').toLowerCase();
-  const [session, setSession] = useState<TerminalSessionInfo>({
+  const fallbackUser = (authSession?.username ?? 'administrator').replace(
+    /^\.\\/,
+    ''
+  );
+  const [sessionInfo, setSessionInfo] = useState<TerminalSessionInfo>({
     connected: false,
     username: fallbackUser,
     hostname: 'opnserver',
-    cwd: '~',
+    cwd: '/home/administrator',
     shell: '/bin/bash',
   });
-  const [command, setCommand] = useState('');
-  const [history, setHistory] = useState<string[]>([]);
-  const [historyIndex, setHistoryIndex] = useState<number>(-1);
-  const [isExecuting, setIsExecuting] = useState(false);
-  const [entries, setEntries] = useState<TerminalEntry[]>([
-    {
-      id: createEntryId(),
-      kind: 'system',
-      text: 'OPNServer Prompt de Comando [Versão 1.0 • Ubuntu Server 26.04]\n(c) OPNServer. Sessão Linux controlada via backend FastAPI.',
-    },
-  ]);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
 
-  const loadSession = useCallback(async () => {
+  const loadSessionMeta = useCallback(async () => {
     try {
       const info = await fetchTerminalSession();
-      setSession({
-        ...info,
-        connected: true,
-      });
+      setSessionInfo(info);
     } catch {
-      setSession((prev) => ({
+      setSessionInfo((prev) => ({
         ...prev,
         connected: false,
         username: fallbackUser,
@@ -185,253 +116,165 @@ export function TerminalView() {
   }, [fallbackUser]);
 
   useEffect(() => {
-    void loadSession();
-  }, [loadSession]);
+    void loadSessionMeta();
+  }, [loadSessionMeta]);
 
   useEffect(() => {
-    if (viewportRef.current) {
-      viewportRef.current.scrollTop = viewportRef.current.scrollHeight;
-    }
-  }, [entries, isExecuting]);
+    const container = containerRef.current;
+    if (!container) return;
 
-  const promptUserHost = `${session.username}@${session.hostname}`;
-  const promptCwd = session.cwd || '~';
-  const fullPromptText = `${promptUserHost}:${promptCwd}>`;
+    const term = new Terminal({
+      cursorBlink: true,
+      fontSize: 13.5,
+      lineHeight: 1.25,
+      fontFamily: "'Cascadia Mono', 'Consolas', 'Lucida Console', monospace",
+      theme: {
+        background: '#0C0C0C',
+        foreground: '#CCCCCC',
+        cursor: '#FFFFFF',
+        selectionBackground: 'rgba(59, 130, 246, 0.35)',
+      },
+      scrollback: 3000,
+    });
 
-  const appendEntries = useCallback((next: TerminalEntry[]) => {
-    setEntries((prev) => [...prev, ...next]);
-  }, []);
+    const fitAddon = new FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(container);
+    fitAddon.fit();
+
+    termRef.current = term;
+    fitAddonRef.current = fitAddon;
+
+    term.writeln(
+      '\x1b[36mOPNServer Terminal Interativo (PTY) • Ubuntu Server\x1b[0m'
+    );
+    term.writeln(
+      '\x1b[90mConectando ao shell seguro do usuário administrator...\x1b[0m'
+    );
+
+    const ws = new WebSocket(getTerminalWebSocketUrl(term.cols, term.rows));
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      setWsConnected(true);
+      term.focus();
+      ws.send(
+        JSON.stringify({
+          type: 'resize',
+          cols: term.cols,
+          rows: term.rows,
+        })
+      );
+    };
+
+    ws.onmessage = (event) => {
+      if (typeof event.data === 'string') {
+        term.write(event.data);
+      }
+    };
+
+    ws.onerror = () => {
+      setWsConnected(false);
+    };
+
+    ws.onclose = (event) => {
+      setWsConnected(false);
+      const reason = event.reason ? ` (${event.reason})` : '';
+      term.writeln(
+        `\r\n\x1b[33m[Conexão PTY encerrada${reason}. Clique em Reconectar para iniciar nova sessão.]\x1b[0m`
+      );
+    };
+
+    const dataDisposable = term.onData((data) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'input', data }));
+      }
+    });
+
+    const resizeObserver = new ResizeObserver(() => {
+      fitAddon.fit();
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(
+          JSON.stringify({
+            type: 'resize',
+            cols: term.cols,
+            rows: term.rows,
+          })
+        );
+      }
+    });
+    resizeObserver.observe(container);
+
+    return () => {
+      resizeObserver.disconnect();
+      dataDisposable.dispose();
+      if (
+        ws.readyState === WebSocket.OPEN ||
+        ws.readyState === WebSocket.CONNECTING
+      ) {
+        ws.close(1000, 'Window closed');
+      }
+      wsRef.current = null;
+      term.dispose();
+      termRef.current = null;
+      fitAddonRef.current = null;
+    };
+  }, [reconnectNonce]);
 
   const handleClear = useCallback(() => {
-    setEntries([]);
+    termRef.current?.clear();
+    termRef.current?.focus();
   }, []);
 
-  const handleRunCommand = useCallback(async () => {
-    const trimmed = command.trim();
-    const promptSnapshot = fullPromptText;
-
-    setCommand('');
-    setHistoryIndex(-1);
-
-    if (!trimmed) {
-      appendEntries([
-        {
-          id: createEntryId(),
-          kind: 'prompt',
-          promptLabel: promptSnapshot,
-          text: '',
-        },
-      ]);
-      return;
-    }
-
-    setHistory((prev) => [trimmed, ...prev.slice(0, 99)]);
-
-    const normalized = trimmed.toLowerCase();
-    if (normalized === 'cls' || normalized === 'clear') {
-      handleClear();
-      return;
-    }
-
-    appendEntries([
-      {
-        id: createEntryId(),
-        kind: 'prompt',
-        promptLabel: promptSnapshot,
-        text: trimmed,
-      },
-    ]);
-
-    setIsExecuting(true);
-    try {
-      const result = await executeTerminalCommand({
-        command: trimmed,
-        cwd: session.cwd,
-      });
-      const outputEntries: TerminalEntry[] = [];
-      if (result.stdout) {
-        outputEntries.push({
-          id: createEntryId(),
-          kind: 'stdout',
-          text: result.stdout.replace(/\n$/, ''),
-        });
-      }
-      if (result.stderr) {
-        outputEntries.push({
-          id: createEntryId(),
-          kind: 'stderr',
-          text: result.stderr.replace(/\n$/, ''),
-        });
-      }
-      if (outputEntries.length > 0) {
-        appendEntries(outputEntries);
-      }
-      if (result.cwd) {
-        setSession((prev) => ({
-          ...prev,
-          connected: true,
-          cwd: result.cwd,
-        }));
-      }
-    } catch (error) {
-      const reason =
-        error instanceof Error ? error.message : 'Falha de comunicação com o backend.';
-      appendEntries([
-        {
-          id: createEntryId(),
-          kind: 'stderr',
-          text: `Erro: backend Linux indisponível (${reason}). A execução real será habilitada após a implantação da API /api/terminal/* no Ubuntu Server 26.04.`,
-        },
-      ]);
-      setSession((prev) => ({ ...prev, connected: false }));
-    } finally {
-      setIsExecuting(false);
-      window.setTimeout(() => inputRef.current?.focus(), 0);
-    }
-  }, [appendEntries, command, fullPromptText, handleClear, session.cwd]);
-
-  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      if (!isExecuting) {
-        void handleRunCommand();
-      }
-      return;
-    }
-
-    if (event.ctrlKey && event.key.toLowerCase() === 'l') {
-      event.preventDefault();
-      handleClear();
-      return;
-    }
-
-    if (event.key === 'ArrowUp') {
-      event.preventDefault();
-      if (history.length === 0) {
-        return;
-      }
-      const nextIndex = Math.min(historyIndex + 1, history.length - 1);
-      setHistoryIndex(nextIndex);
-      setCommand(history[nextIndex]);
-      return;
-    }
-
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      if (historyIndex <= 0) {
-        setHistoryIndex(-1);
-        setCommand('');
-        return;
-      }
-      const nextIndex = historyIndex - 1;
-      setHistoryIndex(nextIndex);
-      setCommand(history[nextIndex]);
-    }
-  };
+  const handleReconnect = useCallback(() => {
+    setReconnectNonce((n) => n + 1);
+    void loadSessionMeta();
+  }, [loadSessionMeta]);
 
   return (
-    <div
-      className={styles.root}
-      onClick={() => inputRef.current?.focus()}
-    >
-      <div
-        className={styles.toolbar}
-        onClick={(event) => event.stopPropagation()}
-      >
+    <div className={styles.root}>
+      <div className={styles.toolbar}>
         <div className={styles.statusGroup}>
           <span
             className={`${styles.statusDot} ${
-              session.connected ? styles.statusDotOnline : styles.statusDotOffline
+              wsConnected ? styles.statusDotOnline : styles.statusDotOffline
             }`}
           />
           <Text className={styles.statusText}>
-            {session.connected
-              ? `Prompt de Comando • ${promptUserHost} (${session.shell})`
-              : `Prompt de Comando • Aguardando backend FastAPI (${promptUserHost})`}
+            {sessionInfo.username}@{sessionInfo.hostname} • {sessionInfo.shell}
+            {wsConnected
+              ? ' (PTY ativo — sudo habilitado)'
+              : ' (Desconectado)'}
           </Text>
         </div>
+
         <div className={styles.toolbarActions}>
           <Button
-            appearance="subtle"
             size="small"
-            className={styles.toolbarButton}
-            icon={<ArrowClockwise20Regular />}
-            onClick={() => void loadSession()}
-            title="Verificar sessão Linux no backend"
-          >
-            Reconectar
-          </Button>
-          <Button
             appearance="subtle"
-            size="small"
             className={styles.toolbarButton}
             icon={<Delete20Regular />}
             onClick={handleClear}
-            title="Limpar tela (cls / Ctrl+L)"
           >
             Limpar
+          </Button>
+          <Button
+            size="small"
+            appearance="subtle"
+            className={styles.toolbarButton}
+            icon={<ArrowClockwise20Regular />}
+            onClick={handleReconnect}
+          >
+            Reconectar
           </Button>
         </div>
       </div>
 
-      <div ref={viewportRef} className={styles.viewport}>
-        {entries.map((entry) => {
-          if (entry.kind === 'prompt') {
-            return (
-              <pre
-                key={entry.id}
-                className={`${styles.entryLine} ${styles.promptText}`}
-              >
-                {`${entry.promptLabel ?? fullPromptText} ${entry.text}`}
-              </pre>
-            );
-          }
-          if (entry.kind === 'stderr') {
-            return (
-              <pre
-                key={entry.id}
-                className={`${styles.entryLine} ${styles.stderrText}`}
-              >
-                {entry.text}
-              </pre>
-            );
-          }
-          if (entry.kind === 'system') {
-            return (
-              <pre
-                key={entry.id}
-                className={`${styles.entryLine} ${styles.systemText}`}
-              >
-                {entry.text}
-              </pre>
-            );
-          }
-          return (
-            <pre key={entry.id} className={styles.entryLine}>
-              {entry.text}
-            </pre>
-          );
-        })}
-
-        <div className={styles.inputRow}>
-          <span className={styles.promptPrefix}>{fullPromptText}</span>
-          <input
-            ref={inputRef}
-            type="text"
-            className={styles.commandInput}
-            value={command}
-            disabled={isExecuting}
-            autoFocus
-            spellCheck={false}
-            autoCapitalize="off"
-            autoComplete="off"
-            aria-label="Linha de comando do terminal"
-            placeholder={isExecuting ? 'Executando...' : ''}
-            onChange={(event) => setCommand(event.target.value)}
-            onKeyDown={handleKeyDown}
-          />
-        </div>
-      </div>
+      <div
+        ref={containerRef}
+        className={styles.xtermContainer}
+        onClick={() => termRef.current?.focus()}
+      />
     </div>
   );
 }

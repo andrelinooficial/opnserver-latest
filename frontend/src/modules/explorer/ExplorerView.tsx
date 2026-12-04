@@ -1477,6 +1477,7 @@ export function ExplorerView({
             : `${res.restored.length} itens restaurados.`
         );
         await loadSectionData('trash');
+        window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
       } catch (err) {
         const msg =
           err instanceof Error
@@ -1506,6 +1507,7 @@ export function ExplorerView({
             : `${ids.length} itens excluídos permanentemente.`
         );
         await loadSectionData('trash');
+        window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
       } catch (err) {
         setClipboardFeedback(
           err instanceof Error

@@ -9,6 +9,7 @@ from app.api.monitoring import router as monitoring_router
 from app.api.network import router as network_router
 from app.api.preferences import router as preferences_router
 from app.api.system import router as system_router
+from app.api.terminal import router as terminal_router
 
 app = FastAPI(
     title="OPNServer API",
@@ -29,6 +30,7 @@ app.include_router(monitoring_router, prefix="/api")
 # Módulos principais V1 (AD, DNS, DHCP, Fileserver e Rede)
 app.include_router(network_router, prefix="/api")
 
-# Recursos do sistema (Explorador de Arquivos / Notepad)
+# Recursos do sistema (Explorador de Arquivos / Notepad / Terminal)
 app.include_router(explorer_router, prefix="/api")
+app.include_router(terminal_router, prefix="/api")
 
