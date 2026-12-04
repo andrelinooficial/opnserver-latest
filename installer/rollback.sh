@@ -250,7 +250,9 @@ if [[ -f "${ENV_FILE}" ]]; then
     LISTEN_PORT="$(grep '^OPNSERVER_PORT=' "${ENV_FILE}" | cut -d= -f2- | tr -d '[:space:]' || echo '8000')"
 fi
 PROBE_HOST="${LISTEN_HOST}"
-[[ "${PROBE_HOST}" == "0.0.0.0" ]] && PROBE_HOST="127.0.0.1"
+if [[ "${PROBE_HOST}" == "0.0.0.0" ]]; then
+    PROBE_HOST="127.0.0.1"
+fi
 
 if curl -fsS "http://${PROBE_HOST}:${LISTEN_PORT}/api/health" >/dev/null 2>&1; then
     log "Healthcheck Local (:${LISTEN_PORT}/api/health): OK"

@@ -142,15 +142,17 @@ step_1_backup() {
     if [[ -d "${APP_DIR}/app" ]]; then
         log "Fazendo backup do código do Backend (${APP_DIR}/app)..."
         cp -a "${APP_DIR}/app" "${BACKUP_DIR}/backend/"
-        [[ -f "${APP_DIR}/requirements.txt" ]] && cp -a "${APP_DIR}/requirements.txt" "${BACKUP_DIR}/backend/"
+        if [[ -f "${APP_DIR}/requirements.txt" ]]; then
+            cp -a "${APP_DIR}/requirements.txt" "${BACKUP_DIR}/backend/"
+        fi
     else
         warn "Backend atual não encontrado em ${APP_DIR}/app para backup."
     fi
 
     log "Fazendo backup dos arquivos de configuração (Nginx, env, systemd)..."
-    [[ -f "${ENV_FILE}" ]] && cp -a "${ENV_FILE}" "${BACKUP_DIR}/config/"
-    [[ -f "${NGINX_SITE}" ]] && cp -a "${NGINX_SITE}" "${BACKUP_DIR}/config/"
-    [[ -f "${SERVICE_FILE}" ]] && cp -a "${SERVICE_FILE}" "${BACKUP_DIR}/config/"
+    if [[ -f "${ENV_FILE}" ]]; then cp -a "${ENV_FILE}" "${BACKUP_DIR}/config/"; fi
+    if [[ -f "${NGINX_SITE}" ]]; then cp -a "${NGINX_SITE}" "${BACKUP_DIR}/config/"; fi
+    if [[ -f "${SERVICE_FILE}" ]]; then cp -a "${SERVICE_FILE}" "${BACKUP_DIR}/config/"; fi
 
     cat > "${BACKUP_DIR}/manifest.txt" <<EOF
 timestamp=${TIMESTAMP}
@@ -396,7 +398,9 @@ step_6_verify_update() {
         listen_port="$(grep '^OPNSERVER_PORT=' "${ENV_FILE}" | cut -d= -f2- | tr -d '[:space:]' || echo '8000')"
     fi
     local probe_host="${listen_host}"
-    [[ "${probe_host}" == "0.0.0.0" ]] && probe_host="127.0.0.1"
+    if [[ "${probe_host}" == "0.0.0.0" ]]; then
+        probe_host="127.0.0.1"
+    fi
 
     if systemctl is-active --quiet nginx && [[ -f "${WEB_ROOT}/index.html" ]]; then
         check_item "Webserver Nginx (:8001 HTTPS)" "OK" "$(nginx -v 2>&1)"
