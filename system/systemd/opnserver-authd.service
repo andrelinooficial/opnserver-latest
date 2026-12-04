@@ -14,7 +14,6 @@ RestartSec=2
 
 PrivateTmp=yes
 ProtectHome=no
-CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE
 
 [Install]
 WantedBy=multi-user.target

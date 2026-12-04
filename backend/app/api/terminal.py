@@ -58,11 +58,11 @@ def _is_valid_ws_origin(websocket: WebSocket) -> bool:
     parsed_origin = urlparse(origin)
     origin_host = (parsed_origin.netloc or "").lower()
     req_host = (websocket.headers.get("host") or "").lower()
-    if origin_host and req_host and origin_host == req_host:
-        return True
-    # Permite acesso local de desenvolvimento (localhost / 127.0.0.1 via Vite proxy)
     origin_hostname = (parsed_origin.hostname or "").lower()
     req_hostname = req_host.split(":", 1)[0]
+    if origin_host and req_host and (origin_host == req_host or origin_hostname == req_hostname):
+        return True
+    # Permite acesso local de desenvolvimento (localhost / 127.0.0.1 via Vite proxy)
     return origin_hostname in {"localhost", "127.0.0.1"} and (
         req_hostname in {"localhost", "127.0.0.1", "0.0.0.0"}
         or req_host.endswith(":8000")

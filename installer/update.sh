@@ -407,7 +407,11 @@ EOF
     local nginx_site="/etc/nginx/sites-available/opnserver"
     if [[ -f "${nginx_site}" ]] && ! grep -q 'proxy_set_header Upgrade' "${nginx_site}"; then
         log "Habilitando suporte a WebSocket no Nginx (${nginx_site})..."
-        sed -i '/proxy_http_version 1.1;/a \        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n        proxy_read_timeout 3600s;' "${nginx_site}"
+        if grep -q 'proxy_http_version 1.1;' "${nginx_site}"; then
+            sed -i '/proxy_http_version 1.1;/a \        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n        proxy_read_timeout 3600s;' "${nginx_site}"
+        else
+            sed -i '/proxy_pass /a \        proxy_http_version 1.1;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n        proxy_read_timeout 3600s;' "${nginx_site}"
+        fi
         if nginx -t >/dev/null 2>&1; then
             systemctl reload nginx
         fi
