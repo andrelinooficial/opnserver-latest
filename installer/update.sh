@@ -174,11 +174,21 @@ resolve_repo_url() {
         return 0
     fi
 
-    local detected=""
+    local wrapper_body=""
     if command -v curl >/dev/null 2>&1; then
-        detected="$(curl -fsSL "${WRAPPER_URL}" 2>/dev/null | grep -oE 'https://[^"'\''[:space:]]+\.git' | head -n1 || true)"
+        wrapper_body="$(curl -fsSL "${WRAPPER_URL}" 2>/dev/null || true)"
     fi
-    if [[ -n "${detected}" ]]; then
+
+    local detected=""
+    if [[ -n "${wrapper_body}" ]]; then
+        detected="$(printf '%s\n' "${wrapper_body}" | sed -nE 's|.*(https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(\.git)?.*|\1.git|p' | head -n1 || true)"
+
+        if [[ -z "${detected}" ]]; then
+            detected="$(printf '%s\n' "${wrapper_body}" | sed -nE 's|.*https://raw\.githubusercontent\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/.*|https://github.com/\1.git|p' | head -n1 || true)"
+        fi
+    fi
+
+    if [[ "${detected}" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$ ]]; then
         printf '%s\n' "${detected}"
         return 0
     fi
