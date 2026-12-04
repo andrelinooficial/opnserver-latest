@@ -3,15 +3,20 @@
 # OPNServer - Script Interativo de Rollback (Ubuntu Server 26.04)
 #
 # Lista os backups de atualização em /var/www/backups/update-*/ numerados de 1 a N,
-# solicita ao administrador qual backup restaurar e restaura Frontend, SQLite e Backend.
+# solicita ao administrador qual backup restaurar, valida integridade do SQLite,
+# restaura SQLite, Frontend, Backend e Configs, valida /api/health e registra log
+# em /var/log/rollback_opnserver_<data_hora>.log.
 #
 set -uo pipefail
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 REPO_DIR="/opt/opnserver-latest"
-LOG_FILE="${REPO_DIR}/rollback-log.txt"
 BACKUP_ROOT="/var/www/backups"
+
+TIMESTAMP="$(date '+%Y-%m-%d_%H-%M-%S')"
+LOG_FILE="/var/log/rollback_opnserver_${TIMESTAMP}.log"
+DETAIL_LOG="/tmp/opnserver-rollback-detail-${TIMESTAMP}.log"
 
 WEB_ROOT="/var/www/html"
 DB_DIR="/var/lib/opnserver"
@@ -21,12 +26,16 @@ DB_GROUP="dbopnserver"
 
 APP_DIR="/opt/opnserver/backend"
 ENV_FILE="/etc/opnserver/backend.env"
+NGINX_SITE="/etc/nginx/sites-available/opnserver"
 SERVICE_NAME="opnserver-backend.service"
+SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}"
 HTTPS_PORT="8001"
 
-TIMESTAMP="$(date '+%Y-%m-%d_%H-%M-%S')"
-DETAIL_LOG="/tmp/opnserver-rollback-${TIMESTAMP}.log"
+mkdir -p /var/log
 : > "${DETAIL_LOG}"
+
+HAS_ERROR=0
+HAS_WARNING=0
 
 log() {
     local msg="[OPNServer Rollback] $*"
@@ -34,10 +43,18 @@ log() {
     printf '%s\n' "${msg}" >> "${DETAIL_LOG}"
 }
 
+warn() {
+    local msg="[ATENCAO] $*"
+    printf '%s\n' "${msg}" >&2
+    printf '%s\n' "${msg}" >> "${DETAIL_LOG}"
+    HAS_WARNING=1
+}
+
 fail() {
     local msg="[ERRO] $*"
     printf '%s\n' "${msg}" >&2
     printf '%s\n' "${msg}" >> "${DETAIL_LOG}"
+    rm -f "${DETAIL_LOG}"
     exit 1
 }
 
@@ -77,6 +94,7 @@ for i in "${!BACKUPS[@]}"; do
     [[ -f "${bkp_path}/html/index.html" ]] && components+=("Frontend")
     [[ -f "${bkp_path}/db/opnserver.db" ]] && components+=("SQLite")
     [[ -d "${bkp_path}/backend/app" ]] && components+=("Backend")
+    [[ -d "${bkp_path}/config" ]] && components+=("Config")
 
     if [[ "${#components[@]}" -gt 0 ]]; then
         comp_str="$(IFS=', '; echo "${components[*]}")"
@@ -84,7 +102,13 @@ for i in "${!BACKUPS[@]}"; do
         comp_str="sem componentes reconhecidos"
     fi
 
-    printf '  [%d] %s (%s)\n' "${idx}" "${bkp_name}" "${comp_str}"
+    commit_info=""
+    if [[ -f "${bkp_path}/manifest.txt" ]]; then
+        prev_c="$(grep '^prev_commit=' "${bkp_path}/manifest.txt" | cut -d= -f2- || true)"
+        [[ -n "${prev_c}" && "${prev_c}" != "desconhecido" ]] && commit_info=" | commit: ${prev_c}"
+    fi
+
+    printf '  [%d] %s (%s%s)\n' "${idx}" "${bkp_name}" "${comp_str}" "${commit_info}"
 done
 
 echo "  [0] Cancelar"
@@ -123,7 +147,15 @@ fi
 # ---------------------------------------------------------------------------
 echo ""
 log "Iniciando rollback usando: ${SELECTED_BACKUP}"
-HAS_ERROR=0
+
+# 4.0 Validar integridade do SQLite de backup antes de parar serviços
+if [[ -f "${SELECTED_BACKUP}/db/opnserver.db" ]]; then
+    local_integrity="$(sqlite3 "${SELECTED_BACKUP}/db/opnserver.db" "PRAGMA integrity_check;" 2>/dev/null || echo 'failed')"
+    if [[ "${local_integrity}" != "ok" ]]; then
+        fail "O banco de backup '${SELECTED_BACKUP}/db/opnserver.db' falhou no integrity_check (${local_integrity}). Rollback abortado sem alterar o servidor."
+    fi
+    log "Integridade do backup SQLite confirmada (PRAGMA integrity_check = ok)."
+fi
 
 log "Parando serviço ${SERVICE_NAME}..."
 systemctl stop "${SERVICE_NAME}" 2>&1 | tee -a "${DETAIL_LOG}" || true
@@ -139,7 +171,7 @@ if [[ -f "${SELECTED_BACKUP}/db/opnserver.db" ]]; then
     chmod 0660 "${DB_DIR}"/opnserver.db*
     log "SQLite restaurado com sucesso."
 else
-    log "[ATENCAO] Backup selecionado não contém db/opnserver.db; banco atual mantido."
+    warn "Backup selecionado não contém db/opnserver.db; banco atual mantido."
 fi
 
 # 4.2 Restaurar Frontend
@@ -157,7 +189,7 @@ if [[ -f "${SELECTED_BACKUP}/html/index.html" ]]; then
     find "${WEB_ROOT}" -type f -exec chmod 644 {} +
     log "Frontend restaurado com sucesso."
 else
-    log "[ATENCAO] Backup selecionado não contém html/index.html; frontend atual mantido."
+    warn "Backup selecionado não contém html/index.html; frontend atual mantido."
 fi
 
 # 4.3 Restaurar Backend
@@ -172,7 +204,23 @@ if [[ -d "${SELECTED_BACKUP}/backend/app" ]]; then
     chmod -R o-rwx "${APP_DIR}"
     log "Backend restaurado com sucesso."
 else
-    log "[ATENCAO] Backup selecionado não contém backend/app; backend atual mantido."
+    warn "Backup selecionado não contém backend/app; backend atual mantido."
+fi
+
+# 4.4 Restaurar Configurações (quando presentes no backup)
+if [[ -d "${SELECTED_BACKUP}/config" ]]; then
+    if [[ -f "${SELECTED_BACKUP}/config/backend.env" ]]; then
+        cp -a "${SELECTED_BACKUP}/config/backend.env" "${ENV_FILE}"
+        chown root:"${DB_GROUP}" "${ENV_FILE}"
+        chmod 0640 "${ENV_FILE}"
+    fi
+    if [[ -f "${SELECTED_BACKUP}/config/opnserver" ]]; then
+        cp -a "${SELECTED_BACKUP}/config/opnserver" "${NGINX_SITE}"
+    fi
+    if [[ -f "${SELECTED_BACKUP}/config/${SERVICE_NAME}" ]]; then
+        cp -a "${SELECTED_BACKUP}/config/${SERVICE_NAME}" "${SERVICE_FILE}"
+    fi
+    log "Configurações (backend.env / Nginx / systemd) restauradas."
 fi
 
 # ---------------------------------------------------------------------------
@@ -219,16 +267,22 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 6. Gravar log de rollback
+# 6. Gravar log de rollback em /var/log/
 # ---------------------------------------------------------------------------
-mkdir -p "${REPO_DIR}"
+FINAL_STATUS="SUCESSO"
+if [[ "${HAS_ERROR}" -ne 0 ]]; then
+    FINAL_STATUS="ERRO"
+elif [[ "${HAS_WARNING}" -ne 0 ]]; then
+    FINAL_STATUS="ATENCAO"
+fi
+
 {
     echo "=========================================================================="
     echo " OPNServer - Relatório de Rollback"
     echo "=========================================================================="
     echo "Data/Hora          : $(date '+%Y-%m-%d %H:%M:%S %Z')"
     echo "Backup Restaurado  : ${SELECTED_BACKUP}"
-    echo "Status             : $([[ ${HAS_ERROR} -eq 0 ]] && echo 'SUCESSO' || echo 'ERRO')"
+    echo "Status             : ${FINAL_STATUS}"
     echo ""
     echo "--------------------------------------------------------------------------"
     echo " LOG DETALHADO"
@@ -243,19 +297,27 @@ FINAL_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 
 echo ""
 echo "=========================================================================="
-if [[ "${HAS_ERROR}" -eq 0 ]]; then
-    echo " STATUS FINAL: SUCESSO"
+if [[ "${HAS_ERROR}" -ne 0 ]]; then
+    echo " STATUS FINAL : ERRO"
+    echo "--------------------------------------------------------------------------"
+    echo " Ocorreram falhas durante o rollback de ${SELECTED_NAME}."
+    echo " Consulte o log completo em: ${LOG_FILE}"
+    echo "=========================================================================="
+    exit 1
+elif [[ "${HAS_WARNING}" -ne 0 ]]; then
+    echo " STATUS FINAL : ATENCAO (revise o log para verificar os avisos)"
+    echo "--------------------------------------------------------------------------"
+    echo " Rollback concluído com avisos para: ${SELECTED_NAME}"
+    echo " Acesso HTTPS : https://${FINAL_IP}:${HTTPS_PORT}"
+    echo " Log completo : ${LOG_FILE}"
+    echo "=========================================================================="
+    exit 0
+else
+    echo " STATUS FINAL : SUCESSO"
     echo "--------------------------------------------------------------------------"
     echo " Rollback concluído para: ${SELECTED_NAME}"
     echo " Acesso HTTPS : https://${FINAL_IP}:${HTTPS_PORT}"
     echo " Log completo : ${LOG_FILE}"
     echo "=========================================================================="
     exit 0
-else
-    echo " STATUS FINAL: ERRO"
-    echo "--------------------------------------------------------------------------"
-    echo " Ocorreram falhas durante o rollback de ${SELECTED_NAME}."
-    echo " Consulte o log completo em: ${LOG_FILE}"
-    echo "=========================================================================="
-    exit 1
 fi

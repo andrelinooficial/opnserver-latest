@@ -21,8 +21,10 @@ export DEBIAN_FRONTEND=noninteractive
 # ---------------------------------------------------------------------------
 # Constantes de Produção
 # ---------------------------------------------------------------------------
-REPO_URL="https://github.com/andrelinooficial/opnserver-latest.git"
+WRAPPER_URL="https://opnserver.com.br/install.sh"
+REPO_URL="${OPNSERVER_REPO_URL:-}"
 REPO_DIR="/opt/opnserver-latest"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 TIMESTAMP="$(date '+%Y-%m-%d_%H-%M-%S')"
 LOG_FILE="/var/log/install_opnserver_${TIMESTAMP}.log"
@@ -179,7 +181,37 @@ step_1_install_dependencies() {
 # ===========================================================================
 # STEP 2: Clonagem e preparação do projeto
 # ===========================================================================
+resolve_repo_url() {
+    if [[ -n "${REPO_URL}" ]]; then
+        printf '%s\n' "${REPO_URL}"
+        return 0
+    fi
+
+    local detected=""
+    detected="$(curl -fsSL "${WRAPPER_URL}" 2>/dev/null | grep -oE 'https://[^"'\''[:space:]]+\.git' | head -n1 || true)"
+    if [[ -n "${detected}" ]]; then
+        printf '%s\n' "${detected}"
+        return 0
+    fi
+
+    if [[ -d "${SCRIPT_DIR}/../.git" ]]; then
+        detected="$(git -C "${SCRIPT_DIR}/.." remote get-url origin 2>/dev/null || true)"
+        if [[ -n "${detected}" ]]; then
+            printf '%s\n' "${detected}"
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
 step_2_clone_project() {
+    REPO_URL="$(resolve_repo_url || true)"
+    [[ -n "${REPO_URL}" ]] || {
+        echo "Não foi possível resolver o repositório via ${WRAPPER_URL}. Execute via 'curl -fsSL ${WRAPPER_URL} | sudo bash' ou defina OPNSERVER_REPO_URL."
+        return 1
+    }
+
     mkdir -p "${BACKUP_ROOT}"
 
     if [[ -d "${REPO_DIR}" ]]; then

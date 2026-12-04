@@ -3,14 +3,14 @@
 # OPNServer - Script de Atualização em Produção (Ubuntu Server 26.04)
 #
 # Atualiza de forma segura uma instalação existente do OPNServer:
-#   STEP 1: Atualiza o repositório /opt/opnserver-latest/ via Git
-#   STEP 2: Realiza backup do Frontend, Backend e Banco SQLite (online backup)
-#   STEP 3: Atualiza o Frontend (/app -> /var/www/html/) e recarrega o Nginx
-#   STEP 4: Aplica migrações SQLite pendentes (database/migrations/*.sql)
-#   STEP 5: Atualiza o Backend FastAPI, dependências Python e reinicia systemd
-#   STEP 6: Verifica saúde dos serviços, banco e endpoints (/api/health)
-#   STEP 7: Gera /opt/opnserver-latest/update-log.txt
-#   STEP 8: Exibe resultado final no terminal (SUCESSO / ATENCAO / ERRO)
+#   STEP 1: Backup completo de segurança (Frontend, SQLite com integrity_check, Backend e Configs)
+#   STEP 2: Sincronização do repositório oficial em /opt/opnserver-latest/
+#   STEP 3: Atualização do Frontend (/app -> /var/www/html/) e recarga do Nginx
+#   STEP 4: Aplicação de migrações pendentes no Banco SQLite
+#   STEP 5: Atualização do Backend FastAPI, dependências Python e reinício systemd
+#   STEP 6: Verificação de saúde pós-atualização (serviços, SQLite e /api/health)
+#   STEP 7: Registro completo em /var/log/update_opnserver_<data_hora>.log
+#   STEP 8: Resumo na tela e status final (SUCESSO / ATENCAO / ERRO)
 #
 set -uo pipefail
 
@@ -18,14 +18,19 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH
 export DEBIAN_FRONTEND=noninteractive
 
 # ---------------------------------------------------------------------------
-# Constantes
+# Constantes de Produção (alinhadas ao install.sh e rollback.sh)
 # ---------------------------------------------------------------------------
-REPO_URL="https://github.com/andrelinooficial/opnserver-latest.git"
+WRAPPER_URL="https://opnserver.com.br/install.sh"
+REPO_URL="${OPNSERVER_REPO_URL:-}"
 REPO_DIR="/opt/opnserver-latest"
-LOG_FILE="${REPO_DIR}/update-log.txt"
+
+TIMESTAMP="$(date '+%Y-%m-%d_%H-%M-%S')"
+LOG_FILE="/var/log/update_opnserver_${TIMESTAMP}.log"
+DETAIL_LOG="/tmp/opnserver-update-detail-${TIMESTAMP}.log"
 
 WEB_ROOT="/var/www/html"
 BACKUP_ROOT="/var/www/backups"
+BACKUP_DIR="${BACKUP_ROOT}/update-${TIMESTAMP}"
 
 DB_DIR="/var/lib/opnserver"
 DB_FILE="${DB_DIR}/opnserver.db"
@@ -35,10 +40,13 @@ API_USER="apiopnserver"
 
 APP_DIR="/opt/opnserver/backend"
 ENV_FILE="/etc/opnserver/backend.env"
+NGINX_SITE="/etc/nginx/sites-available/opnserver"
 SERVICE_NAME="opnserver-backend.service"
+SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}"
+LOCAL_ADMIN_USER="administrator"
 
 HTTPS_PORT="8001"
-TIMESTAMP="$(date '+%Y-%m-%d_%H-%M-%S')"
+PREV_COMMIT="desconhecido"
 REPO_COMMIT="desconhecido"
 
 declare -A STEP_STATUS
@@ -48,7 +56,7 @@ VERIFY_REPORT=""
 HAS_ERROR=0
 HAS_WARNING=0
 
-DETAIL_LOG="/tmp/opnserver-update-${TIMESTAMP}.log"
+mkdir -p /var/log
 : > "${DETAIL_LOG}"
 
 log() {
@@ -79,22 +87,22 @@ run_step() {
     if ( set -Eeuo pipefail; "${step_fn}" ) > >(tee -a "${DETAIL_LOG}" "${step_tmp}") 2>&1; then
         if grep -q '^\[ATENCAO\]' "${step_tmp}" 2>/dev/null; then
             STEP_STATUS["${step_num}"]="ATENCAO"
-            STEP_NOTES["${step_num}"]="Concluído com avisos."
+            STEP_NOTES["${step_num}"]="Concluído com avisos — revise o log."
         else
             STEP_STATUS["${step_num}"]="OK"
             STEP_NOTES["${step_num}"]="Concluído com sucesso."
         fi
     else
         STEP_STATUS["${step_num}"]="ERRO"
-        STEP_NOTES["${step_num}"]="REVISE STEP ${step_num}"
+        STEP_NOTES["${step_num}"]="FALHA NO STEP ${step_num}"
         HAS_ERROR=1
-        log "[ERRO] Falha no STEP ${step_num} (${step_title}). REVISE STEP ${step_num}."
+        log "[ERRO] Falha no STEP ${step_num} (${step_title})."
     fi
     rm -f "${step_tmp}"
 }
 
 # ---------------------------------------------------------------------------
-# Pré-validação
+# Pré-validação de privilégios
 # ---------------------------------------------------------------------------
 if [[ "${EUID}" -ne 0 ]]; then
     printf '[ERRO] Execute este script como root (ex.: sudo bash update.sh).\n' >&2
@@ -102,13 +110,105 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 # ===========================================================================
-# STEP 1: Atualizar repositório oficial em /opt/opnserver-latest/
+# STEP 1: Backup completo de segurança antes de alterar qualquer arquivo
 # ===========================================================================
-step_1_update_repo() {
-    command -v git >/dev/null 2>&1 || { echo "Git não encontrado. Execute install.sh primeiro."; return 1; }
+step_1_backup() {
+    mkdir -p "${BACKUP_DIR}/html" "${BACKUP_DIR}/db" "${BACKUP_DIR}/backend" "${BACKUP_DIR}/config"
+    chmod 700 "${BACKUP_DIR}"
 
     if [[ -d "${REPO_DIR}/.git" ]]; then
-        log "Atualizando repositório em ${REPO_DIR}..."
+        PREV_COMMIT="$(git -C "${REPO_DIR}" log -1 --oneline 2>/dev/null || echo 'desconhecido')"
+    fi
+
+    if [[ -d "${WEB_ROOT}" ]] && [[ -n "$(find "${WEB_ROOT}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
+        log "Fazendo backup do Frontend (${WEB_ROOT})..."
+        cp -a "${WEB_ROOT}/." "${BACKUP_DIR}/html/"
+    else
+        warn "Frontend atual não encontrado em ${WEB_ROOT} para backup."
+    fi
+
+    if [[ -f "${DB_FILE}" ]]; then
+        command -v sqlite3 >/dev/null 2>&1 || { echo "sqlite3 não encontrado para backup seguro do banco."; return 1; }
+        log "Fazendo backup online consistente do SQLite (${DB_FILE})..."
+        sqlite3 "${DB_FILE}" ".backup '${BACKUP_DIR}/db/opnserver.db'"
+        local integrity
+        integrity="$(sqlite3 "${BACKUP_DIR}/db/opnserver.db" "PRAGMA integrity_check;" 2>/dev/null || echo 'failed')"
+        [[ "${integrity}" == "ok" ]] || { echo "Falha na verificação de integridade do backup SQLite: ${integrity}"; return 1; }
+        log "Integridade do backup SQLite confirmada (PRAGMA integrity_check = ok)."
+    else
+        warn "Banco SQLite não encontrado em ${DB_FILE} para backup."
+    fi
+
+    if [[ -d "${APP_DIR}/app" ]]; then
+        log "Fazendo backup do código do Backend (${APP_DIR}/app)..."
+        cp -a "${APP_DIR}/app" "${BACKUP_DIR}/backend/"
+        [[ -f "${APP_DIR}/requirements.txt" ]] && cp -a "${APP_DIR}/requirements.txt" "${BACKUP_DIR}/backend/"
+    else
+        warn "Backend atual não encontrado em ${APP_DIR}/app para backup."
+    fi
+
+    log "Fazendo backup dos arquivos de configuração (Nginx, env, systemd)..."
+    [[ -f "${ENV_FILE}" ]] && cp -a "${ENV_FILE}" "${BACKUP_DIR}/config/"
+    [[ -f "${NGINX_SITE}" ]] && cp -a "${NGINX_SITE}" "${BACKUP_DIR}/config/"
+    [[ -f "${SERVICE_FILE}" ]] && cp -a "${SERVICE_FILE}" "${BACKUP_DIR}/config/"
+
+    cat > "${BACKUP_DIR}/manifest.txt" <<EOF
+timestamp=${TIMESTAMP}
+prev_commit=${PREV_COMMIT}
+web_root=${WEB_ROOT}
+db_file=${DB_FILE}
+app_dir=${APP_DIR}
+EOF
+
+    log "Backup completo salvo em ${BACKUP_DIR}"
+}
+
+# ===========================================================================
+# STEP 2: Sincronizar repositório oficial em /opt/opnserver-latest/
+# ===========================================================================
+resolve_repo_url() {
+    if [[ -n "${REPO_URL}" ]]; then
+        printf '%s\n' "${REPO_URL}"
+        return 0
+    fi
+
+    local detected=""
+    if command -v curl >/dev/null 2>&1; then
+        detected="$(curl -fsSL "${WRAPPER_URL}" 2>/dev/null | grep -oE 'https://[^"'\''[:space:]]+\.git' | head -n1 || true)"
+    fi
+    if [[ -n "${detected}" ]]; then
+        printf '%s\n' "${detected}"
+        return 0
+    fi
+
+    if [[ -d "${REPO_DIR}/.git" ]]; then
+        detected="$(git -C "${REPO_DIR}" remote get-url origin 2>/dev/null || true)"
+        if [[ -n "${detected}" ]]; then
+            printf '%s\n' "${detected}"
+            return 0
+        fi
+    fi
+
+    return 1
+}
+
+step_2_sync_repo() {
+    command -v git >/dev/null 2>&1 || { echo "Git não encontrado. Execute install.sh primeiro."; return 1; }
+
+    REPO_URL="$(resolve_repo_url || true)"
+    [[ -n "${REPO_URL}" ]] || {
+        echo "Não foi possível resolver a URL do repositório via ${WRAPPER_URL} nem pelo origin local."
+        return 1
+    }
+
+    if [[ -d "${REPO_DIR}/.git" ]]; then
+        local current_origin
+        current_origin="$(git -C "${REPO_DIR}" remote get-url origin 2>/dev/null || true)"
+        if [[ "${current_origin}" != "${REPO_URL}" ]]; then
+            log "Atualizando remote origin para ${REPO_URL}..."
+            git -C "${REPO_DIR}" remote set-url origin "${REPO_URL}"
+        fi
+        log "Sincronizando repositório oficial (${REPO_URL}) em ${REPO_DIR}..."
         git -C "${REPO_DIR}" fetch --depth 1 origin main
         git -C "${REPO_DIR}" reset --hard origin/main
     else
@@ -120,39 +220,13 @@ step_1_update_repo() {
         git clone --depth 1 "${REPO_URL}" "${REPO_DIR}"
     fi
 
-    [[ -f "${REPO_DIR}/app/index.html" ]] || { echo "Frontend build ausente em ${REPO_DIR}/app/."; return 1; }
-    [[ -d "${REPO_DIR}/backend" ]] || { echo "Diretório backend ausente em ${REPO_DIR}/backend."; return 1; }
+    [[ -f "${REPO_DIR}/app/index.html" ]] || { echo "Frontend build ausente em ${REPO_DIR}/app/index.html."; return 1; }
+    [[ -d "${REPO_DIR}/backend/app" ]] || { echo "Código do backend ausente em ${REPO_DIR}/backend/app."; return 1; }
+    [[ -d "${REPO_DIR}/database/migrations" ]] || { echo "Diretório de migrações ausente em ${REPO_DIR}/database/migrations."; return 1; }
 
     REPO_COMMIT="$(git -C "${REPO_DIR}" log -1 --oneline 2>/dev/null || echo 'desconhecido')"
-    log "Repositório atualizado para commit: ${REPO_COMMIT}"
-}
-
-# ===========================================================================
-# STEP 2: Backup de segurança (Frontend, SQLite e Backend)
-# ===========================================================================
-step_2_backup() {
-    local bkp_base="${BACKUP_ROOT}/update-${TIMESTAMP}"
-    mkdir -p "${bkp_base}/html" "${bkp_base}/db" "${bkp_base}/backend"
-
-    if [[ -d "${WEB_ROOT}" ]] && [[ -n "$(find "${WEB_ROOT}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
-        log "Fazendo backup do Frontend (${WEB_ROOT})..."
-        cp -a "${WEB_ROOT}/." "${bkp_base}/html/"
-    fi
-
-    if [[ -f "${DB_FILE}" ]]; then
-        log "Fazendo backup online do SQLite (${DB_FILE})..."
-        sqlite3 "${DB_FILE}" ".backup '${bkp_base}/db/opnserver.db'"
-    else
-        warn "Banco SQLite não encontrado em ${DB_FILE} para backup."
-    fi
-
-    if [[ -d "${APP_DIR}/app" ]]; then
-        log "Fazendo backup do código do Backend (${APP_DIR}/app)..."
-        cp -a "${APP_DIR}/app" "${bkp_base}/backend/"
-        [[ -f "${APP_DIR}/requirements.txt" ]] && cp -a "${APP_DIR}/requirements.txt" "${bkp_base}/backend/"
-    fi
-
-    log "Backups salvos em ${bkp_base}"
+    log "Commit anterior : ${PREV_COMMIT}"
+    log "Commit atual    : ${REPO_COMMIT}"
 }
 
 # ===========================================================================
@@ -164,7 +238,7 @@ step_3_update_frontend() {
     local app_src="${REPO_DIR}/app"
     [[ -f "${app_src}/index.html" ]] || { echo "Build do frontend não encontrado em ${app_src}."; return 1; }
 
-    log "Limpando arquivos antigos de ${WEB_ROOT} e publicando nova versão..."
+    log "Publicando nova versão do painel web em ${WEB_ROOT}..."
     mkdir -p "${WEB_ROOT}"
     find "${WEB_ROOT}" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
     cp -a "${app_src}/." "${WEB_ROOT}/"
@@ -177,7 +251,7 @@ step_3_update_frontend() {
     find "${WEB_ROOT}" -type d -exec chmod 755 {} +
     find "${WEB_ROOT}" -type f -exec chmod 644 {} +
 
-    log "Validando e recarregando Nginx..."
+    log "Validando configuração e recarregando Nginx..."
     nginx -t
     if systemctl is-active --quiet nginx; then
         systemctl reload nginx
@@ -195,7 +269,7 @@ step_4_update_sqlite() {
     command -v sqlite3 >/dev/null 2>&1 || { echo "sqlite3 não instalado. Execute install.sh primeiro."; return 1; }
 
     if [[ ! -f "${DB_FILE}" ]]; then
-        log "Banco ${DB_FILE} não encontrado; inicializando diretório..."
+        log "Banco ${DB_FILE} não encontrado; preparando diretório..."
         install -d -o "${DB_USER}" -g "${DB_GROUP}" -m 0770 "${DB_DIR}"
     fi
 
@@ -263,7 +337,6 @@ step_5_update_backend() {
     chown -R root:"${DB_GROUP}" "${APP_DIR}"
     chmod -R o-rwx "${APP_DIR}"
 
-    # Preserva backend.env existente; cria padrão de produção apenas se ausente
     if [[ ! -f "${ENV_FILE}" ]]; then
         warn "Arquivo ${ENV_FILE} não encontrado; criando configuração padrão de produção."
         install -d -o root -g "${DB_GROUP}" -m 0750 "/etc/opnserver"
@@ -310,76 +383,77 @@ step_6_verify_update() {
     local probe_host="${listen_host}"
     [[ "${probe_host}" == "0.0.0.0" ]] && probe_host="127.0.0.1"
 
-    if systemctl is-active --quiet nginx; then
-        check_item "Nginx" "OK" "$(nginx -v 2>&1)"
+    if systemctl is-active --quiet nginx && [[ -f "${WEB_ROOT}/index.html" ]]; then
+        check_item "Webserver Nginx (:8001 HTTPS)" "OK" "$(nginx -v 2>&1)"
     else
-        check_item "Nginx" "ERRO" "Serviço inativo"
-    fi
-
-    if [[ -f "${WEB_ROOT}/index.html" ]]; then
-        check_item "Frontend (/var/www/html/index.html)" "OK" "Publicado"
-    else
-        check_item "Frontend (/var/www/html/index.html)" "ERRO" "Ausente"
+        check_item "Webserver Nginx (:8001 HTTPS)" "ERRO" "Inativo ou index.html ausente"
     fi
 
     if [[ -f "${DB_FILE}" ]]; then
         local tables_cnt
         tables_cnt="$(sqlite3 "${DB_FILE}" "SELECT count(*) FROM sqlite_master WHERE type='table';" 2>/dev/null || echo 0)"
-        check_item "SQLite (${DB_FILE})" "OK" "${tables_cnt} tabelas"
+        check_item "Banco SQLite" "OK" "${DB_FILE} (${tables_cnt} tabelas)"
     else
-        check_item "SQLite (${DB_FILE})" "ERRO" "Banco ausente"
+        check_item "Banco SQLite" "ERRO" "Banco ausente"
     fi
 
     if systemctl is-active --quiet "${SERVICE_NAME}"; then
-        check_item "Backend (${SERVICE_NAME})" "OK" "Escutando em ${listen_host}:${listen_port}"
+        check_item "API FastAPI (${SERVICE_NAME})" "OK" "Escutando em ${listen_host}:${listen_port}"
     else
-        check_item "Backend (${SERVICE_NAME})" "ERRO" "Serviço inativo"
+        check_item "API FastAPI (${SERVICE_NAME})" "ERRO" "Serviço inativo"
     fi
 
     if curl -fsS "http://${probe_host}:${listen_port}/api/health" >/dev/null 2>&1; then
-        check_item "Healthcheck Local (:${listen_port})" "OK" "Respondendo"
+        check_item "Healthcheck API (:${listen_port})" "OK" "Respondendo"
     else
-        check_item "Healthcheck Local (:${listen_port})" "ERRO" "Sem resposta"
+        check_item "Healthcheck API (:${listen_port})" "ERRO" "Sem resposta"
     fi
 
     if curl -kfsS "https://127.0.0.1:${HTTPS_PORT}/api/health" >/dev/null 2>&1; then
-        check_item "Healthcheck HTTPS (:${HTTPS_PORT})" "OK" "Respondendo via Nginx"
+        check_item "Proxy HTTPS (:${HTTPS_PORT}/api/health)" "OK" "Painel conectado à API"
     else
-        check_item "Healthcheck HTTPS (:${HTTPS_PORT})" "ERRO" "Sem resposta via Nginx"
+        check_item "Proxy HTTPS (:${HTTPS_PORT}/api/health)" "ERRO" "Sem resposta via Nginx"
+    fi
+
+    if id -u "${LOCAL_ADMIN_USER}" >/dev/null 2>&1; then
+        check_item "Usuário Local Ubuntu" "OK" "${LOCAL_ADMIN_USER} preservado"
+    else
+        check_item "Usuário Local Ubuntu" "ATENCAO" "Usuário ${LOCAL_ADMIN_USER} não encontrado"
+        HAS_WARNING=1
     fi
 
     printf '%s' "${VERIFY_REPORT}"
 }
 
 # ===========================================================================
-# STEP 7: Gerar /opt/opnserver-latest/update-log.txt
+# STEP 7: Registrar log completo em /var/log/update_opnserver_<data_hora>.log
 # ===========================================================================
-step_7_generate_log() {
-    mkdir -p "${REPO_DIR}"
+step_7_write_log() {
     local server_ip
     server_ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
     [[ -n "${server_ip}" ]] || server_ip="127.0.0.1"
 
     {
         echo "=========================================================================="
-        echo " OPNServer - Relatório de Atualização"
+        echo " OPNServer - Relatório de Atualização em Produção"
         echo "=========================================================================="
-        echo "Data/Hora      : $(date '+%Y-%m-%d %H:%M:%S %Z')"
-        echo "Hostname       : $(hostname 2>/dev/null || echo 'desconhecido')"
-        echo "IP do Servidor : ${server_ip}"
-        echo "Commit Atual   : ${REPO_COMMIT}"
+        echo "Data/Hora       : $(date '+%Y-%m-%d %H:%M:%S %Z')"
+        echo "Hostname        : $(hostname 2>/dev/null || echo 'desconhecido')"
+        echo "IP do Servidor  : ${server_ip}"
+        echo "Commit Anterior : ${PREV_COMMIT}"
+        echo "Commit Atual    : ${REPO_COMMIT}"
+        echo "Backup Gerado   : ${BACKUP_DIR}"
+        echo "URL do Painel   : https://${server_ip}:${HTTPS_PORT}"
         echo ""
         echo "--------------------------------------------------------------------------"
-        echo " 1. STATUS DOS STEPs EXECUTADOS"
+        echo " 1. STATUS DAS ETAPAS (STEP 1 a STEP 6)"
         echo "--------------------------------------------------------------------------"
         for s in 1 2 3 4 5 6; do
             local st="${STEP_STATUS[${s}]:-NAO EXECUTADO}"
             local nm="${STEP_NAME[${s}]:-Desconhecido}"
             local nt="${STEP_NOTES[${s}]:-}"
             printf 'STEP %d [%-7s] - %s' "${s}" "${st}" "${nm}"
-            if [[ "${st}" == "ERRO" ]]; then
-                printf ' --> REVISE STEP %d' "${s}"
-            elif [[ -n "${nt}" ]]; then
+            if [[ -n "${nt}" ]]; then
                 printf ' (%s)' "${nt}"
             fi
             printf '\n'
@@ -396,7 +470,7 @@ step_7_generate_log() {
         if [[ -x "${APP_DIR}/.venv/bin/pip" ]]; then
             "${APP_DIR}/.venv/bin/pip" list 2>/dev/null || echo "Falha ao listar pacotes pip"
         else
-            echo "Virtualenv não encontrado."
+            echo "Virtualenv não encontrado em ${APP_DIR}/.venv"
         fi
         echo ""
         echo "--------------------------------------------------------------------------"
@@ -407,63 +481,74 @@ step_7_generate_log() {
 
     chmod 0644 "${LOG_FILE}"
     rm -f "${DETAIL_LOG}"
-    log "Log de atualização salvo em ${LOG_FILE}."
 }
 
 # ---------------------------------------------------------------------------
-# Execução sequencial
+# Execução sequencial oficial (1 a 8)
 # ---------------------------------------------------------------------------
-run_step 1 "Atualizar repositório em /opt/opnserver-latest/" step_1_update_repo
-run_step 2 "Backup de segurança (Frontend, SQLite e Backend)" step_2_backup
-run_step 3 "Atualizar Frontend (/app -> /var/www/html/) e Nginx" step_3_update_frontend
-run_step 4 "Aplicar migrações pendentes no SQLite" step_4_update_sqlite
-run_step 5 "Atualizar Backend FastAPI e reiniciar serviço" step_5_update_backend
-run_step 6 "Verificar integridade pós-atualização" step_6_verify_update
+run_step 1 "Backup completo de segurança (Frontend, SQLite, Backend e Configs)" step_1_backup
+run_step 2 "Sincronização do repositório oficial em /opt/opnserver-latest/" step_2_sync_repo
+run_step 3 "Atualização do Frontend (/app -> /var/www/html/) e Nginx" step_3_update_frontend
+run_step 4 "Aplicação de migrações pendentes no banco SQLite" step_4_update_sqlite
+run_step 5 "Atualização do Backend FastAPI e reinício do serviço" step_5_update_backend
+run_step 6 "Verificação de saúde pós-atualização" step_6_verify_update
 
-STEP_NAME[7]="Gerar log de atualização em /opt/opnserver-latest/update-log.txt"
-if step_7_generate_log; then
+STEP_NAME[7]="Registro do log em ${LOG_FILE}"
+if step_7_write_log; then
     STEP_STATUS[7]="OK"
 else
     STEP_STATUS[7]="ERRO"
     HAS_ERROR=1
-    printf '[ERRO] Falha ao gerar %s. REVISE STEP 7.\n' "${LOG_FILE}" >&2
+    printf '[ERRO] Falha ao gravar o log em %s.\n' "${LOG_FILE}" >&2
 fi
 
 # ===========================================================================
-# STEP 8: Resultado final no terminal
+# STEP 8: Resumo na tela e status final
 # ===========================================================================
 FINAL_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 [[ -n "${FINAL_IP}" ]] || FINAL_IP="127.0.0.1"
 
 echo ""
 echo "=========================================================================="
+echo " RESUMO DA ATUALIZAÇÃO — OPNServer"
+echo "=========================================================================="
+for s in 1 2 3 4 5 6 7; do
+    printf '  STEP %d [%-7s] %s\n' "${s}" "${STEP_STATUS[${s}]:-NAO EXEC}" "${STEP_NAME[${s}]:-}"
+done
+echo "--------------------------------------------------------------------------"
+
 if [[ "${HAS_ERROR}" -ne 0 ]]; then
-    echo " STATUS FINAL: ERRO"
-    echo "--------------------------------------------------------------------------"
-    echo " Ocorreram falhas durante a atualização do OPNServer."
+    echo " STATUS FINAL : ERRO"
+    echo " Ocorreram falhas durante a atualização. Verifique os passos com [ERRO]:"
     for s in 1 2 3 4 5 6 7; do
         if [[ "${STEP_STATUS[${s}]:-}" == "ERRO" ]]; then
-            echo "   -> REVISE STEP ${s}: ${STEP_NAME[${s}]:-}"
+            echo "   -> Problema no STEP ${s}: ${STEP_NAME[${s}]:-}"
         fi
     done
-    echo ""
-    echo " Consulte o log completo em: ${LOG_FILE}"
+    echo " Backup prévio: ${BACKUP_DIR}"
+    echo " Para restaurar: sudo bash ${REPO_DIR}/installer/rollback.sh"
+    echo " Log completo : ${LOG_FILE}"
     echo "=========================================================================="
     exit 1
 elif [[ "${HAS_WARNING}" -ne 0 ]]; then
-    echo " STATUS FINAL: ATENCAO"
-    echo "--------------------------------------------------------------------------"
-    echo " Atualização concluída com avisos."
-    echo " Acesso HTTPS : https://${FINAL_IP}:${HTTPS_PORT}"
+    echo " STATUS FINAL : ATENCAO (revise o log para verificar os avisos)"
+    for s in 1 2 3 4 5 6 7; do
+        if [[ "${STEP_STATUS[${s}]:-}" == "ATENCAO" ]]; then
+            echo "   -> Atenção no STEP ${s}: ${STEP_NAME[${s}]:-}"
+        fi
+    done
+    echo " Commit       : ${REPO_COMMIT}"
+    echo " Backup salvo : ${BACKUP_DIR}"
+    echo " Painel Web   : https://${FINAL_IP}:${HTTPS_PORT}"
     echo " Log completo : ${LOG_FILE}"
     echo "=========================================================================="
     exit 0
 else
-    echo " STATUS FINAL: SUCESSO"
-    echo "--------------------------------------------------------------------------"
+    echo " STATUS FINAL : SUCESSO"
     echo " OPNServer atualizado com sucesso!"
     echo " Commit       : ${REPO_COMMIT}"
-    echo " Acesso HTTPS : https://${FINAL_IP}:${HTTPS_PORT}"
+    echo " Backup salvo : ${BACKUP_DIR}"
+    echo " Painel Web   : https://${FINAL_IP}:${HTTPS_PORT}"
     echo " Log completo : ${LOG_FILE}"
     echo "=========================================================================="
     exit 0
