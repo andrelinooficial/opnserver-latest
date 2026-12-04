@@ -28,6 +28,7 @@ import {
   Pin20Regular,
   Power20Regular,
   Search20Regular,
+  Settings20Regular,
   SignOut20Regular,
 } from '@fluentui/react-icons';
 import { ModuleIcon } from './ModuleIcon';
@@ -212,6 +213,11 @@ const useStyles = makeStyles({
     ':hover': {
       backgroundColor: 'rgba(255, 255, 255, 0.7)',
     },
+  },
+  footerActions: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '4px',
   },
   containerMinimal: {
     width: 'min(300px, calc(100vw - 16px))',
@@ -588,34 +594,46 @@ export function StartMenu({
           </MenuPopover>
         </Menu>
 
-        <Menu>
-          <MenuTrigger disableButtonEnhancement>
-            <button
-              type="button"
-              className={styles.powerButton}
-              aria-label="Opções de energia do servidor"
-              title="Desligar ou reiniciar servidor"
-            >
-              <Power20Regular />
-            </button>
-          </MenuTrigger>
-          <MenuPopover>
-            <MenuList>
-              <MenuItem
-                icon={<ArrowClockwise20Regular />}
-                onClick={() => setPendingPowerAction('restart')}
+        <div className={styles.footerActions}>
+          <button
+            type="button"
+            className={styles.powerButton}
+            aria-label="Configurações do sistema"
+            title="Configurações do sistema"
+            onClick={() => onSelectModule('system')}
+          >
+            <Settings20Regular />
+          </button>
+
+          <Menu>
+            <MenuTrigger disableButtonEnhancement>
+              <button
+                type="button"
+                className={styles.powerButton}
+                aria-label="Opções de energia do servidor"
+                title="Desligar ou reiniciar servidor"
               >
-                Reiniciar servidor
-              </MenuItem>
-              <MenuItem
-                icon={<Power20Regular />}
-                onClick={() => setPendingPowerAction('shutdown')}
-              >
-                Desligar servidor
-              </MenuItem>
-            </MenuList>
-          </MenuPopover>
-        </Menu>
+                <Power20Regular />
+              </button>
+            </MenuTrigger>
+            <MenuPopover>
+              <MenuList>
+                <MenuItem
+                  icon={<ArrowClockwise20Regular />}
+                  onClick={() => setPendingPowerAction('restart')}
+                >
+                  Reiniciar servidor
+                </MenuItem>
+                <MenuItem
+                  icon={<Power20Regular />}
+                  onClick={() => setPendingPowerAction('shutdown')}
+                >
+                  Desligar servidor
+                </MenuItem>
+              </MenuList>
+            </MenuPopover>
+          </Menu>
+        </div>
       </div>
 
       <Dialog

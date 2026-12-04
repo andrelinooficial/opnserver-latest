@@ -1430,7 +1430,6 @@ export function DesktopLayout() {
                   type="button"
                   className={styles.trayButton}
                   aria-label={serverIpSummary}
-                  onClick={() => handleOpenModule('network')}
                   onContextMenu={(event) => {
                     event.stopPropagation();
                     setTaskbarMenuPos(null);

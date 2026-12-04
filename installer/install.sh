@@ -2,16 +2,16 @@
 #
 # OPNServer - Instalador Unificado de Produção (Ubuntu Server 26.04 Minimal)
 #
-# Executa a instalação completa por etapas (STEP 1 a STEP 9):
-#   STEP 1: Atualiza repositórios e garante Git instalado
-#   STEP 2: Clona o repositório oficial em /opt/opnserver-latest/
-#   STEP 3: Instala Nginx, publica /app em /var/www/html/ e configura porta 8001
-#   STEP 4: Gera certificado SSL autoassinado e ativa HTTPS na porta 8001
-#   STEP 5: Instala SQLite, cria usuários/grupos e aplica schema inicial
-#   STEP 6: Implanta backend FastAPI em /opt/opnserver/backend (127.0.0.1:8000)
-#   STEP 7: Compara requisitos do OPNServer com os recursos instalados
-#   STEP 8: Gera /opt/opnserver-latest/log.txt com versões e status dos STEPs
-#   STEP 9: Exibe resultado final no terminal (SUCESSO / ATENCAO / ERRO)
+# Executa a instalação completa na ordem oficial (STEP 1 a STEP 9):
+#   STEP 1: Instalação de dependências (Git, Nginx, Python e SQLite)
+#   STEP 2: Clonagem e preparação do projeto em /opt/opnserver-latest/
+#   STEP 3: Configuração do webserver (SSL, publicação do frontend e permissões)
+#   STEP 4: Configurações de rede (porta 8001 HTTPS externa e porta 8000 API interna)
+#   STEP 5: Preparação do banco de dados SQLite (usuários de serviço, tabelas e permissões)
+#   STEP 6: API e Painel Web (FastAPI + systemd conectado ao proxy /api/ do Nginx)
+#   STEP 7: Criação do usuário administrador local no Ubuntu (administrator / opnserver)
+#   STEP 8: Registro completo do log em /var/log/install_opnserver_<data_hora>.log
+#   STEP 9: Resumo na tela e status final (SUCESSO / ATENCAO / ERRO por etapa)
 #
 set -uo pipefail
 
@@ -23,7 +23,10 @@ export DEBIAN_FRONTEND=noninteractive
 # ---------------------------------------------------------------------------
 REPO_URL="https://github.com/andrelinooficial/opnserver-latest.git"
 REPO_DIR="/opt/opnserver-latest"
-LOG_FILE="${REPO_DIR}/log.txt"
+
+TIMESTAMP="$(date '+%Y-%m-%d_%H-%M-%S')"
+LOG_FILE="/var/log/install_opnserver_${TIMESTAMP}.log"
+DETAIL_LOG="/tmp/opnserver-install-detail-${TIMESTAMP}.log"
 
 WEB_ROOT="/var/www/html"
 BACKUP_ROOT="/var/www/backups"
@@ -50,20 +53,21 @@ LISTEN_HOST="127.0.0.1"
 LISTEN_PORT="8000"
 HTTPS_PORT="8001"
 
-TIMESTAMP="$(date '+%Y-%m-%d_%H-%M-%S')"
+LOCAL_ADMIN_USER="administrator"
+LOCAL_ADMIN_PASS="opnserver"
+
 SERVER_IP=""
 
-# Rastreamento de status por STEP (1..9)
+# Rastreamento de status por STEP (1..8)
 declare -A STEP_STATUS
 declare -A STEP_NAME
 declare -A STEP_NOTES
-COMPARE_REPORT=""
+VERIFY_REPORT=""
 HAS_ERROR=0
 HAS_WARNING=0
 APT_UPDATED=0
 
-# Buffer temporário de execução para log detalhado
-DETAIL_LOG="/tmp/opnserver-install-${TIMESTAMP}.log"
+mkdir -p /var/log
 : > "${DETAIL_LOG}"
 
 log() {
@@ -87,7 +91,7 @@ apt_update_once() {
     fi
 }
 
-# Executa um STEP isolado para capturar falhas sem impedir STEP 7, 8 e 9
+# Executa cada STEP de forma isolada para registrar falhas sem impedir o log e resumo final
 run_step() {
     local step_num="$1"
     local step_title="$2"
@@ -103,16 +107,16 @@ run_step() {
     if ( set -Eeuo pipefail; "${step_fn}" ) > >(tee -a "${DETAIL_LOG}" "${step_tmp}") 2>&1; then
         if grep -q '^\[ATENCAO\]' "${step_tmp}" 2>/dev/null; then
             STEP_STATUS["${step_num}"]="ATENCAO"
-            STEP_NOTES["${step_num}"]="Concluído com avisos."
+            STEP_NOTES["${step_num}"]="Concluído com avisos — revise o log."
         else
             STEP_STATUS["${step_num}"]="OK"
             STEP_NOTES["${step_num}"]="Concluído com sucesso."
         fi
     else
         STEP_STATUS["${step_num}"]="ERRO"
-        STEP_NOTES["${step_num}"]="REVISE STEP ${step_num}"
+        STEP_NOTES["${step_num}"]="FALHA NO STEP ${step_num}"
         HAS_ERROR=1
-        log "[ERRO] Falha no STEP ${step_num} (${step_title}). REVISE STEP ${step_num}."
+        log "[ERRO] Falha no STEP ${step_num} (${step_title})."
     fi
     rm -f "${step_tmp}"
 }
@@ -134,36 +138,54 @@ if [[ -r /etc/os-release ]]; then
 fi
 
 # ===========================================================================
-# STEP 1: Atualizar repositórios e verificar/instalar Git
+# STEP 1: Instalação de dependências (Git, Nginx, Python e SQLite)
 # ===========================================================================
-step_1_prepare_git() {
+step_1_install_dependencies() {
     apt_update_once
 
-    local pkgs=()
-    command -v git >/dev/null 2>&1 || pkgs+=(git)
-    command -v curl >/dev/null 2>&1 || pkgs+=(curl)
-    dpkg -s ca-certificates >/dev/null 2>&1 || pkgs+=(ca-certificates)
+    local required_pkgs=(
+        git
+        curl
+        ca-certificates
+        nginx
+        openssl
+        python3
+        python3-venv
+        python3-pip
+        sqlite3
+        libsqlite3-0
+    )
 
-    if [[ "${#pkgs[@]}" -gt 0 ]]; then
-        log "Instalando pacotes base: ${pkgs[*]}..."
-        apt-get install -y --no-install-recommends "${pkgs[@]}"
+    local missing_pkgs=()
+    for pkg in "${required_pkgs[@]}"; do
+        if ! dpkg -s "${pkg}" >/dev/null 2>&1; then
+            missing_pkgs+=("${pkg}")
+        fi
+    done
+
+    if [[ "${#missing_pkgs[@]}" -gt 0 ]]; then
+        log "Instalando dependências: ${missing_pkgs[*]}..."
+        apt-get install -y --no-install-recommends "${missing_pkgs[@]}"
     else
-        log "Git, curl e ca-certificates já estão instalados."
+        log "Todas as dependências base (Git, Nginx, Python, SQLite e OpenSSL) já estão instaladas."
     fi
 
-    log "Versão do Git: $(git --version)"
+    log "Git     : $(git --version)"
+    log "Nginx   : $(nginx -v 2>&1)"
+    log "Python  : $(python3 --version)"
+    log "SQLite  : $(sqlite3 --version)"
 }
 
 # ===========================================================================
-# STEP 2: Criar /opt/opnserver-latest/ e clonar repositório oficial
+# STEP 2: Clonagem e preparação do projeto
 # ===========================================================================
-step_2_clone_repo() {
+step_2_clone_project() {
     mkdir -p "${BACKUP_ROOT}"
 
     if [[ -d "${REPO_DIR}" ]]; then
         if [[ -n "$(find "${REPO_DIR}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
             local repo_bkp="${BACKUP_ROOT}/repo-bkp-${TIMESTAMP}"
-            log "Diretório ${REPO_DIR} já existe com conteúdo. Movendo para ${repo_bkp}..."
+            log "Diretório ${REPO_DIR} já existe com conteúdo. Movendo backup para ${repo_bkp}..."
             mv "${REPO_DIR}" "${repo_bkp}"
         else
             rmdir "${REPO_DIR}" || true
@@ -174,39 +196,48 @@ step_2_clone_repo() {
     log "Clonando ${REPO_URL} em ${REPO_DIR}..."
     git clone --depth 1 "${REPO_URL}" "${REPO_DIR}"
 
-    [[ -d "${REPO_DIR}/app" ]] || { echo "Diretório ${REPO_DIR}/app não encontrado."; return 1; }
-    [[ -f "${REPO_DIR}/app/index.html" ]] || { echo "Arquivo ${REPO_DIR}/app/index.html não encontrado."; return 1; }
+    [[ -f "${REPO_DIR}/app/index.html" ]] || { echo "Build do frontend não encontrado em ${REPO_DIR}/app/index.html."; return 1; }
     [[ -d "${REPO_DIR}/backend" ]] || { echo "Diretório ${REPO_DIR}/backend não encontrado."; return 1; }
-    log "Repositório clonado com sucesso em ${REPO_DIR}."
+    [[ -f "${REPO_DIR}/database/migrations/001_initial_schema.sql" ]] || { echo "Migração SQLite não encontrada em ${REPO_DIR}/database/migrations/001_initial_schema.sql."; return 1; }
+
+    log "Projeto clonado e validado com sucesso em ${REPO_DIR}."
 }
 
 # ===========================================================================
-# STEP 3: Instalar Nginx, publicar /app em /var/www/html/ e configurar porta 8001
+# STEP 3: Configurar webserver (SSL, cópia dos arquivos e permissões)
 # ===========================================================================
-step_3_setup_nginx_frontend() {
-    if ! command -v nginx >/dev/null 2>&1; then
-        apt_update_once
-        log "Instalando Nginx..."
-        apt-get install -y --no-install-recommends nginx
-    else
-        log "Nginx já está instalado: $(nginx -v 2>&1)"
+step_3_configure_webserver() {
+    mkdir -p "${WEB_ROOT}" "${BACKUP_ROOT}" "${SSL_DIR}"
+    chmod 700 "${SSL_DIR}"
+
+    SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    if [[ -z "${SERVER_IP}" ]]; then
+        SERVER_IP="127.0.0.1"
     fi
 
-    mkdir -p "${WEB_ROOT}" "${BACKUP_ROOT}" "${SSL_DIR}"
+    if [[ ! -f "${SSL_CERT}" || ! -f "${SSL_KEY}" ]]; then
+        log "Gerando certificado SSL autoassinado para IP ${SERVER_IP}..."
+        openssl req -x509 -nodes -days 825 \
+            -newkey rsa:3072 \
+            -keyout "${SSL_KEY}" \
+            -out "${SSL_CERT}" \
+            -subj "/CN=OPNServer" \
+            -addext "subjectAltName=IP:${SERVER_IP},DNS:localhost"
+        chmod 600 "${SSL_KEY}"
+        chmod 644 "${SSL_CERT}"
+    else
+        log "Certificado SSL já existente em ${SSL_DIR}; mantendo arquivos atuais."
+    fi
 
-    # Remove/move HTML padrão do Nginx para backup antes de publicar /app
     if [[ -n "$(find "${WEB_ROOT}" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]]; then
         local html_bkp="${BACKUP_ROOT}/html-bkp-${TIMESTAMP}"
-        log "Removendo conteúdo padrão de ${WEB_ROOT} (backup em ${html_bkp})..."
+        log "Movendo conteúdo anterior de ${WEB_ROOT} para ${html_bkp}..."
         mkdir -p "${html_bkp}"
         find "${WEB_ROOT}" -mindepth 1 -maxdepth 1 -exec mv -t "${html_bkp}" -- {} +
     fi
 
-    local app_src="${REPO_DIR}/app"
-    [[ -f "${app_src}/index.html" ]] || { echo "Build do frontend não encontrado em ${app_src}."; return 1; }
-
-    log "Copiando conteúdo de ${app_src} para ${WEB_ROOT}..."
-    cp -a "${app_src}/." "${WEB_ROOT}/"
+    log "Publicando arquivos do painel web em ${WEB_ROOT}..."
+    cp -a "${REPO_DIR}/app/." "${WEB_ROOT}/"
 
     if getent group www-data >/dev/null 2>&1; then
         chown -R root:www-data "${WEB_ROOT}"
@@ -216,7 +247,7 @@ step_3_setup_nginx_frontend() {
     find "${WEB_ROOT}" -type d -exec chmod 755 {} +
     find "${WEB_ROOT}" -type f -exec chmod 644 {} +
 
-    log "Configurando Nginx na porta HTTPS ${HTTPS_PORT} com proxy /api/ -> ${LISTEN_HOST}:${LISTEN_PORT}..."
+    log "Configurando VirtualHost Nginx em ${NGINX_SITE} (HTTPS :${HTTPS_PORT})..."
     cat > "${NGINX_SITE}" <<EOF
 server {
     listen ${HTTPS_PORT} ssl;
@@ -257,66 +288,47 @@ EOF
     rm -f /etc/nginx/sites-enabled/default
     ln -sfn "${NGINX_SITE}" "${NGINX_LINK}"
 
-    if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
-        ufw allow "${HTTPS_PORT}/tcp" >/dev/null
-        log "Porta TCP ${HTTPS_PORT} liberada no UFW."
-    fi
-}
-
-# ===========================================================================
-# STEP 4: Gerar certificado SSL autoassinado e ativar HTTPS na porta 8001
-# ===========================================================================
-step_4_setup_ssl() {
-    if ! command -v openssl >/dev/null 2>&1; then
-        apt_update_once
-        log "Instalando OpenSSL..."
-        apt-get install -y --no-install-recommends openssl
-    fi
-
-    mkdir -p "${SSL_DIR}"
-    chmod 700 "${SSL_DIR}"
-
-    SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
-    if [[ -z "${SERVER_IP}" ]]; then
-        SERVER_IP="127.0.0.1"
-    fi
-
-    if [[ ! -f "${SSL_CERT}" || ! -f "${SSL_KEY}" ]]; then
-        log "Gerando certificado HTTPS autoassinado para IP ${SERVER_IP}..."
-        openssl req -x509 -nodes -days 825 \
-            -newkey rsa:3072 \
-            -keyout "${SSL_KEY}" \
-            -out "${SSL_CERT}" \
-            -subj "/CN=OPNServer" \
-            -addext "subjectAltName=IP:${SERVER_IP},DNS:localhost"
-        chmod 600 "${SSL_KEY}"
-        chmod 644 "${SSL_CERT}"
-    else
-        log "Certificado SSL já existente em ${SSL_DIR}; mantendo arquivos atuais."
-    fi
-
-    log "Validando configuração do Nginx..."
+    log "Validando configuração e iniciando Nginx..."
     nginx -t
     systemctl enable nginx
     systemctl restart nginx
-
     systemctl is-active --quiet nginx || { echo "Nginx não iniciou corretamente."; return 1; }
-    log "HTTPS ativo em https://${SERVER_IP}:${HTTPS_PORT}"
+
+    log "Webserver configurado e ativo em https://${SERVER_IP}:${HTTPS_PORT}"
 }
 
 # ===========================================================================
-# STEP 5: Instalar SQLite, configurar usuários/grupos e aplicar schema inicial
+# STEP 4: Configurações de rede (porta 8001 HTTPS e porta 8000 API interna)
 # ===========================================================================
-step_5_setup_sqlite_users() {
-    if command -v sqlite3 >/dev/null 2>&1 && dpkg -s libsqlite3-0 >/dev/null 2>&1; then
-        log "SQLite já instalado: $(sqlite3 --version)"
+step_4_configure_network() {
+    if command -v ufw >/dev/null 2>&1; then
+        if ufw status | grep -q "Status: active"; then
+            log "UFW ativo. Liberando porta ${HTTPS_PORT}/tcp (HTTPS) para acesso ao painel..."
+            ufw allow "${HTTPS_PORT}/tcp" comment "OPNServer HTTPS Web Panel" >/dev/null
+
+            log "Restringindo porta ${LISTEN_PORT}/tcp (API FastAPI) exclusivamente ao loopback interno..."
+            ufw allow in on lo to any port "${LISTEN_PORT}" proto tcp comment "OPNServer Internal API" >/dev/null
+            if ufw status numbered | grep -qE "\b${LISTEN_PORT}/tcp\b.*ALLOW IN" && ! ufw status | grep -qE "${LISTEN_PORT}/tcp.*on lo"; then
+                warn "Verifique as regras do UFW para garantir que a porta ${LISTEN_PORT} não esteja exposta externamente."
+            fi
+        else
+            log "UFW instalado, porém inativo. Regra aplicada apenas quando ativado; porta ${LISTEN_PORT} vinculada a ${LISTEN_HOST}."
+        fi
     else
-        apt_update_once
-        log "Instalando SQLite (sqlite3 e libsqlite3-0)..."
-        apt-get install -y --no-install-recommends sqlite3 libsqlite3-0
-        log "SQLite instalado: $(sqlite3 --version)"
+        log "UFW não instalado. A porta ${HTTPS_PORT} (Nginx HTTPS) e a porta ${LISTEN_PORT} (API interna em ${LISTEN_HOST}) seguem a política de rede do host."
     fi
 
+    if ss -lntp 2>/dev/null | grep -q ":${HTTPS_PORT}"; then
+        log "Porta ${HTTPS_PORT} (HTTPS) confirmada em escuta no Nginx."
+    else
+        warn "Porta ${HTTPS_PORT} ainda não apareceu em escuta via ss."
+    fi
+}
+
+# ===========================================================================
+# STEP 5: Preparar banco de dados SQLite (tabelas e permissões)
+# ===========================================================================
+step_5_prepare_database() {
     if ! getent group "${DB_GROUP}" >/dev/null 2>&1; then
         log "Criando grupo de sistema '${DB_GROUP}'..."
         groupadd --system "${DB_GROUP}"
@@ -350,29 +362,28 @@ step_5_setup_sqlite_users() {
     local migration_file="${REPO_DIR}/database/migrations/001_initial_schema.sql"
     [[ -f "${migration_file}" ]] || { echo "Migração inicial não encontrada em ${migration_file}."; return 1; }
 
-    log "Aplicando migração ${migration_file}..."
+    log "Aplicando schema inicial no banco ${DB_FILE}..."
     sqlite3 "${DB_FILE}" < "${migration_file}"
     sqlite3 "${DB_FILE}" "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;" >/dev/null
 
     chown "${DB_USER}:${DB_GROUP}" "${DB_DIR}"/opnserver.db*
     chmod 0660 "${DB_DIR}"/opnserver.db*
 
-    log "SQLite pronto em ${DB_FILE}. Tabelas: $(sqlite3 "${DB_FILE}" '.tables')"
+    local tables
+    tables="$(sqlite3 "${DB_FILE}" '.tables')"
+    [[ -n "${tables}" ]] || { echo "Nenhuma tabela encontrada em ${DB_FILE}."; return 1; }
+    log "Banco SQLite pronto em ${DB_FILE}. Tabelas: ${tables}"
 }
 
 # ===========================================================================
-# STEP 6: Implantar Backend FastAPI em produção (127.0.0.1:8000)
+# STEP 6: API e Painel Web (configura FastAPI e conecta frontend à API)
 # ===========================================================================
-step_6_setup_backend() {
+step_6_setup_api_and_panel() {
     [[ -f "${DB_FILE}" ]] || { echo "Banco SQLite não encontrado em ${DB_FILE}."; return 1; }
     [[ -d "${REPO_DIR}/backend" ]] || { echo "Diretório ${REPO_DIR}/backend não encontrado."; return 1; }
 
-    apt_update_once
-    log "Instalando Python 3, venv e pip..."
-    apt-get install -y --no-install-recommends python3 python3-venv python3-pip
-
     install -d -o root -g "${DB_GROUP}" -m 0755 "/opt/opnserver"
-    log "Copiando backend para ${APP_DIR}..."
+    log "Copiando código da API FastAPI para ${APP_DIR}..."
     rm -rf "${APP_DIR}"
     cp -a "${REPO_DIR}/backend" "${APP_DIR}"
 
@@ -431,118 +442,94 @@ EOF
 
     local health_local
     health_local="$(curl -fsS "http://${LISTEN_HOST}:${LISTEN_PORT}/api/health")"
-    log "Backend local ativo (${LISTEN_HOST}:${LISTEN_PORT}): ${health_local}"
+    log "API FastAPI ativa (${LISTEN_HOST}:${LISTEN_PORT}): ${health_local}"
 
-    if systemctl is-active --quiet nginx; then
-        local health_proxy
-        health_proxy="$(curl -kfsS "https://127.0.0.1:${HTTPS_PORT}/api/health")"
-        log "Proxy HTTPS (:${HTTPS_PORT}/api/health): ${health_proxy}"
-    fi
+    local health_proxy
+    health_proxy="$(curl -kfsS "https://127.0.0.1:${HTTPS_PORT}/api/health")"
+    log "Frontend conectado à API via Nginx HTTPS (:${HTTPS_PORT}/api/health): ${health_proxy}"
 }
 
 # ===========================================================================
-# STEP 7: Comparar requisitos definidos do OPNServer com recursos instalados
+# STEP 7: Criar usuário administrador local no Ubuntu (administrator / opnserver)
 # ===========================================================================
-check_req() {
+step_7_create_local_admin() {
+    if id -u "${LOCAL_ADMIN_USER}" >/dev/null 2>&1; then
+        log "Usuário local '${LOCAL_ADMIN_USER}' já existe no sistema."
+    else
+        log "Criando usuário local '${LOCAL_ADMIN_USER}' no Ubuntu..."
+        useradd -m -s /bin/bash -c "OPNServer Local Administrator" "${LOCAL_ADMIN_USER}"
+    fi
+
+    printf '%s:%s\n' "${LOCAL_ADMIN_USER}" "${LOCAL_ADMIN_PASS}" | chpasswd
+
+    if getent group sudo >/dev/null 2>&1; then
+        usermod -aG sudo "${LOCAL_ADMIN_USER}"
+        log "Usuário '${LOCAL_ADMIN_USER}' adicionado ao grupo 'sudo' (privilégios administrativos controlados)."
+    else
+        warn "Grupo 'sudo' não encontrado; verifique permissões administrativas do usuário '${LOCAL_ADMIN_USER}'."
+    fi
+
+    log "Usuário administrador local '${LOCAL_ADMIN_USER}' configurado com sucesso."
+}
+
+# ===========================================================================
+# Verificação de integridade dos componentes para compor o log e resumo
+# ===========================================================================
+add_verify_row() {
     local label="$1"
     local status="$2"
     local detail="$3"
-    COMPARE_REPORT+="$(printf '  [%-7s] %-38s %s\n' "${status}" "${label}" "${detail}")"$'\n'
+    VERIFY_REPORT+="$(printf '  [%-7s] %-38s %s\n' "${status}" "${label}" "${detail}")"$'\n'
 }
 
-step_7_verify_requirements() {
-    COMPARE_REPORT=""
+collect_verification_report() {
+    VERIFY_REPORT=""
 
-    # Sistema operacional
-    if [[ -r /etc/os-release ]]; then
-        . /etc/os-release
-        if [[ "${ID:-}" == "ubuntu" ]]; then
-            check_req "Sistema Operacional" "OK" "${PRETTY_NAME:-Ubuntu}"
-        else
-            check_req "Sistema Operacional" "ATENCAO" "${PRETTY_NAME:-Desconhecido} (esperado Ubuntu 26.04)"
-            HAS_WARNING=1
-        fi
-    fi
-
-    # Utilitários base
     if command -v git >/dev/null 2>&1; then
-        check_req "Git" "OK" "$(git --version)"
+        add_verify_row "Git" "OK" "$(git --version)"
     else
-        check_req "Git" "ERRO" "Não instalado"
+        add_verify_row "Git" "ERRO" "Não instalado"
     fi
 
-    if command -v nginx >/dev/null 2>&1 && systemctl is-active --quiet nginx; then
-        check_req "Nginx (porta ${HTTPS_PORT} HTTPS)" "OK" "$(nginx -v 2>&1)"
+    if systemctl is-active --quiet nginx && [[ -f "${WEB_ROOT}/index.html" ]]; then
+        add_verify_row "Webserver Nginx (:8001 HTTPS)" "OK" "$(nginx -v 2>&1)"
     else
-        check_req "Nginx (porta ${HTTPS_PORT} HTTPS)" "ERRO" "Inativo ou não instalado"
+        add_verify_row "Webserver Nginx (:8001 HTTPS)" "ERRO" "Inativo ou index.html ausente"
     fi
 
     if [[ -f "${SSL_CERT}" && -f "${SSL_KEY}" ]]; then
-        check_req "Certificado SSL Autoassinado" "OK" "${SSL_CERT}"
+        add_verify_row "Certificado SSL" "OK" "${SSL_CERT}"
     else
-        check_req "Certificado SSL Autoassinado" "ERRO" "Ausente em ${SSL_DIR}"
+        add_verify_row "Certificado SSL" "ERRO" "Ausente em ${SSL_DIR}"
     fi
 
-    if [[ -f "${WEB_ROOT}/index.html" ]]; then
-        check_req "Frontend Build (/var/www/html)" "OK" "index.html presente"
-    else
-        check_req "Frontend Build (/var/www/html)" "ERRO" "index.html ausente"
-    fi
-
-    if command -v sqlite3 >/dev/null 2>&1 && [[ -f "${DB_FILE}" ]]; then
+    if [[ -f "${DB_FILE}" ]] && command -v sqlite3 >/dev/null 2>&1; then
         local tables_cnt
         tables_cnt="$(sqlite3 "${DB_FILE}" "SELECT count(*) FROM sqlite_master WHERE type='table';" 2>/dev/null || echo 0)"
-        check_req "SQLite (${DB_FILE})" "OK" "$(sqlite3 --version | awk '{print $1}') (${tables_cnt} tabelas)"
+        add_verify_row "Banco SQLite" "OK" "${DB_FILE} (${tables_cnt} tabelas)"
     else
-        check_req "SQLite (${DB_FILE})" "ERRO" "Banco ou sqlite3 ausente"
+        add_verify_row "Banco SQLite" "ERRO" "Banco ausente"
     fi
 
-    if id -u "${API_USER}" >/dev/null 2>&1 && getent group "${DB_GROUP}" >/dev/null 2>&1; then
-        check_req "Usuários/Grupos de Serviço" "OK" "user=${API_USER}, group=${DB_GROUP}"
+    if systemctl is-active --quiet "${SERVICE_NAME}" && curl -kfsS "https://127.0.0.1:${HTTPS_PORT}/api/health" >/dev/null 2>&1; then
+        add_verify_row "API FastAPI + Proxy /api/" "OK" "${LISTEN_HOST}:${LISTEN_PORT} -> :${HTTPS_PORT}/api/"
     else
-        check_req "Usuários/Grupos de Serviço" "ERRO" "Usuário ou grupo ausente"
+        add_verify_row "API FastAPI + Proxy /api/" "ERRO" "Serviço inativo ou sem resposta no healthcheck"
     fi
 
-    if systemctl is-active --quiet "${SERVICE_NAME}"; then
-        check_req "Backend FastAPI (${SERVICE_NAME})" "OK" "Escutando em ${LISTEN_HOST}:${LISTEN_PORT}"
+    if id -u "${LOCAL_ADMIN_USER}" >/dev/null 2>&1; then
+        add_verify_row "Usuário Local Ubuntu" "OK" "${LOCAL_ADMIN_USER} (grupo sudo)"
     else
-        check_req "Backend FastAPI (${SERVICE_NAME})" "ERRO" "Serviço inativo"
+        add_verify_row "Usuário Local Ubuntu" "ERRO" "Usuário ${LOCAL_ADMIN_USER} não encontrado"
     fi
-
-    # Comparação com requirements.txt
-    if [[ -x "${APP_DIR}/.venv/bin/pip" && -f "${REPO_DIR}/backend/requirements.txt" ]]; then
-        local pip_freeze
-        pip_freeze="$("${APP_DIR}/.venv/bin/pip" list --format=freeze 2>/dev/null || true)"
-        while IFS= read -r req_line; do
-            [[ -z "${req_line}" || "${req_line}" =~ ^# ]] && continue
-            local pkg_name
-            pkg_name="$(printf '%s' "${req_line}" | sed -E 's/[<>=!~].*//')"
-            local installed_ver
-            installed_ver="$(printf '%s\n' "${pip_freeze}" | grep -i "^${pkg_name}==" | head -n1 | cut -d= -f3 || true)"
-            if [[ -n "${installed_ver}" ]]; then
-                check_req "Python pkg: ${pkg_name}" "OK" "v${installed_ver} (req: ${req_line})"
-            else
-                check_req "Python pkg: ${pkg_name}" "ERRO" "Não instalado (req: ${req_line})"
-            fi
-        done < "${REPO_DIR}/backend/requirements.txt"
-    else
-        check_req "Dependências Python (.venv)" "ERRO" "Virtualenv ou requirements.txt ausente"
-    fi
-
-    if curl -kfsS "https://127.0.0.1:${HTTPS_PORT}/api/health" >/dev/null 2>&1; then
-        check_req "Healthcheck HTTPS (:8001/api/health)" "OK" "Respondendo normalmente"
-    else
-        check_req "Healthcheck HTTPS (:8001/api/health)" "ERRO" "Sem resposta via Nginx HTTPS"
-    fi
-
-    printf '%s' "${COMPARE_REPORT}"
 }
 
 # ===========================================================================
-# STEP 8: Gerar /opt/opnserver-latest/log.txt
+# STEP 8: Registrar tudo em /var/log/install_opnserver_<data_hora>.log
 # ===========================================================================
-step_8_generate_log() {
-    mkdir -p "${REPO_DIR}"
+step_8_write_log() {
+    collect_verification_report
+
     local server_ip_display="${SERVER_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
     [[ -n "${server_ip_display}" ]] || server_ip_display="127.0.0.1"
 
@@ -555,26 +542,30 @@ step_8_generate_log() {
         echo "IP do Servidor : ${server_ip_display}"
         echo "Sistema        : $(grep '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d= -f2- | tr -d '"' || uname -a)"
         echo "Kernel         : $(uname -r)"
-        echo "URL de Acesso  : https://${server_ip_display}:${HTTPS_PORT}"
+        echo "URL do Painel  : https://${server_ip_display}:${HTTPS_PORT}"
+        echo "API Interna    : http://${LISTEN_HOST}:${LISTEN_PORT}"
         echo ""
         echo "--------------------------------------------------------------------------"
-        echo " 1. STATUS DOS STEPs EXECUTADOS"
+        echo " 1. STATUS DAS ETAPAS (STEP 1 a STEP 7)"
         echo "--------------------------------------------------------------------------"
         for s in 1 2 3 4 5 6 7; do
             local st="${STEP_STATUS[${s}]:-NAO EXECUTADO}"
             local nm="${STEP_NAME[${s}]:-Desconhecido}"
             local nt="${STEP_NOTES[${s}]:-}"
             printf 'STEP %d [%-7s] - %s' "${s}" "${st}" "${nm}"
-            if [[ "${st}" == "ERRO" ]]; then
-                printf ' --> REVISE STEP %d' "${s}"
-            elif [[ -n "${nt}" ]]; then
+            if [[ -n "${nt}" ]]; then
                 printf ' (%s)' "${nt}"
             fi
             printf '\n'
         done
         echo ""
         echo "--------------------------------------------------------------------------"
-        echo " 2. VERSÕES DE PROGRAMAS, UTILITÁRIOS E BIBLIOTECAS INSTALADAS"
+        echo " 2. VERIFICAÇÃO DE COMPONENTES INSTALADOS"
+        echo "--------------------------------------------------------------------------"
+        printf '%s' "${VERIFY_REPORT}"
+        echo ""
+        echo "--------------------------------------------------------------------------"
+        echo " 3. VERSÕES DE SOFTWARE"
         echo "--------------------------------------------------------------------------"
         echo "git      : $(git --version 2>/dev/null || echo 'não instalado')"
         echo "nginx    : $(nginx -v 2>&1 || echo 'não instalado')"
@@ -582,18 +573,6 @@ step_8_generate_log() {
         echo "sqlite3  : $(sqlite3 --version 2>/dev/null || echo 'não instalado')"
         echo "python3  : $(python3 --version 2>/dev/null || echo 'não instalado')"
         echo "curl     : $(curl --version 2>/dev/null | head -n1 || echo 'não instalado')"
-        echo ""
-        echo "Bibliotecas Python (.venv):"
-        if [[ -x "${APP_DIR}/.venv/bin/pip" ]]; then
-            "${APP_DIR}/.venv/bin/pip" list 2>/dev/null || echo "Falha ao listar pacotes pip"
-        else
-            echo "Virtualenv não encontrado em ${APP_DIR}/.venv"
-        fi
-        echo ""
-        echo "--------------------------------------------------------------------------"
-        echo " 3. COMPARAÇÃO DE REQUISITOS OPNSERVER VS RECURSOS INSTALADOS (STEP 7)"
-        echo "--------------------------------------------------------------------------"
-        printf '%s' "${COMPARE_REPORT}"
         echo ""
         echo "--------------------------------------------------------------------------"
         echo " 4. LOG DETALHADO DA EXECUÇÃO"
@@ -603,66 +582,73 @@ step_8_generate_log() {
 
     chmod 0644 "${LOG_FILE}"
     rm -f "${DETAIL_LOG}"
-    log "Arquivo de log gerado em ${LOG_FILE}."
 }
 
 # ---------------------------------------------------------------------------
-# Execução sequencial dos STEPs 1 a 9
+# Execução sequencial oficial (1 a 9)
 # ---------------------------------------------------------------------------
-run_step 1 "Atualizar repositórios e verificar/instalar Git" step_1_prepare_git
-run_step 2 "Clonar repositório oficial em /opt/opnserver-latest/" step_2_clone_repo
-run_step 3 "Instalar Nginx, publicar /app e configurar porta 8001" step_3_setup_nginx_frontend
-run_step 4 "Gerar certificado SSL autoassinado e ativar HTTPS (:8001)" step_4_setup_ssl
-run_step 5 "Instalar SQLite, usuários/grupos e aplicar schema inicial" step_5_setup_sqlite_users
-run_step 6 "Implantar backend FastAPI em produção (127.0.0.1:8000)" step_6_setup_backend
-run_step 7 "Comparar requisitos do OPNServer com recursos instalados" step_7_verify_requirements
+run_step 1 "Instalação de dependências (Git, Nginx, Python e SQLite)" step_1_install_dependencies
+run_step 2 "Clonagem e preparação do projeto" step_2_clone_project
+run_step 3 "Configuração do webserver (SSL, arquivos e permissões)" step_3_configure_webserver
+run_step 4 "Configurações de rede (porta 8001 HTTPS e 8000 API interna)" step_4_configure_network
+run_step 5 "Preparação do banco de dados SQLite (tabelas e ajustes)" step_5_prepare_database
+run_step 6 "API e Painel Web (FastAPI conectado ao frontend)" step_6_setup_api_and_panel
+run_step 7 "Criação do usuário administrador local (administrator)" step_7_create_local_admin
 
-STEP_NAME[8]="Gerar log de instalação em /opt/opnserver-latest/log.txt"
-if step_8_generate_log; then
+STEP_NAME[8]="Registro de log em ${LOG_FILE}"
+if step_8_write_log; then
     STEP_STATUS[8]="OK"
 else
     STEP_STATUS[8]="ERRO"
     HAS_ERROR=1
-    printf '[ERRO] Falha ao gerar %s. REVISE STEP 8.\n' "${LOG_FILE}" >&2
+    printf '[ERRO] Falha ao gravar o log em %s.\n' "${LOG_FILE}" >&2
 fi
 
 # ===========================================================================
-# STEP 9: Exibir resultado final no terminal do usuário
+# STEP 9: Resumo na tela e status da instalação
 # ===========================================================================
 FINAL_IP="${SERVER_IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
 [[ -n "${FINAL_IP}" ]] || FINAL_IP="127.0.0.1"
 
 echo ""
 echo "=========================================================================="
+echo " RESUMO DA INSTALAÇÃO — OPNServer"
+echo "=========================================================================="
+for s in 1 2 3 4 5 6 7 8; do
+    printf '  STEP %d [%-7s] %s\n' "${s}" "${STEP_STATUS[${s}]:-NAO EXEC}" "${STEP_NAME[${s}]:-}"
+done
+echo "--------------------------------------------------------------------------"
+
 if [[ "${HAS_ERROR}" -ne 0 ]]; then
-    echo " STATUS FINAL: ERRO"
-    echo "--------------------------------------------------------------------------"
-    echo " Ocorreram falhas durante a instalação do OPNServer."
+    echo " STATUS FINAL : ERRO"
+    echo " Ocorreram falhas durante a instalação. Verifique os passos com [ERRO]:"
     for s in 1 2 3 4 5 6 7 8; do
         if [[ "${STEP_STATUS[${s}]:-}" == "ERRO" ]]; then
-            echo "   -> REVISE STEP ${s}: ${STEP_NAME[${s}]:-}"
+            echo "   -> Problema no STEP ${s}: ${STEP_NAME[${s}]:-}"
         fi
     done
-    echo ""
-    echo " Consulte o log completo para diagnóstico:"
-    echo "   ${LOG_FILE}"
+    echo " Revise o log completo em: ${LOG_FILE}"
     echo "=========================================================================="
     exit 1
 elif [[ "${HAS_WARNING}" -ne 0 ]]; then
-    echo " STATUS FINAL: ATENCAO"
-    echo "--------------------------------------------------------------------------"
-    echo " A instalação foi concluída, mas há avisos que devem ser verificados."
-    echo " Acesse: https://${FINAL_IP}:${HTTPS_PORT}"
-    echo " Consulte o log completo em:"
-    echo "   ${LOG_FILE}"
+    echo " STATUS FINAL : ATENCAO (revise o log para verificar os avisos)"
+    for s in 1 2 3 4 5 6 7 8; do
+        if [[ "${STEP_STATUS[${s}]:-}" == "ATENCAO" ]]; then
+            echo "   -> Atenção no STEP ${s}: ${STEP_NAME[${s}]:-}"
+        fi
+    done
+    echo " Painel Web   : https://${FINAL_IP}:${HTTPS_PORT}"
+    echo " API Interna  : http://${LISTEN_HOST}:${LISTEN_PORT}"
+    echo " Usuário      : ${LOCAL_ADMIN_USER} (senha inicial: ${LOCAL_ADMIN_PASS})"
+    echo " Log completo : ${LOG_FILE}"
     echo "=========================================================================="
     exit 0
 else
-    echo " STATUS FINAL: SUCESSO"
-    echo "--------------------------------------------------------------------------"
-    echo " OPNServer instalado e pronto para produção!"
-    echo " Acesso HTTPS : https://${FINAL_IP}:${HTTPS_PORT}"
-    echo " Backend API  : ${LISTEN_HOST}:${LISTEN_PORT} (via Nginx /api/)"
+    echo " STATUS FINAL : SUCESSO"
+    echo " OPNServer instalado e validado com sucesso!"
+    echo " Painel Web   : https://${FINAL_IP}:${HTTPS_PORT}"
+    echo " API Interna  : http://${LISTEN_HOST}:${LISTEN_PORT} (via Nginx /api/)"
+    echo " Usuário      : ${LOCAL_ADMIN_USER} (senha inicial: ${LOCAL_ADMIN_PASS})"
     echo " Log completo : ${LOG_FILE}"
     echo "=========================================================================="
     exit 0
