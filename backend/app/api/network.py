@@ -5,12 +5,17 @@ import json
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from app.core.linux_telemetry import _run_cmd
+from app.core.security import require_active_session
 
-router = APIRouter(prefix="/network", tags=["network"])
+router = APIRouter(
+    prefix="/network",
+    tags=["network"],
+    dependencies=[Depends(require_active_session)],
+)
 
 
 def _prefix_to_netmask(prefix_len: int) -> str:

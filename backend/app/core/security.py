@@ -9,7 +9,7 @@ import secrets
 import time
 from typing import Any
 
-from fastapi import HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, status
 
 SESSION_COOKIE_NAME = "opnserver_session"
 SESSION_TTL_SECONDS = 8 * 60 * 60
@@ -32,11 +32,18 @@ def _b64url_decode(data: str) -> bytes:
     return base64.urlsafe_b64decode(data + padding)
 
 
-def create_session_token(username: str, groups: list[str]) -> str:
+def create_session_token(
+    username: str,
+    groups: list[str],
+    auth_mode: str = "local",
+    must_change_password: bool = False,
+) -> str:
     """Cria um token de sessão assinado com HMAC-SHA256 e expiração."""
     payload = {
         "sub": username,
         "groups": groups,
+        "authMode": auth_mode,
+        "mustChangePassword": must_change_password,
         "iat": int(time.time()),
         "exp": int(time.time()) + SESSION_TTL_SECONDS,
     }
@@ -88,5 +95,17 @@ def get_current_session(request: Request) -> dict[str, Any]:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Sessão ausente ou expirada. Faça login novamente.",
+        )
+    return session
+
+
+def require_active_session(
+    session: dict[str, Any] = Depends(get_current_session),
+) -> dict[str, Any]:
+    """Exige sessão autenticada e bloqueia acesso até a troca da senha inicial."""
+    if session.get("mustChangePassword"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="É obrigatório alterar a senha inicial antes de acessar o painel.",
         )
     return session

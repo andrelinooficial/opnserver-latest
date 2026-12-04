@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from app.core.linux_telemetry import (
     get_cpu_metrics,
@@ -14,8 +14,13 @@ from app.core.linux_telemetry import (
     get_services_status,
     get_top_processes,
 )
+from app.core.security import require_active_session
 
-router = APIRouter(prefix="/monitoring", tags=["monitoring"])
+router = APIRouter(
+    prefix="/monitoring",
+    tags=["monitoring"],
+    dependencies=[Depends(require_active_session)],
+)
 
 
 @router.get("/overview")

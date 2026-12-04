@@ -3,6 +3,8 @@ import { apiRequest } from './apiClient';
 export interface AuthSessionResponse {
   username: string;
   groups: string[];
+  authMode?: 'local' | 'samba_ad';
+  mustChangePassword?: boolean;
   adProvisioned: boolean;
   initialPasswordChanged: boolean;
   domainName: string | null;
@@ -17,6 +19,12 @@ export interface ProvisioningStatusResponse {
 export interface ChangePasswordPayload {
   currentPassword: string;
   newPassword: string;
+}
+
+export interface ChangePasswordResponse {
+  detail: string;
+  mustChangePassword?: boolean;
+  initialPasswordChanged?: boolean;
 }
 
 export function loginApi(username: string, password: string) {
@@ -41,7 +49,7 @@ export function fetchProvisioningStatusApi() {
 }
 
 export function changeAdministratorPasswordApi(payload: ChangePasswordPayload) {
-  return apiRequest<{ detail: string }>('/auth/change-password', {
+  return apiRequest<ChangePasswordResponse>('/auth/change-password', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

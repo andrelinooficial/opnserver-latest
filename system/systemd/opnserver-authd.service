@@ -1,0 +1,20 @@
+[Unit]
+Description=OPNServer Local PAM Authentication Daemon
+Before=opnserver-backend.service
+
+[Service]
+Type=simple
+User=root
+Group=dbopnserver
+RuntimeDirectory=opnserver-auth
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 /usr/local/libexec/opnserver-authd.py
+Restart=on-failure
+RestartSec=2
+
+PrivateTmp=yes
+ProtectHome=yes
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_CHOWN CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE
+
+[Install]
+WantedBy=multi-user.target

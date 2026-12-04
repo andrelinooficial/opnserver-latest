@@ -3,10 +3,12 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import {
+  changeAdministratorPasswordApi,
   fetchCurrentSessionApi,
   fetchProvisioningStatusApi,
   loginApi,
@@ -16,6 +18,8 @@ import {
 export interface AuthSession {
   username: string;
   groups: string[];
+  authMode?: 'local' | 'samba_ad';
+  mustChangePassword?: boolean;
   adProvisioned: boolean;
   initialPasswordChanged: boolean;
   domainName: string | null;
@@ -24,8 +28,10 @@ export interface AuthSession {
 interface AuthContextValue {
   session: AuthSession | null;
   isAuthenticated: boolean;
+  mustChangePassword: boolean;
   isEnteringDesktop: boolean;
   login: (username: string, password: string) => Promise<void>;
+  completeInitialPasswordChange: (newPassword: string) => Promise<void>;
   logout: () => void;
   refreshProvisioningStatus: () => Promise<void>;
 }
@@ -64,6 +70,8 @@ function saveStoredSession(nextSession: AuthSession | null) {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<AuthSession | null>(loadStoredSession);
   const [isEnteringDesktop, setIsEnteringDesktop] = useState(false);
+  // Mantém a senha atual em memória apenas durante o fluxo obrigatório de troca inicial na LoginPage
+  const pendingCurrentPasswordRef = useRef<string>('');
 
   useEffect(() => {
     let cancelled = false;
@@ -75,7 +83,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           saveStoredSession(remote);
         }
       } catch {
-        // Mantém sessão local em dev se backend ainda não tiver cookie/rota ativa
+        if (!cancelled) {
+          setSession(null);
+          saveStoredSession(null);
+        }
       }
     }
     if (session) {
@@ -86,47 +97,62 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const login = useCallback(async (username: string, password: string) => {
-    let resolvedSession: AuthSession;
-    try {
-      resolvedSession = await loginApi(username, password);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (
-        msg.includes('incorretos') ||
-        msg.includes('401') ||
-        msg.includes('501')
-      ) {
-        throw err;
-      }
-
-      // Fallback local apenas quando o backend ainda está offline em dev
-      const normalizedUser = username.trim().toLowerCase();
-      if (normalizedUser !== 'administrator' || password !== 'opnserver') {
-        throw new Error('Usuário ou senha incorretos.');
-      }
-
-      resolvedSession = {
-        username: 'Administrator',
-        groups: ['Domain Admins'],
-        adProvisioned: false,
-        initialPasswordChanged: false,
-        domainName: null,
-      };
-    }
-
+  const enterDesktop = useCallback(async () => {
     setIsEnteringDesktop(true);
-    setSession(resolvedSession);
-    saveStoredSession(resolvedSession);
     await new Promise<void>((resolve) => {
       window.setTimeout(() => {
         setIsEnteringDesktop(false);
         resolve();
-      }, 3500);
+      }, 2500);
     });
   }, []);
 
+  const login = useCallback(
+    async (username: string, password: string) => {
+      const resolvedSession = await loginApi(username, password);
+      setSession(resolvedSession);
+      saveStoredSession(resolvedSession);
+
+      if (resolvedSession.mustChangePassword) {
+        pendingCurrentPasswordRef.current = password;
+        return;
+      }
+
+      pendingCurrentPasswordRef.current = '';
+      await enterDesktop();
+    },
+    [enterDesktop]
+  );
+
+  const completeInitialPasswordChange = useCallback(
+    async (newPassword: string) => {
+      const currentPassword = pendingCurrentPasswordRef.current || 'opnserver';
+      const res = await changeAdministratorPasswordApi({
+        currentPassword,
+        newPassword,
+      });
+      pendingCurrentPasswordRef.current = '';
+
+      setSession((prev) => {
+        if (!prev) {
+          return prev;
+        }
+        const updated: AuthSession = {
+          ...prev,
+          mustChangePassword: Boolean(res.mustChangePassword ?? false),
+          initialPasswordChanged: Boolean(res.initialPasswordChanged ?? true),
+        };
+        saveStoredSession(updated);
+        return updated;
+      });
+
+      await enterDesktop();
+    },
+    [enterDesktop]
+  );
+
   const logout = useCallback(() => {
+    pendingCurrentPasswordRef.current = '';
     void logoutApi().catch(() => {
       // Ignora erro de rede ao encerrar sessão local
     });
@@ -163,8 +189,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         session,
         isAuthenticated: Boolean(session),
+        mustChangePassword: Boolean(session?.mustChangePassword),
         isEnteringDesktop,
         login,
+        completeInitialPasswordChange,
         logout,
         refreshProvisioningStatus,
       }}

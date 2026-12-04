@@ -451,19 +451,32 @@ step_6_setup_api_and_panel() {
     chmod -R o-rwx "${APP_DIR}"
 
     install -d -o root -g "${DB_GROUP}" -m 0750 "${ENV_DIR}"
+    local session_secret
+    session_secret="$(openssl rand -hex 32)"
     cat > "${ENV_FILE}" <<EOF
 OPNSERVER_DB_PATH=${DB_FILE}
 OPNSERVER_HOST=${LISTEN_HOST}
 OPNSERVER_PORT=${LISTEN_PORT}
+OPNSERVER_SESSION_SECRET=${session_secret}
 EOF
     chown root:"${DB_GROUP}" "${ENV_FILE}"
     chmod 0640 "${ENV_FILE}"
+
+    if [[ -f "${REPO_DIR}/system/permissions/opnserver-authd.py" && -f "${REPO_DIR}/system/systemd/opnserver-authd.service" ]]; then
+        log "Instalando daemon de autenticação PAM restrito (opnserver-authd)..."
+        install -d -o root -g root -m 0755 "/usr/local/libexec"
+        install -o root -g root -m 0750 "${REPO_DIR}/system/permissions/opnserver-authd.py" "/usr/local/libexec/opnserver-authd.py"
+        install -o root -g root -m 0644 "${REPO_DIR}/system/systemd/opnserver-authd.service" "/etc/systemd/system/opnserver-authd.service"
+        systemctl daemon-reload
+        systemctl enable opnserver-authd.service
+        systemctl restart opnserver-authd.service
+    fi
 
     log "Configurando serviço systemd (${SERVICE_NAME})..."
     cat > "${SERVICE_FILE}" <<EOF
 [Unit]
 Description=OPNServer FastAPI Backend
-After=network.target
+After=network.target opnserver-authd.service
 
 [Service]
 Type=simple

@@ -1,13 +1,9 @@
 from __future__ import annotations
 
-import hmac
-import os
-import re
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -17,7 +13,18 @@ from app.core.security import (
     create_session_token,
     get_current_session,
 )
-from app.models.settings import AuditLog
+from app.services.auth_service import (
+    authenticate_samba_ad,
+    change_local_admin_password,
+    check_rate_limit,
+    clear_failed_attempts,
+    parse_login_identity,
+    read_provisioning_state,
+    record_auth_audit,
+    register_failed_attempt,
+    validate_local_account_eligibility,
+    verify_local_admin_password,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -32,93 +39,11 @@ class ChangePasswordRequest(BaseModel):
     newPassword: str = Field(min_length=8, max_length=256)
 
 
-def _read_provisioning_state(db: Session) -> dict[str, Any]:
-    """Lê o estado de provisionamento do Samba AD e status da senha inicial."""
-    row = db.execute(
-        text(
-            "SELECT ad_provisioned, initial_password_changed, domain_name "
-            "FROM provisioning_state WHERE id = 1"
-        )
-    ).first()
-    if row is None:
-        return {
-            "adProvisioned": False,
-            "initialPasswordChanged": False,
-            "domainName": None,
-        }
-    return {
-        "adProvisioned": bool(row[0]),
-        "initialPasswordChanged": bool(row[1]),
-        "domainName": str(row[2]) if row[2] else None,
-    }
-
-
-def _record_auth_audit(
-    db: Session,
-    username: str,
-    operation: str,
-    result: str,
-    request: Request,
-    details: str | None = None,
-) -> None:
-    """Registra evento de autenticação sem nunca armazenar senhas ou tokens."""
-    db.add(
-        AuditLog(
-            username=username or "unknown",
-            module="auth",
-            operation=operation,
-            target=username or None,
-            result=result,
-            details_json=details,
-            source_ip=request.client.host if request.client else None,
-        )
-    )
-    db.commit()
-
-
-def _authenticate_samba_ad(username: str, password: str, domain_name: str | None) -> list[str]:
-    """Ponto de integração futura com Samba 4 AD DC (LDAPS / Kerberos / PAM)."""
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail=(
-            f"Samba 4 AD DC ({domain_name or 'domínio'}) marcado como provisionado, "
-            "mas o conector LDAPS/Kerberos ainda não foi ativado neste ambiente."
-        ),
-    )
-
-
-@router.post("/login")
-def login(
-    payload: LoginRequest,
+def _set_session_cookie(
     request: Request,
     response: Response,
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    """Autentica o usuário e emite cookie HttpOnly assinado (sem bloquear acesso por troca inicial)."""
-    normalized_user = payload.username.strip()
-    prov = _read_provisioning_state(db)
-
-    if prov["adProvisioned"]:
-        groups = _authenticate_samba_ad(
-            normalized_user, payload.password, prov["domainName"]
-        )
-        canonical_user = normalized_user
-    else:
-        bootstrap_password = (
-            os.environ.get("OPNSERVER_BOOTSTRAP_PASSWORD", "").strip() or "opnserver"
-        )
-        valid_user = hmac.compare_digest(normalized_user.lower(), "administrator")
-        valid_pass = hmac.compare_digest(payload.password, bootstrap_password)
-        if not (valid_user and valid_pass):
-            _record_auth_audit(db, normalized_user, "login", "denied", request)
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Usuário ou senha incorretos.",
-            )
-        canonical_user = "Administrator"
-        groups = ["Domain Admins"]
-
-    token = create_session_token(canonical_user, groups)
+    token: str,
+) -> None:
     is_https = request.url.scheme == "https" or (
         request.headers.get("x-forwarded-proto", "").lower() == "https"
     )
@@ -132,11 +57,58 @@ def login(
         path="/",
     )
 
-    _record_auth_audit(db, canonical_user, "login", "success", request)
+
+@router.post("/login")
+def login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Autentica o usuário (`.\\administrator` local via PAM ou conta Samba AD) e emite cookie HttpOnly."""
+    prov = read_provisioning_state(db)
+    identity = parse_login_identity(payload.username, bool(prov["adProvisioned"]))
+
+    check_rate_limit(request, identity.username)
+
+    if identity.auth_mode == "local":
+        validate_local_account_eligibility(identity, db, request)
+        if not verify_local_admin_password(payload.password):
+            register_failed_attempt(request, identity.username)
+            record_auth_audit(db, ".\\administrator", "login", "denied", request)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Usuário ou senha incorretos.",
+            )
+        canonical_user = ".\\administrator"
+        groups = ["Local Admins"]
+        must_change_password = not bool(prov["initialPasswordChanged"])
+    else:
+        groups = authenticate_samba_ad(
+            identity.username,
+            payload.password,
+            prov["domainName"] if isinstance(prov["domainName"], str) else None,
+            db,
+            request,
+        )
+        canonical_user = identity.username
+        must_change_password = False
+
+    clear_failed_attempts(request, identity.username)
+    token = create_session_token(
+        canonical_user,
+        groups,
+        auth_mode=identity.auth_mode,
+        must_change_password=must_change_password,
+    )
+    _set_session_cookie(request, response, token)
+    record_auth_audit(db, canonical_user, "login", "success", request)
 
     return {
         "username": canonical_user,
         "groups": groups,
+        "authMode": identity.auth_mode,
+        "mustChangePassword": must_change_password,
         "adProvisioned": prov["adProvisioned"],
         "initialPasswordChanged": prov["initialPasswordChanged"],
         "domainName": prov["domainName"],
@@ -149,10 +121,16 @@ def get_me(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Retorna a sessão autenticada e o status atual do provisioning_state."""
-    prov = _read_provisioning_state(db)
+    prov = read_provisioning_state(db)
+    auth_mode = str(session.get("authMode") or "local")
+    must_change = (
+        auth_mode == "local" and not bool(prov["initialPasswordChanged"])
+    ) or bool(session.get("mustChangePassword"))
     return {
         "username": str(session["sub"]),
         "groups": list(session.get("groups", [])),
+        "authMode": auth_mode,
+        "mustChangePassword": must_change,
         "adProvisioned": prov["adProvisioned"],
         "initialPasswordChanged": prov["initialPasswordChanged"],
         "domainName": prov["domainName"],
@@ -164,9 +142,9 @@ def get_provisioning_status(
     session: dict[str, Any] = Depends(get_current_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Retorna o status de provisionamento do Samba AD para controle do alerta periódico."""
+    """Retorna o status de provisionamento do Samba AD para controle de troca de senha."""
     _ = session
-    return _read_provisioning_state(db)
+    return read_provisioning_state(db)
 
 
 @router.post("/logout")
@@ -177,55 +155,45 @@ def logout(
 ) -> dict[str, str]:
     """Encerra a sessão removendo o cookie HttpOnly."""
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
-    _record_auth_audit(db, "Administrator", "logout", "success", request)
+    record_auth_audit(db, ".\\administrator", "logout", "success", request)
     return {"detail": "Sessão encerrada."}
 
 
 @router.post("/change-password")
-def change_administrator_password(
+def change_password(
     payload: ChangePasswordRequest,
     request: Request,
+    response: Response,
     session: dict[str, Any] = Depends(get_current_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Endpoint preparado para alteração segura da senha do Administrator no Samba 4 AD DC."""
+    """Altera a senha real do usuário autenticado (local `administrator` via PAM ou Samba AD)."""
     username = str(session["sub"])
-    prov = _read_provisioning_state(db)
+    auth_mode = str(session.get("authMode") or "local")
+    groups = list(session.get("groups", []))
 
-    if payload.newPassword == "opnserver":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A nova senha não pode ser igual à senha inicial padrão.",
-        )
-
-    has_upper = bool(re.search(r"[A-Z]", payload.newPassword))
-    has_lower = bool(re.search(r"[a-z]", payload.newPassword))
-    has_digit = bool(re.search(r"\d", payload.newPassword))
-    if not (has_upper and has_lower and has_digit):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A nova senha deve conter letras maiúsculas, minúsculas e números.",
-        )
-
-    if not prov["adProvisioned"]:
-        _record_auth_audit(
+    if auth_mode == "local":
+        change_local_admin_password(
+            payload.currentPassword,
+            payload.newPassword,
             db,
-            username,
-            "change_password_pending_samba",
-            "denied",
             request,
         )
-        raise HTTPException(
-            status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail=(
-                "O Samba 4 AD DC ainda não foi provisionado neste servidor. "
-                "Assim que o Samba 4 for instalado e provisionado, a alteração de senha "
-                "será aplicada diretamente no diretório AD com segurança."
-            ),
+        new_token = create_session_token(
+            username,
+            groups,
+            auth_mode="local",
+            must_change_password=False,
         )
+        _set_session_cookie(request, response, new_token)
+        prov = read_provisioning_state(db)
+        return {
+            "detail": "Senha do administrador local atualizada com sucesso no Ubuntu Server.",
+            "mustChangePassword": False,
+            "initialPasswordChanged": prov["initialPasswordChanged"],
+        }
 
-    # Espaço reservado para execução segura via helper privilegiado / LDAPS (sem shell=True)
     raise HTTPException(
         status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Conector de alteração de senha no Samba 4 AD DC aguardando ativação no servidor.",
+        detail="Alteração de senha para contas do Samba 4 AD DC será habilitada no módulo Active Directory.",
     )

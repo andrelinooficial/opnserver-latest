@@ -14,7 +14,11 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import SESSION_COOKIE_NAME, verify_session_token
+from app.core.security import (
+    SESSION_COOKIE_NAME,
+    require_active_session,
+    verify_session_token,
+)
 from app.models.settings import AppSetting, AuditLog, UserPreference
 from app.schemas.preferences import UserPreferenceOut, UserPreferenceUpdate
 
@@ -64,7 +68,11 @@ def _set_app_setting(
         row.updated_by = updated_by
 
 
-@router.get("/preferences", response_model=UserPreferenceOut)
+@router.get(
+    "/preferences",
+    response_model=UserPreferenceOut,
+    dependencies=[Depends(require_active_session)],
+)
 def get_preferences(
     request: Request,
     username: str = "Administrator",
@@ -98,7 +106,11 @@ def get_preferences(
     )
 
 
-@router.put("/preferences", response_model=UserPreferenceOut)
+@router.put(
+    "/preferences",
+    response_model=UserPreferenceOut,
+    dependencies=[Depends(require_active_session)],
+)
 def update_preferences(
     payload: UserPreferenceUpdate,
     request: Request,
@@ -174,7 +186,10 @@ class StartMenuStyleUpdate(BaseModel):
     startMenuStyle: Literal["standard", "minimal"]
 
 
-@router.put("/appearance/start-menu")
+@router.put(
+    "/appearance/start-menu",
+    dependencies=[Depends(require_active_session)],
+)
 def update_start_menu_style(
     payload: StartMenuStyleUpdate,
     request: Request,
@@ -208,7 +223,10 @@ class WatermarkUpdate(BaseModel):
     showWatermark: bool
 
 
-@router.put("/appearance/watermark")
+@router.put(
+    "/appearance/watermark",
+    dependencies=[Depends(require_active_session)],
+)
 def update_watermark_setting(
     payload: WatermarkUpdate,
     request: Request,
@@ -242,7 +260,10 @@ class LockWallpaperUpdate(BaseModel):
     wallpaper_url: str = Field(min_length=1, max_length=255)
 
 
-@router.put("/appearance/lock-wallpaper")
+@router.put(
+    "/appearance/lock-wallpaper",
+    dependencies=[Depends(require_active_session)],
+)
 def update_lock_wallpaper(
     payload: LockWallpaperUpdate,
     request: Request,
@@ -272,7 +293,10 @@ class WallpaperUploadPayload(BaseModel):
     dataUrl: str = Field(min_length=32)
 
 
-@router.post("/wallpapers/upload")
+@router.post(
+    "/wallpapers/upload",
+    dependencies=[Depends(require_active_session)],
+)
 def upload_wallpaper(
     payload: WallpaperUploadPayload,
     request: Request,
@@ -376,7 +400,10 @@ _PROTECTED_SYSTEM_WALLPAPERS = {
 }
 
 
-@router.get("/wallpapers")
+@router.get(
+    "/wallpapers",
+    dependencies=[Depends(require_active_session)],
+)
 def list_uploaded_wallpapers() -> list[dict[str, str]]:
     """Lista apenas imagens personalizadas enviadas em /var/lib/opnserver/wallpapers/."""
     wp_dir = _wallpapers_dir()
@@ -394,7 +421,10 @@ def list_uploaded_wallpapers() -> list[dict[str, str]]:
     return items
 
 
-@router.delete("/wallpapers/{filename}")
+@router.delete(
+    "/wallpapers/{filename}",
+    dependencies=[Depends(require_active_session)],
+)
 def delete_uploaded_wallpaper(
     filename: str,
     request: Request,

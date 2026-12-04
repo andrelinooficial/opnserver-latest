@@ -291,12 +291,22 @@ const useStyles = makeStyles({
 
 export function LoginPage() {
   const styles = useStyles();
-  const { login, isEnteringDesktop, session } = useAuth();
+  const {
+    login,
+    completeInitialPasswordChange,
+    logout,
+    mustChangePassword,
+    isEnteringDesktop,
+    session,
+  } = useAuth();
 
   const [otherUserMode, setOtherUserMode] = useState(false);
-  const [username, setUsername] = useState('Administrator');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
@@ -356,10 +366,33 @@ export function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await login(otherUserMode ? username : 'Administrator', password);
+      await login(otherUserMode ? username : '.\\administrator', password);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : 'Falha ao autenticar no sistema.'
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleInitialPasswordSubmit(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    if (newPassword.length < 8) {
+      setError('A nova senha deve ter pelo menos 8 caracteres.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setError('A confirmação da senha não confere.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await completeInitialPasswordChange(newPassword);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Falha ao atualizar a senha.'
       );
     } finally {
       setSubmitting(false);
@@ -380,10 +413,12 @@ export function LoginPage() {
 
         <Text className={styles.userTitle}>
           {isEnteringDesktop
-            ? session?.username ?? 'Administrator'
+            ? session?.username ?? '.\\administrator'
+            : mustChangePassword
+            ? 'Alterar senha inicial'
             : otherUserMode
             ? 'Outro usuário'
-            : 'Administrator'}
+            : '.\\administrator'}
         </Text>
 
         {isEnteringDesktop ? (
@@ -405,6 +440,85 @@ export function LoginPage() {
               Bem-vindo
             </Text>
           </div>
+        ) : mustChangePassword ? (
+          <form
+            className={styles.form}
+            onSubmit={(e) => void handleInitialPasswordSubmit(e)}
+          >
+            <Text
+              size={200}
+              style={{
+                color: 'rgba(255, 255, 255, 0.88)',
+                textAlign: 'center',
+                lineHeight: '1.4',
+              }}
+            >
+              Por segurança, defina uma nova senha forte para{' '}
+              <strong>{session?.username ?? '.\\administrator'}</strong> antes
+              de acessar o painel.
+            </Text>
+
+            <div className={styles.inputBox}>
+              <input
+                type={showNewPassword ? 'text' : 'password'}
+                className={styles.inputField}
+                placeholder="Nova senha (mín. 8 caracteres)"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                autoFocus
+              />
+              <button
+                type="button"
+                className={styles.iconButton}
+                aria-label={showNewPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                onClick={() => setShowNewPassword((prev) => !prev)}
+              >
+                {showNewPassword ? <EyeOff20Regular /> : <Eye20Regular />}
+              </button>
+            </div>
+
+            <div className={styles.inputBox}>
+              <input
+                type={showNewPassword ? 'text' : 'password'}
+                className={styles.inputField}
+                placeholder="Confirmar nova senha"
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+              />
+              <button
+                type="submit"
+                className={styles.iconButton}
+                aria-label="Confirmar nova senha"
+                disabled={submitting}
+              >
+                <ArrowRight20Regular />
+              </button>
+            </div>
+
+            {error && (
+              <Text size={200} className={styles.errorText}>
+                {error}
+              </Text>
+            )}
+
+            <Text size={100} className={styles.hintText}>
+              Use letras maiúsculas, minúsculas e números.
+            </Text>
+
+            <Button
+              type="button"
+              appearance="subtle"
+              style={{ color: 'rgba(255, 255, 255, 0.85)' }}
+              onClick={() => {
+                setNewPassword('');
+                setConfirmNewPassword('');
+                setError(null);
+                logout();
+              }}
+            >
+              Cancelar e voltar
+            </Button>
+          </form>
         ) : (
           <form className={styles.form} onSubmit={(e) => void handleSubmit(e)}>
             {otherUserMode && (
@@ -412,7 +526,7 @@ export function LoginPage() {
                 <input
                   type="text"
                   className={styles.inputField}
-                  placeholder="Nome de usuário"
+                  placeholder="Ex.: .\\administrator ou usuario@dominio"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   autoFocus
@@ -454,7 +568,7 @@ export function LoginPage() {
             )}
 
             <Text size={100} className={styles.hintText}>
-              Teste inicial: Administrator / opnserver
+              Conta local: .\administrator
             </Text>
           </form>
         )}

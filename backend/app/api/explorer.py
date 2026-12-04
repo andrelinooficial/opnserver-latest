@@ -7,12 +7,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.core.linux_telemetry import get_linux_disks, get_services_status
+from app.core.security import require_active_session
 
-router = APIRouter(prefix="/explorer", tags=["explorer"])
+router = APIRouter(
+    prefix="/explorer",
+    tags=["explorer"],
+    dependencies=[Depends(require_active_session)],
+)
 
 _AUTHORIZED_ROOTS = ["/", "/srv", "/opt/opnserver", "/var/lib/opnserver", "/etc/opnserver"]
 

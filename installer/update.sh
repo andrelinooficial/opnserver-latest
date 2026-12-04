@@ -340,13 +340,28 @@ step_5_update_backend() {
     if [[ ! -f "${ENV_FILE}" ]]; then
         warn "Arquivo ${ENV_FILE} não encontrado; criando configuração padrão de produção."
         install -d -o root -g "${DB_GROUP}" -m 0750 "/etc/opnserver"
+        local session_secret
+        session_secret="$(openssl rand -hex 32)"
         cat > "${ENV_FILE}" <<EOF
 OPNSERVER_DB_PATH=${DB_FILE}
 OPNSERVER_HOST=127.0.0.1
 OPNSERVER_PORT=8000
+OPNSERVER_SESSION_SECRET=${session_secret}
 EOF
         chown root:"${DB_GROUP}" "${ENV_FILE}"
         chmod 0640 "${ENV_FILE}"
+    elif ! grep -q '^OPNSERVER_SESSION_SECRET=' "${ENV_FILE}"; then
+        printf 'OPNSERVER_SESSION_SECRET=%s\n' "$(openssl rand -hex 32)" >> "${ENV_FILE}"
+    fi
+
+    if [[ -f "${REPO_DIR}/system/permissions/opnserver-authd.py" && -f "${REPO_DIR}/system/systemd/opnserver-authd.service" ]]; then
+        log "Atualizando daemon de autenticação PAM restrito (opnserver-authd)..."
+        install -d -o root -g root -m 0755 "/usr/local/libexec"
+        install -o root -g root -m 0750 "${REPO_DIR}/system/permissions/opnserver-authd.py" "/usr/local/libexec/opnserver-authd.py"
+        install -o root -g root -m 0644 "${REPO_DIR}/system/systemd/opnserver-authd.service" "/etc/systemd/system/opnserver-authd.service"
+        systemctl daemon-reload
+        systemctl enable opnserver-authd.service
+        systemctl restart opnserver-authd.service
     fi
 
     log "Reiniciando serviço ${SERVICE_NAME}..."

@@ -18,9 +18,14 @@ from app.core.linux_telemetry import (
     get_os_version,
     get_timezone_and_ntp,
 )
+from app.core.security import require_active_session
 from app.models.settings import AppSetting, UserPreference
 
-router = APIRouter(prefix="/system", tags=["system"])
+router = APIRouter(
+    prefix="/system",
+    tags=["system"],
+    dependencies=[Depends(require_active_session)],
+)
 
 
 @router.get("/info")
