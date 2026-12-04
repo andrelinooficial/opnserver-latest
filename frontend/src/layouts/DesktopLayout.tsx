@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Dialog,
@@ -29,6 +29,7 @@ import {
   DataTrending20Regular,
   Delete20Regular,
   Desktop20Regular,
+  Document24Regular,
   FolderAdd20Regular,
   FolderOpen20Regular,
   FullScreenMaximize20Regular,
@@ -37,14 +38,23 @@ import {
   Key20Regular,
   Pin20Regular,
   PinOff20Regular,
+  Rename20Regular,
   Settings20Regular,
   Warning20Filled,
 } from '@fluentui/react-icons';
 import { ModuleIcon } from '../components/ModuleIcon';
-import { NewFolderDialog } from '../components/NewFolderDialog';
 import { PersonalizationDialog } from '../components/PersonalizationDialog';
+import { Win11FolderIcon } from '../components/Win11FolderIcon';
 import type { ExplorerSection } from '../modules/explorer/ExplorerView';
-import { emptyTrash, listTrashEntries } from '../services/explorerService';
+import {
+  createExplorerFolder,
+  deleteExplorerEntry,
+  emptyTrash,
+  fetchUserFolder,
+  listTrashEntries,
+  renameExplorerEntry,
+  type ExplorerEntry,
+} from '../services/explorerService';
 import { StartMenu } from '../components/StartMenu';
 import { ModuleWindow } from '../components/ModuleWindow';
 import { OPN_MODULES, type OpnModuleId } from '../modules/registry';
@@ -53,10 +63,13 @@ import { fetchNetworkInterfaces } from '../services/networkService';
 import { fetchAppearanceSettings } from '../services/systemService';
 import { useAuth } from '../hooks/useAuth';
 import {
+  findNearestFreeCell,
+  getGridBounds,
   gridToPixels,
   pixelsToGrid,
   resolveDesktopPositions,
   useDesktopState,
+  type GridPosition,
 } from '../hooks/useDesktopState';
 
 interface DragState {
@@ -156,6 +169,31 @@ const useStyles = makeStyles({
     textShadow: '0 1px 2px rgba(255, 255, 255, 0.85)',
     wordBreak: 'break-word',
     pointerEvents: 'none',
+  },
+  desktopRenameTextarea: {
+    width: '100%',
+    minWidth: '0',
+    maxWidth: '100%',
+    boxSizing: 'border-box',
+    fontSize: '12px',
+    fontFamily: 'inherit',
+    color: '#111827',
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #0078D4',
+    borderRadius: '2px',
+    padding: '1px 3px',
+    outline: 'none',
+    textAlign: 'center',
+    lineHeight: '1.25',
+    resize: 'none',
+    overflow: 'hidden',
+    wordBreak: 'break-word',
+    overflowWrap: 'anywhere',
+    display: 'block',
+    '::selection': {
+      backgroundColor: '#0078D4',
+      color: '#FFFFFF',
+    },
   },
   taskbar: {
     height: '42px',
@@ -362,7 +400,45 @@ export function DesktopLayout() {
   } | null>(null);
   const [desktopWallpaperDialogOpen, setDesktopWallpaperDialogOpen] =
     useState(false);
-  const [newFolderDialogOpen, setNewFolderDialogOpen] = useState(false);
+  const [desktopFolderPath, setDesktopFolderPath] = useState(
+    '/home/administrator/Área de Trabalho'
+  );
+  const [desktopEntries, setDesktopEntries] = useState<ExplorerEntry[]>([]);
+  const [selectedEntryPaths, setSelectedEntryPaths] = useState<string[]>([]);
+  const [desktopEntryPositions, setDesktopEntryPositions] = useState<
+    Record<string, GridPosition>
+  >(() => {
+    try {
+      const raw = window.localStorage.getItem(
+        'opnserver.desktop.entry_positions.v1'
+      );
+      return raw ? (JSON.parse(raw) as Record<string, GridPosition>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [entryRenameTarget, setEntryRenameTarget] =
+    useState<ExplorerEntry | null>(null);
+  const [entryRenameInput, setEntryRenameInput] = useState('');
+  const entryRenameInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const entryRenameLockRef = useRef(false);
+  const [pendingNewFolder, setPendingNewFolder] = useState<{
+    parentPath: string;
+    gridPos: GridPosition;
+  } | null>(null);
+  const [pendingNewFolderInput, setPendingNewFolderInput] = useState('');
+  const pendingNewFolderRef = useRef<HTMLTextAreaElement | null>(null);
+  const pendingNewFolderLockRef = useRef(false);
+  const [entryDragState, setEntryDragState] = useState<{
+    path: string;
+    startX: number;
+    startY: number;
+    currentX: number;
+    currentY: number;
+    offsetX: number;
+    offsetY: number;
+    isDragging: boolean;
+  } | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [serverIpSummary, setServerIpSummary] = useState<string>(
     'Consultando IP do servidor...'
@@ -787,9 +863,298 @@ export function DesktopLayout() {
   } | null>(null);
   const [explorerLaunchSection, setExplorerLaunchSection] = useState<{
     section: ExplorerSection;
+    path?: string;
     nonce: number;
   } | null>(null);
   const [trashHasItems, setTrashHasItems] = useState(false);
+
+  const loadDesktopFolderEntries = useCallback(async () => {
+    try {
+      const res = await fetchUserFolder('desktop', session?.username);
+      setDesktopFolderPath(res.currentPath);
+      setDesktopEntries(res.entries);
+    } catch {
+      // Ignore if backend is offline
+    }
+  }, [session?.username]);
+
+  useEffect(() => {
+    void loadDesktopFolderEntries();
+    const handleFsChanged = () => {
+      void loadDesktopFolderEntries();
+    };
+    window.addEventListener('opnserver:desktop-fs-changed', handleFsChanged);
+    return () =>
+      window.removeEventListener(
+        'opnserver:desktop-fs-changed',
+        handleFsChanged
+      );
+  }, [loadDesktopFolderEntries]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        'opnserver.desktop.entry_positions.v1',
+        JSON.stringify(desktopEntryPositions)
+      );
+    } catch {
+      // Ignore quota errors
+    }
+  }, [desktopEntryPositions]);
+
+  useEffect(() => {
+    if (!entryRenameTarget) return;
+    const timer = window.setTimeout(() => {
+      const input = entryRenameInputRef.current;
+      if (!input) return;
+      input.style.height = 'auto';
+      input.style.height = `${input.scrollHeight}px`;
+      input.focus();
+      if (!entryRenameTarget.isDirectory) {
+        const lastDot = entryRenameTarget.name.lastIndexOf('.');
+        if (lastDot > 0) {
+          input.setSelectionRange(0, lastDot);
+          return;
+        }
+      }
+      input.select();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [entryRenameTarget]);
+
+  useEffect(() => {
+    const input = entryRenameInputRef.current;
+    if (input) {
+      input.style.height = 'auto';
+      input.style.height = `${input.scrollHeight}px`;
+    }
+  }, [entryRenameInput]);
+
+  const commitDesktopEntryRename = useCallback(async () => {
+    if (entryRenameLockRef.current || !entryRenameTarget) return;
+    entryRenameLockRef.current = true;
+    const trimmed = entryRenameInput.trim();
+    if (!trimmed || trimmed === entryRenameTarget.name) {
+      setEntryRenameTarget(null);
+      return;
+    }
+    try {
+      const res = await renameExplorerEntry(entryRenameTarget.path, trimmed);
+      setDesktopEntryPositions((prev) => {
+        const existingPos = prev[entryRenameTarget.path];
+        if (!existingPos) return prev;
+        const next = { ...prev };
+        delete next[entryRenameTarget.path];
+        next[res.path] = existingPos;
+        return next;
+      });
+      setEntryRenameTarget(null);
+      await loadDesktopFolderEntries();
+      window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
+    } catch {
+      setEntryRenameTarget(null);
+    }
+  }, [entryRenameInput, entryRenameTarget, loadDesktopFolderEntries]);
+
+  const resolvedEntryPositions = useMemo(() => {
+    const { maxCol, maxRow } = getGridBounds(
+      workspaceSize.width,
+      workspaceSize.height
+    );
+    const occupied = new Set<string>(
+      Object.values(resolvedPositions)
+        .filter((pos): pos is GridPosition => Boolean(pos))
+        .map((pos) => `${pos.col}:${pos.row}`)
+    );
+    const resolved: Record<string, GridPosition> = {};
+    const deferred: ExplorerEntry[] = [];
+
+    for (const entry of desktopEntries) {
+      const saved = desktopEntryPositions[entry.path];
+      if (
+        saved &&
+        saved.col >= 0 &&
+        saved.col <= maxCol &&
+        saved.row >= 0 &&
+        saved.row <= maxRow &&
+        !occupied.has(`${saved.col}:${saved.row}`)
+      ) {
+        resolved[entry.path] = saved;
+        occupied.add(`${saved.col}:${saved.row}`);
+      } else {
+        deferred.push(entry);
+      }
+    }
+
+    for (const entry of deferred) {
+      const desired = desktopEntryPositions[entry.path] ?? { col: 1, row: 0 };
+      const free = findNearestFreeCell(desired, occupied, maxCol, maxRow);
+      resolved[entry.path] = free;
+      occupied.add(`${free.col}:${free.row}`);
+    }
+
+    return resolved;
+  }, [
+    desktopEntries,
+    desktopEntryPositions,
+    resolvedPositions,
+    workspaceSize.height,
+    workspaceSize.width,
+  ]);
+
+  useEffect(() => {
+    if (!pendingNewFolder) return;
+    const timer = window.setTimeout(() => {
+      const input = pendingNewFolderRef.current;
+      if (!input) return;
+      input.style.height = 'auto';
+      input.style.height = `${input.scrollHeight}px`;
+      input.focus();
+      input.select();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [pendingNewFolder]);
+
+  useEffect(() => {
+    const input = pendingNewFolderRef.current;
+    if (input) {
+      input.style.height = 'auto';
+      input.style.height = `${input.scrollHeight}px`;
+    }
+  }, [pendingNewFolderInput]);
+
+  const startInlineNewFolder = useCallback(
+    (clickX?: number, clickY?: number) => {
+      const existingNames = new Set(
+        desktopEntries.map((entry) => entry.name.toLowerCase())
+      );
+      let defaultName = 'Nova pasta';
+      let counter = 2;
+      while (existingNames.has(defaultName.toLowerCase())) {
+        defaultName = `Nova pasta (${counter})`;
+        counter += 1;
+      }
+
+      const { maxCol, maxRow } = getGridBounds(
+        workspaceSize.width,
+        workspaceSize.height
+      );
+      const occupied = new Set<string>([
+        ...Object.values(resolvedPositions)
+          .filter((pos): pos is GridPosition => Boolean(pos))
+          .map((pos) => `${pos.col}:${pos.row}`),
+        ...Object.values(resolvedEntryPositions).map(
+          (pos) => `${pos.col}:${pos.row}`
+        ),
+      ]);
+      const rect = workspaceRef.current?.getBoundingClientRect();
+      const desired =
+        typeof clickX === 'number' && typeof clickY === 'number' && rect
+          ? pixelsToGrid(
+              clickX - rect.left,
+              clickY - rect.top,
+              rect.width,
+              rect.height
+            )
+          : { col: 1, row: 0 };
+      const freePos = findNearestFreeCell(desired, occupied, maxCol, maxRow);
+
+      pendingNewFolderLockRef.current = false;
+      setSelectedIcons([]);
+      setSelectedEntryPaths([]);
+      setPendingNewFolder({ parentPath: desktopFolderPath, gridPos: freePos });
+      setPendingNewFolderInput(defaultName);
+    },
+    [
+      desktopEntries,
+      desktopFolderPath,
+      resolvedEntryPositions,
+      resolvedPositions,
+      workspaceSize.height,
+      workspaceSize.width,
+    ]
+  );
+
+  const commitInlineNewFolder = useCallback(async () => {
+    if (pendingNewFolderLockRef.current || !pendingNewFolder) return;
+    pendingNewFolderLockRef.current = true;
+    const trimmed = pendingNewFolderInput.trim();
+    if (!trimmed) {
+      setPendingNewFolder(null);
+      return;
+    }
+    try {
+      const created = await createExplorerFolder({
+        parentPath: pendingNewFolder.parentPath,
+        folderName: trimmed,
+      });
+      setDesktopEntryPositions((prev) => ({
+        ...prev,
+        [created.path]: pendingNewFolder.gridPos,
+      }));
+      setPendingNewFolder(null);
+      setSelectedEntryPaths([created.path]);
+      await loadDesktopFolderEntries();
+      window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
+    } catch {
+      setPendingNewFolder(null);
+    }
+  }, [
+    loadDesktopFolderEntries,
+    pendingNewFolder,
+    pendingNewFolderInput,
+  ]);
+
+  useEffect(() => {
+    if (!entryDragState) return;
+    function handlePointerMove(event: PointerEvent) {
+      const workspaceRect = workspaceRef.current?.getBoundingClientRect();
+      setEntryDragState((prev) => {
+        if (!prev) return null;
+        const deltaX = event.clientX - prev.startX;
+        const deltaY = event.clientY - prev.startY;
+        const movedEnough =
+          prev.isDragging || Math.hypot(deltaX, deltaY) >= DRAG_THRESHOLD_PX;
+        return {
+          ...prev,
+          currentX: workspaceRect
+            ? event.clientX - workspaceRect.left - prev.offsetX
+            : prev.currentX,
+          currentY: workspaceRect
+            ? event.clientY - workspaceRect.top - prev.offsetY
+            : prev.currentY,
+          isDragging: movedEnough,
+        };
+      });
+    }
+    function handlePointerUp() {
+      setEntryDragState((prev) => {
+        if (!prev) return null;
+        if (prev.isDragging && workspaceRef.current) {
+          const rect = workspaceRef.current.getBoundingClientRect();
+          const targetCell = pixelsToGrid(
+            prev.currentX,
+            prev.currentY,
+            rect.width,
+            rect.height
+          );
+          setDesktopEntryPositions((old) => ({
+            ...old,
+            [prev.path]: targetCell,
+          }));
+        }
+        return null;
+      });
+    }
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, [entryDragState !== null]);
 
   useEffect(() => {
     const syncTrash = () => {
@@ -934,6 +1299,7 @@ export function DesktopLayout() {
           const startX = event.clientX - workspaceRect.left;
           const startY = event.clientY - workspaceRect.top;
           setSelectedIcons([]);
+          setSelectedEntryPaths([]);
           setStartMenuOpen(false);
           setTaskbarMenuPos(null);
           setDesktopMenuPos(null);
@@ -994,6 +1360,7 @@ export function DesktopLayout() {
                     event.stopPropagation();
                     const buttonRect = event.currentTarget.getBoundingClientRect();
                     setSelectedIcons([shortcut.id]);
+                    setSelectedEntryPaths([]);
                     setStartMenuOpen(false);
                     setTaskbarMenuPos(null);
                     setDragState({
@@ -1112,6 +1479,219 @@ export function DesktopLayout() {
           );
         })}
 
+        {desktopEntries.map((entry) => {
+          const isBeingDragged =
+            entryDragState?.path === entry.path && entryDragState.isDragging;
+          const gridPos = resolvedEntryPositions[entry.path] ?? {
+            col: 1,
+            row: 0,
+          };
+          const coords = isBeingDragged
+            ? { x: entryDragState.currentX, y: entryDragState.currentY }
+            : gridToPixels(
+                gridPos,
+                workspaceSize.width,
+                workspaceSize.height
+              );
+          const isSelected = selectedEntryPaths.includes(entry.path);
+          const isRenaming = entryRenameTarget?.path === entry.path;
+
+          const openEntry = () => {
+            if (entry.isDirectory) {
+              setExplorerLaunchSection({
+                section: 'directory',
+                path: entry.path,
+                nonce: Date.now(),
+              });
+              handleOpenModule('explorer');
+            } else {
+              handleOpenModule('notepad', { filePath: entry.path });
+            }
+          };
+
+          return (
+            <Menu key={entry.path} openOnContext>
+              <MenuTrigger disableButtonEnhancement>
+                <button
+                  type="button"
+                  style={{
+                    left: `${coords.x}px`,
+                    top: `${coords.y}px`,
+                  }}
+                  className={`${styles.desktopShortcut} ${
+                    isSelected ? styles.desktopShortcutSelected : ''
+                  } ${isBeingDragged ? styles.desktopShortcutDragging : ''}`}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0 || isRenaming) return;
+                    event.stopPropagation();
+                    const buttonRect =
+                      event.currentTarget.getBoundingClientRect();
+                    setSelectedEntryPaths([entry.path]);
+                    setSelectedIcons([]);
+                    setStartMenuOpen(false);
+                    setTaskbarMenuPos(null);
+                    setEntryDragState({
+                      path: entry.path,
+                      startX: event.clientX,
+                      startY: event.clientY,
+                      currentX: coords.x,
+                      currentY: coords.y,
+                      offsetX: event.clientX - buttonRect.left,
+                      offsetY: event.clientY - buttonRect.top,
+                      isDragging: false,
+                    });
+                  }}
+                  onClick={(event) => event.stopPropagation()}
+                  onDoubleClick={(event) => {
+                    event.stopPropagation();
+                    if (!isRenaming) openEntry();
+                  }}
+                >
+                  {entry.isDirectory ? (
+                    <Win11FolderIcon size={38} />
+                  ) : (
+                    <Document24Regular
+                      style={{ width: '38px', height: '38px', color: '#E2E8F0' }}
+                    />
+                  )}
+                  {isRenaming ? (
+                    <textarea
+                      ref={entryRenameInputRef}
+                      rows={1}
+                      value={entryRenameInput}
+                      className={styles.desktopRenameTextarea}
+                      onChange={(event) =>
+                        setEntryRenameInput(
+                          event.target.value.replace(/[\r\n]+/g, '')
+                        )
+                      }
+                      onBlur={() => {
+                        void commitDesktopEntryRename();
+                      }}
+                      onClick={(event) => event.stopPropagation()}
+                      onDoubleClick={(event) => event.stopPropagation()}
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onContextMenu={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => {
+                        event.stopPropagation();
+                        if (event.key === 'Enter') {
+                          event.preventDefault();
+                          void commitDesktopEntryRename();
+                        } else if (event.key === 'Escape') {
+                          event.preventDefault();
+                          entryRenameLockRef.current = true;
+                          setEntryRenameTarget(null);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <span className={styles.shortcutLabel}>{entry.name}</span>
+                  )}
+                </button>
+              </MenuTrigger>
+              <MenuPopover>
+                <MenuList>
+                  <MenuItem
+                    icon={<FolderOpen20Regular />}
+                    onClick={openEntry}
+                  >
+                    Abrir
+                  </MenuItem>
+                  {!entry.protected && (
+                    <>
+                      <MenuDivider />
+                      <MenuItem
+                        icon={<Rename20Regular />}
+                        onClick={() => {
+                          entryRenameLockRef.current = false;
+                          setEntryRenameTarget(entry);
+                          setEntryRenameInput(entry.name);
+                        }}
+                      >
+                        Renomear
+                      </MenuItem>
+                      <MenuItem
+                        icon={<Delete20Regular />}
+                        onClick={() => {
+                          void deleteExplorerEntry(entry.path, false)
+                            .then(async () => {
+                              await loadDesktopFolderEntries();
+                              const trashRes = await listTrashEntries();
+                              setTrashHasItems(trashRes.items.length > 0);
+                              window.dispatchEvent(
+                                new CustomEvent('opnserver:trash-changed', {
+                                  detail: { count: trashRes.items.length },
+                                })
+                              );
+                              window.dispatchEvent(
+                                new CustomEvent('opnserver:desktop-fs-changed')
+                              );
+                            })
+                            .catch(() => {});
+                        }}
+                      >
+                        Excluir
+                      </MenuItem>
+                    </>
+                  )}
+                </MenuList>
+              </MenuPopover>
+            </Menu>
+          );
+        })}
+
+        {pendingNewFolder &&
+          (() => {
+            const coords = gridToPixels(
+              pendingNewFolder.gridPos,
+              workspaceSize.width,
+              workspaceSize.height
+            );
+            return (
+              <div
+                style={{
+                  left: `${coords.x}px`,
+                  top: `${coords.y}px`,
+                }}
+                className={`${styles.desktopShortcut} ${styles.desktopShortcutSelected}`}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => event.stopPropagation()}
+              >
+                <Win11FolderIcon size={38} />
+                <textarea
+                  ref={pendingNewFolderRef}
+                  rows={1}
+                  value={pendingNewFolderInput}
+                  className={styles.desktopRenameTextarea}
+                  onChange={(event) =>
+                    setPendingNewFolderInput(
+                      event.target.value.replace(/[\r\n]+/g, '')
+                    )
+                  }
+                  onBlur={() => {
+                    void commitInlineNewFolder();
+                  }}
+                  onClick={(event) => event.stopPropagation()}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onContextMenu={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => {
+                    event.stopPropagation();
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      void commitInlineNewFolder();
+                    } else if (event.key === 'Escape') {
+                      event.preventDefault();
+                      pendingNewFolderLockRef.current = true;
+                      setPendingNewFolder(null);
+                    }
+                  }}
+                />
+              </div>
+            );
+          })()}
+
         {selectionBox && (
           <div
             className={styles.selectionBox}
@@ -1211,6 +1791,7 @@ export function DesktopLayout() {
               onClick={() => {
                 setDesktopMenuPos(null);
                 void refreshDesktopState();
+                void loadDesktopFolderEntries();
               }}
             >
               Atualizar
@@ -1255,8 +1836,10 @@ export function DesktopLayout() {
             <MenuItem
               icon={<FolderAdd20Regular />}
               onClick={() => {
+                const menuX = desktopMenuPos.x;
+                const menuY = desktopMenuPos.y;
                 setDesktopMenuPos(null);
-                setNewFolderDialogOpen(true);
+                startInlineNewFolder(menuX, menuY);
               }}
             >
               Criar nova pasta
@@ -1583,12 +2166,6 @@ export function DesktopLayout() {
         mode="desktop-only"
         onClose={() => setDesktopWallpaperDialogOpen(false)}
         onDesktopWallpaperChanged={(nextUrl) => updateWallpaper(nextUrl)}
-      />
-
-      <NewFolderDialog
-        open={newFolderDialogOpen}
-        parentPath="/var/lib/opnserver"
-        onClose={() => setNewFolderDialogOpen(false)}
       />
     </div>
   );

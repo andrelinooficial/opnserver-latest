@@ -18,7 +18,11 @@ export interface ModuleRenderContext {
     launchParams?: { filePath?: string }
   ) => void;
   notepadLaunchFile?: { path: string; nonce: number } | null;
-  explorerLaunchSection?: { section: ExplorerSection; nonce: number } | null;
+  explorerLaunchSection?: {
+    section: ExplorerSection;
+    path?: string;
+    nonce: number;
+  } | null;
 }
 
 /**

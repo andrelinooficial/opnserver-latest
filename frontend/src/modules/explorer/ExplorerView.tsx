@@ -54,7 +54,6 @@ import {
   Settings20Regular,
   Share20Regular,
 } from '@fluentui/react-icons';
-import { NewFolderDialog } from '../../components/NewFolderDialog';
 import { ServiceStatusBadge } from '../../components/ServiceStatusBadge';
 import { Win11FolderIcon } from '../../components/Win11FolderIcon';
 import { WinTrashIcon } from '../../components/WinTrashIcon';
@@ -67,6 +66,7 @@ import {
   type OpnModuleId,
 } from '../registry';
 import {
+  createExplorerFolder,
   deleteExplorerEntry,
   deleteTrashEntry,
   emptyTrash,
@@ -107,7 +107,11 @@ function loadStoredExplorerViewMode(): ExplorerViewMode {
 
 interface ExplorerViewProps {
   initialSection?: 'this-pc' | 'fileserver';
-  launchSection?: { section: ExplorerSection; nonce: number } | null;
+  launchSection?: {
+    section: ExplorerSection;
+    path?: string;
+    nonce: number;
+  } | null;
   onOpenModule?: (
     moduleId: OpnModuleId,
     launchParams?: { filePath?: string }
@@ -998,7 +1002,14 @@ export function ExplorerView({
     null
   );
   const [selectedItemNames, setSelectedItemNames] = useState<string[]>([]);
-  const [newFolderDialogOpen, setNewFolderDialogOpen] = useState(false);
+  const [pendingNewFolderParent, setPendingNewFolderParent] = useState<
+    string | null
+  >(null);
+  const [pendingNewFolderInput, setPendingNewFolderInput] = useState('');
+  const pendingNewFolderRef = useRef<
+    HTMLInputElement | HTMLTextAreaElement | null
+  >(null);
+  const pendingNewFolderLockRef = useRef(false);
   const selectedItemName = selectedItemNames[0] ?? null;
   const contentRef = useRef<HTMLElement | null>(null);
   const [selectionBox, setSelectionBox] = useState<SelectionBoxState | null>(null);
@@ -1329,15 +1340,102 @@ export function ExplorerView({
 
   useEffect(() => {
     if (!launchSection) return;
+    const nextPath = launchSection.path ?? '';
     setSection(launchSection.section);
-    setCurrentPath('');
+    setCurrentPath(nextPath);
     setHistory((prev) => [
       ...prev.slice(0, historyIndex + 1),
-      { section: launchSection.section, path: '' },
+      { section: launchSection.section, path: nextPath },
     ]);
     setHistoryIndex((prev) => prev + 1);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [launchSection?.nonce]);
+
+  useEffect(() => {
+    const handleDesktopFsChanged = () => {
+      if (section === 'directory') {
+        void loadSectionData(section, currentPath);
+      }
+    };
+    window.addEventListener('opnserver:desktop-fs-changed', handleDesktopFsChanged);
+    return () =>
+      window.removeEventListener(
+        'opnserver:desktop-fs-changed',
+        handleDesktopFsChanged
+      );
+  }, [currentPath, loadSectionData, section]);
+
+  useEffect(() => {
+    if (!pendingNewFolderParent) return;
+    const timer = window.setTimeout(() => {
+      const input = pendingNewFolderRef.current;
+      if (!input) return;
+      if (input instanceof HTMLTextAreaElement) {
+        input.style.height = 'auto';
+        input.style.height = `${input.scrollHeight}px`;
+      }
+      input.focus();
+      input.select();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [pendingNewFolderParent]);
+
+  useEffect(() => {
+    const input = pendingNewFolderRef.current;
+    if (input instanceof HTMLTextAreaElement) {
+      input.style.height = 'auto';
+      input.style.height = `${input.scrollHeight}px`;
+    }
+  }, [pendingNewFolderInput]);
+
+  const startInlineNewFolder = useCallback(() => {
+    const parent =
+      resolvedDirectoryPath || currentPath || '/home/administrator';
+    const existingNames = new Set(entries.map((e) => e.name.toLowerCase()));
+    let defaultName = 'Nova pasta';
+    let counter = 2;
+    while (existingNames.has(defaultName.toLowerCase())) {
+      defaultName = `Nova pasta (${counter})`;
+      counter += 1;
+    }
+    pendingNewFolderLockRef.current = false;
+    setSelectedItemNames([]);
+    setPendingNewFolderParent(parent);
+    setPendingNewFolderInput(defaultName);
+  }, [currentPath, entries, resolvedDirectoryPath]);
+
+  const commitInlineNewFolder = useCallback(async () => {
+    if (pendingNewFolderLockRef.current || !pendingNewFolderParent) return;
+    pendingNewFolderLockRef.current = true;
+    const trimmed = pendingNewFolderInput.trim();
+    if (!trimmed) {
+      setPendingNewFolderParent(null);
+      return;
+    }
+    try {
+      await createExplorerFolder({
+        parentPath: pendingNewFolderParent,
+        folderName: trimmed,
+      });
+      setClipboardFeedback(`Pasta "${trimmed}" criada.`);
+      setPendingNewFolderParent(null);
+      setSelectedItemNames([trimmed]);
+      await loadSectionData(section, currentPath);
+      window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Não foi possível criar a pasta.';
+      setError(msg);
+      setClipboardFeedback(msg);
+      setPendingNewFolderParent(null);
+    }
+  }, [
+    currentPath,
+    loadSectionData,
+    pendingNewFolderInput,
+    pendingNewFolderParent,
+    section,
+  ]);
 
   const handleMoveToTrash = useCallback(
     async (targets: ExplorerEntry[]) => {
@@ -1354,6 +1452,7 @@ export function ExplorerView({
         );
         await loadSectionData(section, currentPath);
         void refreshTrashCount();
+        window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
       } catch (err) {
         const msg =
           err instanceof Error
@@ -1450,6 +1549,7 @@ export function ExplorerView({
       setRenameTarget(null);
       setSelectedItemNames([trimmed]);
       await loadSectionData(section, currentPath);
+      window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
     } catch (err) {
       setClipboardFeedback(
         err instanceof Error ? err.message : 'Não foi possível renomear.'
@@ -1672,6 +1772,7 @@ export function ExplorerView({
         setClipboard(null);
       }
       await loadSectionData(section, currentPath);
+      window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
     } catch (err) {
       const summary =
         clipboard.entries.length === 1
@@ -2219,7 +2320,7 @@ export function ExplorerView({
             }
             onClick={() => {
               if (section === 'directory' && currentPath) {
-                setNewFolderDialogOpen(true);
+                startInlineNewFolder();
               }
             }}
           >
@@ -2898,8 +2999,47 @@ export function ExplorerView({
 
           {section === 'directory' &&
             (viewMode === 'large-icons' ? (
-              filteredEntries.length > 0 ? (
+              filteredEntries.length > 0 || pendingNewFolderParent !== null ? (
                 <div className={styles.largeIconsGrid}>
+                  {pendingNewFolderParent !== null && (
+                    <div
+                      className={`${styles.largeIconTile} ${styles.largeIconTileSelected}`}
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <Win11FolderIcon size={48} />
+                      <textarea
+                        ref={(el) => {
+                          pendingNewFolderRef.current = el;
+                        }}
+                        rows={1}
+                        value={pendingNewFolderInput}
+                        className={styles.inlineRenameInputLarge}
+                        onChange={(event) =>
+                          setPendingNewFolderInput(
+                            event.target.value.replace(/[\r\n]+/g, '')
+                          )
+                        }
+                        onBlur={() => {
+                          void commitInlineNewFolder();
+                        }}
+                        onClick={(event) => event.stopPropagation()}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onContextMenu={(event) => event.stopPropagation()}
+                        onKeyDown={(event) => {
+                          event.stopPropagation();
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            void commitInlineNewFolder();
+                          } else if (event.key === 'Escape') {
+                            event.preventDefault();
+                            pendingNewFolderLockRef.current = true;
+                            setPendingNewFolderParent(null);
+                          }
+                        }}
+                      />
+                    </div>
+                  )}
                   {filteredEntries.map((entry) => (
                     <button
                       key={entry.path}
@@ -2997,7 +3137,7 @@ export function ExplorerView({
                   </Text>
                 </div>
               )
-            ) : filteredEntries.length > 0 ? (
+            ) : filteredEntries.length > 0 || pendingNewFolderParent !== null ? (
               <Table size="small" className={styles.detailsTable}>
                 <TableHeader>
                   <TableRow className={styles.detailsHeaderRow}>
@@ -3016,6 +3156,58 @@ export function ExplorerView({
                   </TableRow>
                 </TableHeader>
                 <TableBody>
+                  {pendingNewFolderParent !== null && (
+                    <TableRow
+                      className={styles.detailsRow}
+                      style={{ backgroundColor: '#E5F1FB' }}
+                    >
+                      <TableCell className={styles.detailsCell}>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                          }}
+                        >
+                          <Win11FolderIcon size={18} />
+                          <input
+                            ref={(el) => {
+                              pendingNewFolderRef.current = el;
+                            }}
+                            type="text"
+                            value={pendingNewFolderInput}
+                            className={styles.inlineRenameInput}
+                            onChange={(event) =>
+                              setPendingNewFolderInput(event.target.value)
+                            }
+                            onBlur={() => {
+                              void commitInlineNewFolder();
+                            }}
+                            onClick={(event) => event.stopPropagation()}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onContextMenu={(event) => event.stopPropagation()}
+                            onKeyDown={(event) => {
+                              event.stopPropagation();
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                void commitInlineNewFolder();
+                              } else if (event.key === 'Escape') {
+                                event.preventDefault();
+                                pendingNewFolderLockRef.current = true;
+                                setPendingNewFolderParent(null);
+                              }
+                            }}
+                          />
+                        </span>
+                      </TableCell>
+                      <TableCell className={styles.detailsCellMuted} />
+                      <TableCell className={styles.detailsCellMuted}>
+                        Pasta de arquivos
+                      </TableCell>
+                      <TableCell className={styles.detailsCellSize} />
+                    </TableRow>
+                  )}
                   {filteredEntries.map((entry) => (
                     <TableRow
                       key={entry.path}
@@ -3661,7 +3853,7 @@ export function ExplorerView({
                     className={styles.contextMenuItem}
                     onClick={() => {
                       setExplorerContextMenu(null);
-                      setNewFolderDialogOpen(true);
+                      startInlineNewFolder();
                     }}
                   >
                     <Win11FolderIcon size={18} />
@@ -4175,17 +4367,6 @@ export function ExplorerView({
           </DialogBody>
         </DialogSurface>
       </Dialog>
-
-      <NewFolderDialog
-        open={newFolderDialogOpen}
-        parentPath={resolvedDirectoryPath || currentPath || '/home/administrator'}
-        onClose={() => setNewFolderDialogOpen(false)}
-        onCreated={() => {
-          if (currentPath) {
-            void loadSectionData('directory', currentPath);
-          }
-        }}
-      />
     </div>
   );
 }
