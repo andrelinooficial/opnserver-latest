@@ -20,14 +20,14 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
 from sqlalchemy.orm import Session
 
-from app.core.config import settings
-from app.core.database import SessionLocal, get_db
+from app.core.database import SessionLocal
 from app.core.security import (
     SESSION_COOKIE_NAME,
     require_active_session,
     verify_session_token,
 )
 from app.models.settings import AuditLog
+from app.services.auth_service import AUTH_SOCKET_PATH
 
 router = APIRouter(prefix="/terminal", tags=["terminal"])
 
@@ -96,7 +96,7 @@ def _record_terminal_audit(
 
 def _request_pty_from_authd(cols: int, rows: int) -> tuple[dict[str, Any], int]:
     """Solicita ao daemon opnserver-authd um PTY com privilégios rebaixados para administrator."""
-    sock_path = settings.opnserver_auth_socket
+    sock_path = str(AUTH_SOCKET_PATH)
     payload = (
         json.dumps(
             {
@@ -156,7 +156,7 @@ def get_terminal_session(
         cwd = "/home/administrator"
         shell = "/bin/bash"
 
-    authd_available = os.path.exists(settings.opnserver_auth_socket)
+    authd_available = AUTH_SOCKET_PATH.exists()
     return {
         "connected": authd_available,
         "username": "administrator",
