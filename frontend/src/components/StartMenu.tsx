@@ -16,6 +16,7 @@ import {
   MenuTrigger,
   Text,
   makeStyles,
+  mergeClasses,
   tokens,
 } from '@fluentui/react-components';
 import {
@@ -57,7 +58,8 @@ const useStyles = makeStyles({
     position: 'absolute',
     bottom: '50px',
     left: '8px',
-    width: 'min(430px, calc(100vw - 16px))',
+    width: 'min(540px, calc(100vw - 16px))',
+    height: 'min(650px, calc(100vh - 58px))',
     minHeight: 'min(560px, calc(100vh - 58px))',
     maxHeight: 'min(680px, calc(100vh - 58px))',
     display: 'flex',
@@ -70,13 +72,35 @@ const useStyles = makeStyles({
     overflow: 'hidden',
     zIndex: 1000,
   },
+  searchHeader: {
+    padding: '18px 20px 12px',
+    flexShrink: 0,
+  },
+  searchHeaderMinimal: {
+    padding: '14px 14px 10px',
+  },
   body: {
     display: 'flex',
     flexDirection: 'column',
-    padding: '18px 20px 14px',
+    padding: '4px 16px 14px 20px',
     gap: '16px',
     overflowY: 'auto',
     flex: 1,
+    scrollbarWidth: 'thin',
+    scrollbarColor: 'rgba(0, 0, 0, 0.22) transparent',
+    '::-webkit-scrollbar': {
+      width: '5px',
+    },
+    '::-webkit-scrollbar-track': {
+      backgroundColor: 'transparent',
+    },
+    '::-webkit-scrollbar-thumb': {
+      backgroundColor: 'rgba(0, 0, 0, 0.2)',
+      borderRadius: '999px',
+    },
+    '::-webkit-scrollbar-thumb:hover': {
+      backgroundColor: 'rgba(0, 0, 0, 0.36)',
+    },
   },
   searchInput: {
     width: '100%',
@@ -149,8 +173,6 @@ const useStyles = makeStyles({
     display: 'flex',
     flexDirection: 'column',
     gap: '2px',
-    maxHeight: '430px',
-    overflowY: 'auto',
   },
   footer: {
     height: '52px',
@@ -192,12 +214,13 @@ const useStyles = makeStyles({
     },
   },
   containerMinimal: {
-    width: 'min(316px, calc(100vw - 16px))',
-    minHeight: 'auto',
+    width: 'min(300px, calc(100vw - 16px))',
+    height: 'min(590px, calc(100vh - 58px))',
+    minHeight: 'min(560px, calc(100vh - 58px))',
     maxHeight: 'min(590px, calc(100vh - 58px))',
   },
   bodyMinimal: {
-    padding: '14px 14px 10px',
+    padding: '2px 10px 10px 14px',
     gap: '12px',
   },
   minimalCategoryList: {
@@ -336,16 +359,20 @@ export function StartMenu({
   return (
     <div
       ref={menuRef}
-      className={
-        isMinimal
-          ? `${styles.container} ${styles.containerMinimal}`
-          : styles.container
-      }
+      className={mergeClasses(
+        styles.container,
+        isMinimal && styles.containerMinimal
+      )}
       role="menu"
       aria-label="Menu Iniciar OPNServer"
       onClick={(event) => event.stopPropagation()}
     >
-      <div className={isMinimal ? `${styles.body} ${styles.bodyMinimal}` : styles.body}>
+      <div
+        className={mergeClasses(
+          styles.searchHeader,
+          isMinimal && styles.searchHeaderMinimal
+        )}
+      >
         <Input
           className={styles.searchInput}
           appearance="outline"
@@ -355,6 +382,9 @@ export function StartMenu({
           onChange={(_, data) => setSearch(data.value)}
           autoFocus
         />
+      </div>
+
+      <div className={mergeClasses(styles.body, isMinimal && styles.bodyMinimal)}>
 
         {isMinimal ? (
           <div className={styles.minimalCategoryList}>
