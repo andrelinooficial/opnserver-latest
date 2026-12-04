@@ -19,6 +19,7 @@ export interface ExplorerEntry {
   group: string;
   permissions: string;
   modifiedAt: string;
+  protected?: boolean;
 }
 
 export type UserFolderKey =
@@ -111,5 +112,19 @@ export function createExplorerFolder(payload: CreateFolderPayload) {
   return apiRequest<CreateFolderResponse>('/explorer/mkdir', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export function renameExplorerEntry(path: string, newName: string) {
+  return apiRequest<{ path: string; name: string }>('/explorer/rename', {
+    method: 'POST',
+    body: JSON.stringify({ path, newName }),
+  });
+}
+
+export function deleteExplorerEntry(path: string) {
+  const query = new URLSearchParams({ path });
+  return apiRequest<{ deleted: string }>(`/explorer/entry?${query.toString()}`, {
+    method: 'DELETE',
   });
 }

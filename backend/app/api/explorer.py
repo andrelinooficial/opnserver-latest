@@ -3,15 +3,19 @@ from __future__ import annotations
 import grp
 import pwd
 import re
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from app.core.database import get_db
 from app.core.linux_telemetry import get_linux_disks, get_services_status
 from app.core.security import require_active_session
+from app.models.settings import AuditLog
 
 router = APIRouter(
     prefix="/explorer",
@@ -19,7 +23,15 @@ router = APIRouter(
     dependencies=[Depends(require_active_session)],
 )
 
-_AUTHORIZED_ROOTS = ["/", "/srv", "/opt/opnserver", "/var/lib/opnserver", "/etc/opnserver"]
+_ADMIN_HOME_ROOT = Path("/home/administrator")
+_AUTHORIZED_ROOTS = [
+    "/home/administrator",
+    "/",
+    "/srv",
+    "/opt/opnserver",
+    "/var/lib/opnserver",
+    "/etc/opnserver",
+]
 
 UserFolderKey = Literal["desktop", "documents", "downloads", "pictures", "videos"]
 
@@ -30,6 +42,39 @@ _USER_FOLDER_META: dict[UserFolderKey, tuple[str, tuple[str, ...]]] = {
     "pictures": ("Imagens", ("Imagens", "Pictures")),
     "videos": ("Vídeos", ("Vídeos", "Videos")),
 }
+
+_PROTECTED_NATIVE_FOLDER_NAMES = {
+    "Área de Trabalho",
+    "Documentos",
+    "Downloads",
+    "Imagens",
+    "Vídeos",
+}
+
+
+def _record_explorer_audit(
+    db: Session,
+    session: dict[str, Any],
+    request: Request,
+    operation: str,
+    target: str,
+    result: str = "success",
+) -> None:
+    """Registra operações do Explorer em audit_logs sem armazenar conteúdo de arquivos."""
+    client_ip = request.headers.get("x-real-ip") or (
+        request.client.host if request.client else None
+    )
+    db.add(
+        AuditLog(
+            username=str(session.get("sub") or ".\\administrator")[:128],
+            module="explorer",
+            operation=operation,
+            target=target[:255],
+            result=result,
+            source_ip=client_ip,
+        )
+    )
+    db.commit()
 
 
 def _format_permissions(mode: int, is_dir: bool) -> str:
@@ -43,10 +88,51 @@ def _format_permissions(mode: int, is_dir: bool) -> str:
     return prefix + "".join(char if mode & bit else "-" for bit, char in perms)
 
 
-@router.get("/disks")
-def list_linux_disks() -> list[dict[str, Any]]:
-    """Retorna os discos e pontos de montagem reais do servidor Linux."""
-    return get_linux_disks()
+def _sanitize_username(username: str) -> str:
+    """Normaliza `.\\administrator`, `DOMINIO\\user` ou `user@dominio` para /home/<user>."""
+    raw = username.strip()
+    if raw.startswith(".\\"):
+        raw = raw[2:]
+    elif "\\" in raw:
+        raw = raw.split("\\", 1)[1]
+    elif "@" in raw:
+        raw = raw.split("@", 1)[0]
+    cleaned = re.sub(r"[^a-zA-Z0-9._-]", "", raw.lower())
+    return cleaned or "administrator"
+
+
+def _is_inside_admin_home(target: Path) -> bool:
+    """Verifica se o caminho resolvido pertence exclusivamente a /home/administrator."""
+    admin_resolved = _ADMIN_HOME_ROOT.resolve() if _ADMIN_HOME_ROOT.exists() else _ADMIN_HOME_ROOT
+    return target == admin_resolved or target.is_relative_to(admin_resolved)
+
+
+def _is_protected_native_folder(target: Path) -> bool:
+    """Impede renomear, mover ou excluir /home/administrator e suas 5 pastas nativas."""
+    admin_resolved = _ADMIN_HOME_ROOT.resolve() if _ADMIN_HOME_ROOT.exists() else _ADMIN_HOME_ROOT
+    if target == admin_resolved:
+        return True
+    if target.parent == admin_resolved and target.name in _PROTECTED_NATIVE_FOLDER_NAMES:
+        return True
+    return False
+
+
+def _ensure_writable_admin_path(raw_path: str) -> Path:
+    """Valida que a operação de escrita ocorre dentro de /home/administrator."""
+    try:
+        target = Path(raw_path).resolve()
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Caminho inválido.",
+        ) from exc
+
+    if not _is_inside_admin_home(target):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Escrita pelo Explorer permitida apenas dentro de /home/administrator.",
+        )
+    return target
 
 
 def _read_directory_entries(target: Path) -> list[dict[str, Any]]:
@@ -82,6 +168,7 @@ def _read_directory_entries(target: Path) -> list[dict[str, Any]]:
                     "modifiedAt": datetime.fromtimestamp(
                         st.st_mtime, tz=timezone.utc
                     ).isoformat(),
+                    "protected": _is_protected_native_folder(item.resolve()),
                 }
             )
         except OSError:
@@ -90,15 +177,15 @@ def _read_directory_entries(target: Path) -> list[dict[str, Any]]:
     return entries
 
 
-def _sanitize_username(username: str) -> str:
-    """Normaliza o nome do usuário para uso seguro em caminhos /home/<usuario>."""
-    cleaned = re.sub(r"[^a-zA-Z0-9._-]", "", username.strip().lower())
-    return cleaned or "administrator"
+@router.get("/disks")
+def list_linux_disks() -> list[dict[str, Any]]:
+    """Retorna os discos e pontos de montagem reais do servidor Linux."""
+    return get_linux_disks()
 
 
 @router.get("/list")
 def list_directory(path: str = Query("/", description="Diretório Linux para leitura")) -> dict[str, Any]:
-    """Lista arquivos e diretórios em modo somente-leitura com validação de caminho."""
+    """Lista arquivos e diretórios com validação de caminho."""
     try:
         target = Path(path).resolve()
     except OSError as exc:
@@ -133,7 +220,7 @@ def get_user_folder(
     folder: UserFolderKey = Query(..., description="Pasta pessoal do usuário"),
     username: str = Query("administrator", description="Usuário autenticado"),
 ) -> dict[str, Any]:
-    """Resolve e lista a pasta pessoal do usuário (/home/<user>/... ou fallback)."""
+    """Resolve e lista a pasta pessoal do usuário em /home/<usuario>/..."""
     label, candidates = _USER_FOLDER_META[folder]
     safe_user = _sanitize_username(username)
     expected_home_path = f"/home/{safe_user}/{candidates[0]}"
@@ -185,15 +272,77 @@ class ExplorerPastePayload(BaseModel):
 
 
 @router.post("/paste")
-def paste_entries(payload: ExplorerPastePayload) -> dict[str, Any]:
-    """Endpoint preparado para copiar/mover arquivos no Linux após liberação de escrita."""
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail=(
-            f"Operação '{payload.operation}' preparada para {payload.destinationDir}. "
-            "A execução real no Linux aguarda liberação de escrita e integração com /home."
-        ),
+def paste_entries(
+    payload: ExplorerPastePayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Copia ou move arquivos e pastas dentro de /home/administrator."""
+    dest_dir = _ensure_writable_admin_path(payload.destinationDir)
+    if not dest_dir.exists() or not dest_dir.is_dir():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Diretório de destino não encontrado: {dest_dir}",
+        )
+
+    processed = 0
+    for raw_src in payload.sourcePaths:
+        try:
+            src = Path(raw_src).resolve()
+        except OSError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Caminho de origem inválido: {raw_src}",
+            ) from exc
+
+        if not _is_inside_admin_home(src):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Operação permitida apenas para itens dentro de /home/administrator.",
+            )
+        if not src.exists():
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Origem não encontrada: {src}",
+            )
+        if payload.operation == "cut" and _is_protected_native_folder(src):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"A pasta nativa '{src.name}' não pode ser movida.",
+            )
+
+        target = dest_dir / src.name
+        if target.exists():
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Já existe '{src.name}' no destino.",
+            )
+
+        try:
+            if payload.operation == "copy":
+                if src.is_dir():
+                    shutil.copytree(src, target)
+                else:
+                    shutil.copy2(src, target)
+            else:
+                shutil.move(str(src), str(target))
+            processed += 1
+        except PermissionError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Sem permissão para {payload.operation} '{src.name}'.",
+            ) from exc
+
+    _record_explorer_audit(
+        db, session, request, f"paste_{payload.operation}", str(dest_dir)
     )
+    return {
+        "operation": payload.operation,
+        "processedCount": processed,
+        "destinationDir": str(dest_dir),
+        "message": f"{processed} item(ns) processado(s) em {dest_dir}.",
+    }
 
 
 _BLOCKED_FILE_ROOTS = ("/etc", "/root", "/proc", "/sys", "/dev", "/boot", "/run")
@@ -276,7 +425,7 @@ def read_text_file(
         "encoding": "utf-8",
         "lineEnding": line_ending,
         "sizeBytes": size_bytes,
-        "readOnly": True,
+        "readOnly": not _is_inside_admin_home(target),
     }
 
 
@@ -287,16 +436,55 @@ class ExplorerFileWritePayload(BaseModel):
 
 
 @router.put("/file")
-def save_text_file(payload: ExplorerFileWritePayload) -> dict[str, Any]:
-    """Estrutura preparada para gravação controlada de arquivos texto no Linux."""
-    target = _validate_text_file_path(payload.path)
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail=(
-            f"Gravação de '{target}' preparada no backend. "
-            "A escrita real no Linux aguarda ativação do helper privilegiado e auditoria."
-        ),
-    )
+def save_text_file(
+    payload: ExplorerFileWritePayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Cria ou atualiza arquivo texto UTF-8 exclusivamente dentro de /home/administrator."""
+    _validate_text_file_path(payload.path)
+    target = _ensure_writable_admin_path(payload.path)
+
+    if target.exists() and target.is_dir():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="O caminho informado é um diretório.",
+        )
+
+    if not target.parent.exists() or not target.parent.is_dir():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Diretório pai não encontrado: {target.parent}",
+        )
+
+    normalized = payload.content.replace("\r\n", "\n")
+    if payload.lineEnding == "CRLF":
+        normalized = normalized.replace("\n", "\r\n")
+    raw_bytes = normalized.encode("utf-8")
+
+    if len(raw_bytes) > _MAX_TEXT_FILE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Conteúdo excede o limite de 2 MB.",
+        )
+
+    try:
+        target.write_bytes(raw_bytes)
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Sem permissão de escrita para {target}.",
+        ) from exc
+
+    _record_explorer_audit(db, session, request, "save_file", str(target))
+    return {
+        "path": str(target),
+        "name": target.name,
+        "sizeBytes": len(raw_bytes),
+        "lineEnding": payload.lineEnding,
+        "readOnly": False,
+    }
 
 
 class ExplorerMkdirPayload(BaseModel):
@@ -305,8 +493,13 @@ class ExplorerMkdirPayload(BaseModel):
 
 
 @router.post("/mkdir")
-def create_directory(payload: ExplorerMkdirPayload) -> dict[str, str]:
-    """Cria uma nova pasta em um diretório autorizado no servidor Linux."""
+def create_directory(
+    payload: ExplorerMkdirPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Cria uma nova pasta dentro de /home/administrator."""
     name = payload.folderName.strip()
     if not name or "/" in name or "\\" in name or name in {".", ".."}:
         raise HTTPException(
@@ -314,7 +507,7 @@ def create_directory(payload: ExplorerMkdirPayload) -> dict[str, str]:
             detail="Nome de pasta inválido.",
         )
 
-    parent = _validate_text_file_path(payload.parentPath)
+    parent = _ensure_writable_admin_path(payload.parentPath)
     if not parent.exists() or not parent.is_dir():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -339,15 +532,99 @@ def create_directory(payload: ExplorerMkdirPayload) -> dict[str, str]:
     except PermissionError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=(
-                f"Sem permissão para criar pasta em '{parent}'. "
-                "Diretórios fora de /var/lib/opnserver aguardam helper privilegiado."
-            ),
-        ) from exc
-    except OSError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Falha ao criar pasta '{name}'.",
+            detail=f"Sem permissão para criar pasta em '{parent}'.",
         ) from exc
 
+    _record_explorer_audit(db, session, request, "mkdir", str(target))
     return {"path": str(target), "name": name}
+
+
+class ExplorerRenamePayload(BaseModel):
+    path: str = Field(..., min_length=1)
+    newName: str = Field(..., min_length=1, max_length=128)
+
+
+@router.post("/rename")
+def rename_entry(
+    payload: ExplorerRenamePayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Renomeia arquivo ou subpasta dentro de /home/administrator (protegendo pastas nativas)."""
+    new_name = payload.newName.strip()
+    if not new_name or "/" in new_name or "\\" in new_name or new_name in {".", ".."}:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Novo nome inválido.",
+        )
+
+    target = _ensure_writable_admin_path(payload.path)
+    if _is_protected_native_folder(target):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"A pasta nativa '{target.name}' é protegida e não pode ser renomeada.",
+        )
+    if not target.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Item não encontrado: {target}",
+        )
+
+    destination = (target.parent / new_name).resolve()
+    if destination.parent != target.parent:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Operação bloqueada por segurança de caminho.",
+        )
+    if destination.exists():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Já existe um item chamado '{new_name}'.",
+        )
+
+    try:
+        target.rename(destination)
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Sem permissão para renomear '{target.name}'.",
+        ) from exc
+
+    _record_explorer_audit(db, session, request, "rename", f"{target} -> {destination}")
+    return {"path": str(destination), "name": new_name}
+
+
+@router.delete("/entry")
+def delete_entry(
+    request: Request,
+    path: str = Query(..., min_length=1, description="Caminho do item dentro de /home/administrator"),
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Exclui arquivo ou subpasta dentro de /home/administrator (protegendo pastas nativas)."""
+    target = _ensure_writable_admin_path(path)
+    if _is_protected_native_folder(target):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"A pasta nativa '{target.name}' é protegida e não pode ser excluída.",
+        )
+    if not target.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Item não encontrado: {target}",
+        )
+
+    try:
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Sem permissão para excluir '{target.name}'.",
+        ) from exc
+
+    _record_explorer_audit(db, session, request, "delete", str(target))
+    return {"deleted": str(target)}

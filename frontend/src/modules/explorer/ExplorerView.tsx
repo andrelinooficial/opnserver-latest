@@ -8,6 +8,7 @@ import {
   DialogSurface,
   DialogTitle,
   Divider,
+  Input,
   Menu,
   MenuItemRadio,
   MenuList,
@@ -66,11 +67,13 @@ import {
   type OpnModuleId,
 } from '../registry';
 import {
+  deleteExplorerEntry,
   fetchExplorerDirectory,
   fetchFileServerOverview,
   fetchLinuxDisks,
   fetchUserFolder,
   pasteExplorerEntries,
+  renameExplorerEntry,
   type ExplorerClipboardOperation,
   type ExplorerEntry,
   type FileServerOverviewResponse,
@@ -792,7 +795,12 @@ export function ExplorerView({
   }, [viewMode]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resolvedDirectoryPath, setResolvedDirectoryPath] = useState('');
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<ExplorerEntry | null>(null);
+  const [renameInput, setRenameInput] = useState('');
+  const [renaming, setRenaming] = useState(false);
   const [clipboard, setClipboard] = useState<ExplorerClipboardState | null>(null);
   const [clipboardFeedback, setClipboardFeedback] = useState<string | null>(null);
   const [explorerContextMenu, setExplorerContextMenu] =
@@ -945,12 +953,14 @@ export function ExplorerView({
       try {
         if (targetSection === 'desktop') {
           await refreshDesktopState();
+          setResolvedDirectoryPath('');
           setError(null);
           return;
         }
         if (targetSection === 'this-pc') {
           const diskList = await fetchLinuxDisks();
           setDisks(diskList);
+          setResolvedDirectoryPath('');
           setError(null);
         } else if (targetSection === 'directory') {
           if (targetPath.startsWith(USER_FOLDER_PREFIX)) {
@@ -959,6 +969,7 @@ export function ExplorerView({
             ) as UserFolderKey;
             const res = await fetchUserFolder(folderKey, session?.username);
             setEntries(res.entries);
+            setResolvedDirectoryPath(res.currentPath);
             if (!res.provisioned) {
               setUserFolderNotice(
                 `Pasta pessoal "${res.label}" (${res.currentPath}) ainda não provisionada no Linux.`
@@ -968,11 +979,13 @@ export function ExplorerView({
           } else {
             const res = await fetchExplorerDirectory(targetPath || '/');
             setEntries(res.entries);
+            setResolvedDirectoryPath(res.currentPath);
             setError(null);
           }
         } else {
           const fsOverview = await fetchFileServerOverview();
           setFileServer(fsOverview);
+          setResolvedDirectoryPath('');
           setError(null);
         }
       } catch (err) {
@@ -1174,7 +1187,8 @@ export function ExplorerView({
     if (!clipboard || clipboard.entries.length === 0) {
       return;
     }
-    const destinationDir = destinationOverride ?? currentPath;
+    const destinationDir =
+      destinationOverride ?? (resolvedDirectoryPath || currentPath);
     if (!destinationDir) {
       return;
     }
@@ -1587,7 +1601,20 @@ export function ExplorerView({
             icon={<Rename20Regular />}
             aria-label="Renomear"
             title="Renomear"
-            disabled={!selectedItemName || section === 'this-pc'}
+            disabled={
+              !selectedItemName ||
+              section === 'this-pc' ||
+              Boolean(
+                entries.find((e) => e.name === selectedItemName)?.protected
+              )
+            }
+            onClick={() => {
+              const target = entries.find((e) => e.name === selectedItemName);
+              if (target && !target.protected) {
+                setRenameTarget(target);
+                setRenameInput(target.name);
+              }
+            }}
           />
           <Button
             size="small"
@@ -1605,7 +1632,13 @@ export function ExplorerView({
             icon={<Delete20Regular />}
             aria-label="Excluir"
             title="Excluir"
-            disabled={!selectedItemName || section === 'this-pc'}
+            disabled={
+              !selectedItemName ||
+              section === 'this-pc' ||
+              Boolean(
+                entries.find((e) => e.name === selectedItemName)?.protected
+              )
+            }
             onClick={() => setConfirmDeleteOpen(true)}
           />
           <Divider vertical style={{ height: '20px', margin: '0 6px' }} />
@@ -1695,6 +1728,21 @@ export function ExplorerView({
           className={styles.sidebar}
           style={{ width: `${sidebarWidth}px` }}
         >
+          <button
+            type="button"
+            className={`${styles.sidebarItem} ${
+              section === 'directory' && currentPath === '/home/administrator'
+                ? styles.sidebarItemActive
+                : ''
+            }`}
+            onClick={() =>
+              navigateToSection('directory', '/home/administrator')
+            }
+          >
+            <Win11FolderIcon size={18} />
+            <Text size={200}>Pasta do usuário</Text>
+          </button>
+
           <button
             type="button"
             className={`${styles.sidebarItem} ${
@@ -2976,7 +3024,7 @@ export function ExplorerView({
       <Dialog
         open={confirmDeleteOpen}
         onOpenChange={(_, data) => {
-          if (!data.open) {
+          if (!data.open && !deleting) {
             setConfirmDeleteOpen(false);
           }
         }}
@@ -2990,23 +3038,112 @@ export function ExplorerView({
             <DialogActions>
               <Button
                 appearance="secondary"
+                disabled={deleting}
                 onClick={() => setConfirmDeleteOpen(false)}
               >
                 Cancelar
               </Button>
               <Button
                 appearance="primary"
-                onClick={() => setConfirmDeleteOpen(false)}
+                disabled={deleting}
+                onClick={async () => {
+                  const target = entries.find(
+                    (e) => e.name === selectedItemName
+                  );
+                  if (!target) {
+                    setConfirmDeleteOpen(false);
+                    return;
+                  }
+                  setDeleting(true);
+                  try {
+                    await deleteExplorerEntry(target.path);
+                    setClipboardFeedback(`"${target.name}" excluído.`);
+                    setConfirmDeleteOpen(false);
+                    await loadSectionData(section, currentPath);
+                  } catch (err) {
+                    setClipboardFeedback(
+                      err instanceof Error
+                        ? err.message
+                        : 'Não foi possível excluir o item.'
+                    );
+                    setConfirmDeleteOpen(false);
+                  } finally {
+                    setDeleting(false);
+                  }
+                }}
               >
-                Confirmar
+                {deleting ? 'Excluindo...' : 'Confirmar'}
               </Button>
             </DialogActions>
           </DialogBody>
         </DialogSurface>
       </Dialog>
+
+      <Dialog
+        open={renameTarget !== null}
+        onOpenChange={(_, data) => {
+          if (!data.open && !renaming) {
+            setRenameTarget(null);
+          }
+        }}
+      >
+        <DialogSurface onClick={(event) => event.stopPropagation()}>
+          <DialogBody>
+            <DialogTitle>Renomear item</DialogTitle>
+            <DialogContent>
+              <Input
+                value={renameInput}
+                onChange={(_, data) => setRenameInput(data.value)}
+                style={{ width: '100%', marginTop: '8px' }}
+                autoFocus
+              />
+            </DialogContent>
+            <DialogActions>
+              <Button
+                appearance="secondary"
+                disabled={renaming}
+                onClick={() => setRenameTarget(null)}
+              >
+                Cancelar
+              </Button>
+              <Button
+                appearance="primary"
+                disabled={renaming || !renameInput.trim()}
+                onClick={async () => {
+                  if (!renameTarget) return;
+                  setRenaming(true);
+                  try {
+                    await renameExplorerEntry(
+                      renameTarget.path,
+                      renameInput.trim()
+                    );
+                    setClipboardFeedback(
+                      `Renomeado para "${renameInput.trim()}".`
+                    );
+                    setRenameTarget(null);
+                    await loadSectionData(section, currentPath);
+                  } catch (err) {
+                    setClipboardFeedback(
+                      err instanceof Error
+                        ? err.message
+                        : 'Não foi possível renomear.'
+                    );
+                    setRenameTarget(null);
+                  } finally {
+                    setRenaming(false);
+                  }
+                }}
+              >
+                {renaming ? 'Salvando...' : 'Salvar'}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
       <NewFolderDialog
         open={newFolderDialogOpen}
-        parentPath={currentPath || '/var/lib/opnserver'}
+        parentPath={resolvedDirectoryPath || currentPath || '/home/administrator'}
         onClose={() => setNewFolderDialogOpen(false)}
         onCreated={() => {
           if (currentPath) {

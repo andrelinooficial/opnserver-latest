@@ -376,6 +376,24 @@ EOF
         systemctl restart opnserver-authd.service
     fi
 
+    if [[ -f "${SERVICE_FILE}" ]]; then
+        sed -i 's/^ProtectHome=yes/ProtectHome=no/' "${SERVICE_FILE}"
+        if grep -q '^ReadWritePaths=' "${SERVICE_FILE}" && ! grep -q '/home/administrator' "${SERVICE_FILE}"; then
+            sed -i "s|^ReadWritePaths=.*|ReadWritePaths=${DB_DIR} /home/administrator|" "${SERVICE_FILE}"
+        fi
+    fi
+
+    if id -u "${LOCAL_ADMIN_USER}" >/dev/null 2>&1 && [[ -d "/home/${LOCAL_ADMIN_USER}" ]]; then
+        chown "${LOCAL_ADMIN_USER}:${DB_GROUP}" "/home/${LOCAL_ADMIN_USER}"
+        chmod 0750 "/home/${LOCAL_ADMIN_USER}"
+        for folder_name in "Área de Trabalho" "Documentos" "Downloads" "Imagens" "Vídeos"; do
+            if [[ -d "/home/${LOCAL_ADMIN_USER}/${folder_name}" ]]; then
+                chown "${LOCAL_ADMIN_USER}:${DB_GROUP}" "/home/${LOCAL_ADMIN_USER}/${folder_name}"
+                chmod 2775 "/home/${LOCAL_ADMIN_USER}/${folder_name}"
+            fi
+        done
+    fi
+
     log "Reiniciando serviço ${SERVICE_NAME}..."
     systemctl daemon-reload
     systemctl restart "${SERVICE_NAME}"
