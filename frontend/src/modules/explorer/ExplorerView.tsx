@@ -631,7 +631,169 @@ const useStyles = makeStyles({
       cursor: 'default',
     },
   },
+  detailsTable: {
+    borderCollapse: 'collapse',
+    width: '100%',
+  },
+  detailsHeaderRow: {
+    borderBottom: '1px solid #E5E7EB',
+  },
+  detailsHeaderCell: {
+    fontWeight: '400',
+    fontSize: '12px',
+    color: '#4B5563',
+    paddingTop: '4px',
+    paddingBottom: '4px',
+    borderBottom: '1px solid #E5E7EB',
+    borderRight: '1px solid #E5E7EB',
+    whiteSpace: 'nowrap',
+    userSelect: 'none',
+    '&:last-child': {
+      borderRight: 'none',
+    },
+  },
+  detailsRow: {
+    borderBottom: 'none',
+    cursor: 'default',
+    height: '26px',
+    ':hover': {
+      backgroundColor: '#F3F6FA',
+    },
+  },
+  detailsCell: {
+    borderBottom: 'none',
+    paddingTop: '2px',
+    paddingBottom: '2px',
+    fontSize: '12.5px',
+    color: '#1F2937',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  detailsCellMuted: {
+    borderBottom: 'none',
+    paddingTop: '2px',
+    paddingBottom: '2px',
+    fontSize: '12.5px',
+    color: '#4B5563',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  detailsCellSize: {
+    borderBottom: 'none',
+    paddingTop: '2px',
+    paddingBottom: '2px',
+    fontSize: '12.5px',
+    color: '#4B5563',
+    textAlign: 'right',
+    whiteSpace: 'nowrap',
+    fontVariantNumeric: 'tabular-nums',
+  },
 });
+
+const FILE_TYPE_LABELS: Record<string, string> = {
+  exe: 'Aplicativo',
+  msi: 'Aplicativo',
+  appimage: 'Aplicativo',
+  bin: 'Aplicativo',
+  run: 'Aplicativo',
+  sh: 'Aplicativo',
+  bat: 'Aplicativo',
+  cmd: 'Aplicativo',
+  ps1: 'Aplicativo',
+  pst: 'Arquivo de Dados',
+  ost: 'Arquivo de Dados',
+  db: 'Arquivo de Dados',
+  sqlite: 'Arquivo de Dados',
+  sqlite3: 'Arquivo de Dados',
+  dat: 'Arquivo de Dados',
+  mdb: 'Arquivo de Dados',
+  accdb: 'Arquivo de Dados',
+  bak: 'Arquivo de Dados',
+  csv: 'Arquivo de Dados',
+  tsv: 'Arquivo de Dados',
+  json: 'Arquivo de Dados',
+  xml: 'Arquivo de Dados',
+  sql: 'Arquivo de Dados',
+  txt: 'Documento de Texto',
+  log: 'Documento de Texto',
+  md: 'Documento de Texto',
+  pdf: 'Documento PDF',
+  doc: 'Documento do Word',
+  docx: 'Documento do Word',
+  xls: 'Planilha do Excel',
+  xlsx: 'Planilha do Excel',
+  ppt: 'Apresentação',
+  pptx: 'Apresentação',
+  conf: 'Arquivo de Configuração',
+  cfg: 'Arquivo de Configuração',
+  ini: 'Arquivo de Configuração',
+  yaml: 'Arquivo de Configuração',
+  yml: 'Arquivo de Configuração',
+  toml: 'Arquivo de Configuração',
+  env: 'Arquivo de Configuração',
+  zip: 'Pasta Compactada',
+  tar: 'Pasta Compactada',
+  gz: 'Pasta Compactada',
+  tgz: 'Pasta Compactada',
+  '7z': 'Pasta Compactada',
+  rar: 'Pasta Compactada',
+  bz2: 'Pasta Compactada',
+  xz: 'Pasta Compactada',
+  png: 'Arquivo de Imagem',
+  jpg: 'Arquivo de Imagem',
+  jpeg: 'Arquivo de Imagem',
+  gif: 'Arquivo de Imagem',
+  webp: 'Arquivo de Imagem',
+  svg: 'Arquivo de Imagem',
+  bmp: 'Arquivo de Imagem',
+  ico: 'Arquivo de Imagem',
+  mp4: 'Arquivo de Vídeo',
+  mkv: 'Arquivo de Vídeo',
+  avi: 'Arquivo de Vídeo',
+  mov: 'Arquivo de Vídeo',
+  webm: 'Arquivo de Vídeo',
+  mp3: 'Arquivo de Áudio',
+  wav: 'Arquivo de Áudio',
+  ogg: 'Arquivo de Áudio',
+  flac: 'Arquivo de Áudio',
+  iso: 'Imagem de Disco',
+  img: 'Imagem de Disco',
+  rdp: 'Conexão de Área de Trabalho Remota',
+};
+
+function formatModifiedDate(isoDate?: string): string {
+  if (!isoDate) {
+    return '';
+  }
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) {
+    return '';
+  }
+  return new Intl.DateTimeFormat('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+    .format(date)
+    .replace(',', '');
+}
+
+function getEntryTypeLabel(entry: ExplorerEntry): string {
+  if (entry.isDirectory) {
+    return 'Pasta de arquivos';
+  }
+  const lastDot = entry.name.lastIndexOf('.');
+  if (lastDot <= 0 || lastDot === entry.name.length - 1) {
+    return 'Desconhecido';
+  }
+  const ext = entry.name.slice(lastDot + 1).toLowerCase();
+  return FILE_TYPE_LABELS[ext] ?? 'Desconhecido';
+}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) {
@@ -2240,18 +2402,26 @@ export function ExplorerView({
                 <div className={styles.emptyState}>
                   <Text size={200}>
                     {userFolderNotice ??
-                      'Nenhum arquivo ou diretório autorizado carregado.'}
+                      'Esta pasta está vazia.'}
                   </Text>
                 </div>
               )
-            ) : (
-              <Table size="small">
+            ) : filteredEntries.length > 0 ? (
+              <Table size="small" className={styles.detailsTable}>
                 <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell>Nome</TableHeaderCell>
-                    <TableHeaderCell>Permissões</TableHeaderCell>
-                    <TableHeaderCell>Proprietário</TableHeaderCell>
-                    <TableHeaderCell>Tamanho</TableHeaderCell>
+                  <TableRow className={styles.detailsHeaderRow}>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Nome
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Data
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Tipo
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Tamanho
+                    </TableHeaderCell>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -2259,6 +2429,7 @@ export function ExplorerView({
                     <TableRow
                       key={entry.path}
                       data-explorer-item={entry.name}
+                      className={styles.detailsRow}
                       style={{
                         backgroundColor: selectedItemNames.includes(entry.name)
                           ? '#E5F1FB'
@@ -2296,7 +2467,7 @@ export function ExplorerView({
                         });
                       }}
                     >
-                      <TableCell>
+                      <TableCell className={styles.detailsCell}>
                         <span
                           style={{
                             display: 'inline-flex',
@@ -2312,25 +2483,25 @@ export function ExplorerView({
                           {entry.name}
                         </span>
                       </TableCell>
-                      <TableCell>{entry.permissions}</TableCell>
-                      <TableCell>
-                        {entry.owner}:{entry.group}
+                      <TableCell className={styles.detailsCellMuted}>
+                        {formatModifiedDate(entry.modifiedAt)}
                       </TableCell>
-                      <TableCell>
-                        {entry.isDirectory ? '—' : formatBytes(entry.sizeBytes)}
+                      <TableCell className={styles.detailsCellMuted}>
+                        {getEntryTypeLabel(entry)}
+                      </TableCell>
+                      <TableCell className={styles.detailsCellSize}>
+                        {entry.isDirectory ? '' : formatBytes(entry.sizeBytes)}
                       </TableCell>
                     </TableRow>
                   ))}
-                  {filteredEntries.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={4}>
-                        {userFolderNotice ??
-                          'Nenhum arquivo ou diretório autorizado carregado.'}
-                      </TableCell>
-                    </TableRow>
-                  )}
                 </TableBody>
               </Table>
+            ) : (
+              <div className={styles.emptyState}>
+                <Text size={200}>
+                  {userFolderNotice ?? 'Esta pasta está vazia.'}
+                </Text>
+              </div>
             ))}
 
           {section === 'fileserver' && (
@@ -2555,6 +2726,21 @@ export function ExplorerView({
                 </button>
               )}
               <div className={styles.sidebarDivider} />
+              {!explorerContextMenu.entry.protected && (
+                <button
+                  type="button"
+                  className={styles.contextMenuItem}
+                  onClick={() => {
+                    const target = explorerContextMenu.entry;
+                    setExplorerContextMenu(null);
+                    setRenameTarget(target);
+                    setRenameInput(target.name);
+                  }}
+                >
+                  <Rename20Regular />
+                  <span>Renomear</span>
+                </button>
+              )}
               <button
                 type="button"
                 className={styles.contextMenuItem}
@@ -3088,56 +3274,62 @@ export function ExplorerView({
         }}
       >
         <DialogSurface onClick={(event) => event.stopPropagation()}>
-          <DialogBody>
-            <DialogTitle>Renomear item</DialogTitle>
-            <DialogContent>
-              <Input
-                value={renameInput}
-                onChange={(_, data) => setRenameInput(data.value)}
-                style={{ width: '100%', marginTop: '8px' }}
-                autoFocus
-              />
-            </DialogContent>
-            <DialogActions>
-              <Button
-                appearance="secondary"
-                disabled={renaming}
-                onClick={() => setRenameTarget(null)}
-              >
-                Cancelar
-              </Button>
-              <Button
-                appearance="primary"
-                disabled={renaming || !renameInput.trim()}
-                onClick={async () => {
-                  if (!renameTarget) return;
-                  setRenaming(true);
-                  try {
-                    await renameExplorerEntry(
-                      renameTarget.path,
-                      renameInput.trim()
-                    );
-                    setClipboardFeedback(
-                      `Renomeado para "${renameInput.trim()}".`
-                    );
-                    setRenameTarget(null);
-                    await loadSectionData(section, currentPath);
-                  } catch (err) {
-                    setClipboardFeedback(
-                      err instanceof Error
-                        ? err.message
-                        : 'Não foi possível renomear.'
-                    );
-                    setRenameTarget(null);
-                  } finally {
-                    setRenaming(false);
-                  }
-                }}
-              >
-                {renaming ? 'Salvando...' : 'Salvar'}
-              </Button>
-            </DialogActions>
-          </DialogBody>
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault();
+              if (!renameTarget || renaming || !renameInput.trim()) return;
+              const trimmed = renameInput.trim();
+              if (trimmed === renameTarget.name) {
+                setRenameTarget(null);
+                return;
+              }
+              setRenaming(true);
+              try {
+                await renameExplorerEntry(renameTarget.path, trimmed);
+                setClipboardFeedback(`Renomeado para "${trimmed}".`);
+                setRenameTarget(null);
+                await loadSectionData(section, currentPath);
+              } catch (err) {
+                setClipboardFeedback(
+                  err instanceof Error
+                    ? err.message
+                    : 'Não foi possível renomear.'
+                );
+                setRenameTarget(null);
+              } finally {
+                setRenaming(false);
+              }
+            }}
+          >
+            <DialogBody>
+              <DialogTitle>Renomear item</DialogTitle>
+              <DialogContent>
+                <Input
+                  value={renameInput}
+                  onChange={(_, data) => setRenameInput(data.value)}
+                  style={{ width: '100%', marginTop: '8px' }}
+                  autoFocus
+                />
+              </DialogContent>
+              <DialogActions>
+                <Button
+                  type="button"
+                  appearance="secondary"
+                  disabled={renaming}
+                  onClick={() => setRenameTarget(null)}
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  type="submit"
+                  appearance="primary"
+                  disabled={renaming || !renameInput.trim()}
+                >
+                  {renaming ? 'Salvando...' : 'Salvar'}
+                </Button>
+              </DialogActions>
+            </DialogBody>
+          </form>
         </DialogSurface>
       </Dialog>
 
