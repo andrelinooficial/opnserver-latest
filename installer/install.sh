@@ -508,7 +508,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=no
-ReadWritePaths=${DB_DIR} /home/${LOCAL_ADMIN_USER}
+ReadWritePaths=${DB_DIR} -/home/${LOCAL_ADMIN_USER}
 
 [Install]
 WantedBy=multi-user.target
@@ -566,6 +566,10 @@ step_7_create_local_admin() {
         fi
     done
     log "Pastas nativas do usuário preparadas em ${admin_home} (arquivos existentes preservados)."
+
+    if systemctl is-active --quiet "${SERVICE_NAME}"; then
+        systemctl restart "${SERVICE_NAME}"
+    fi
 
     log "Usuário administrador local '${LOCAL_ADMIN_USER}' configurado com sucesso."
 }
