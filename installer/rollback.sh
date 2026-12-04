@@ -268,17 +268,6 @@ else
     HAS_ERROR=1
 fi
 
-if id -u "administrator" >/dev/null 2>&1; then
-    ADMIN_HOME="/home/administrator"
-    install -d -o administrator -g administrator -m 0755 "${ADMIN_HOME}"
-    for folder_name in "Área de Trabalho" "Documentos" "Downloads" "Imagens" "Vídeos"; do
-        if [[ ! -d "${ADMIN_HOME}/${folder_name}" ]]; then
-            install -d -o administrator -g administrator -m 0755 "${ADMIN_HOME}/${folder_name}"
-        fi
-    done
-    log "Pastas nativas e arquivos pessoais em ${ADMIN_HOME} preservados."
-fi
-
 # ---------------------------------------------------------------------------
 # 6. Gravar log de rollback em /var/log/
 # ---------------------------------------------------------------------------
