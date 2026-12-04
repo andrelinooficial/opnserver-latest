@@ -403,6 +403,15 @@ EOF
         journalctl -u "${SERVICE_NAME}" -n 30 --no-pager >&2 || true
         return 1
     fi
+
+    local nginx_site="/etc/nginx/sites-available/opnserver"
+    if [[ -f "${nginx_site}" ]] && ! grep -q 'proxy_set_header Upgrade' "${nginx_site}"; then
+        log "Habilitando suporte a WebSocket no Nginx (${nginx_site})..."
+        sed -i '/proxy_http_version 1.1;/a \        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n        proxy_read_timeout 3600s;' "${nginx_site}"
+        if nginx -t >/dev/null 2>&1; then
+            systemctl reload nginx
+        fi
+    fi
     log "Serviço ${SERVICE_NAME} reiniciado com sucesso."
 }
 
