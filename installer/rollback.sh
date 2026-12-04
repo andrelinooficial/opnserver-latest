@@ -220,14 +220,24 @@ if [[ -d "${SELECTED_BACKUP}/config" ]]; then
     if [[ -f "${SELECTED_BACKUP}/config/${SERVICE_NAME}" ]]; then
         cp -a "${SELECTED_BACKUP}/config/${SERVICE_NAME}" "${SERVICE_FILE}"
     fi
-    log "Configurações (backend.env / Nginx / systemd) restauradas."
+    if [[ -f "${SELECTED_BACKUP}/config/opnserver-authd.py" ]]; then
+        install -d -o root -g root -m 0755 "/usr/local/libexec"
+        install -o root -g root -m 0750 "${SELECTED_BACKUP}/config/opnserver-authd.py" "/usr/local/libexec/opnserver-authd.py"
+    fi
+    if [[ -f "${SELECTED_BACKUP}/config/opnserver-authd.service" ]]; then
+        install -o root -g root -m 0644 "${SELECTED_BACKUP}/config/opnserver-authd.service" "/etc/systemd/system/opnserver-authd.service"
+    fi
+    log "Configurações (backend.env / Nginx / systemd / authd) restauradas."
 fi
 
 # ---------------------------------------------------------------------------
 # 5. Reiniciar serviços e validar saúde
 # ---------------------------------------------------------------------------
-log "Reiniciando ${SERVICE_NAME} e Nginx..."
+log "Reiniciando opnserver-authd, ${SERVICE_NAME} e Nginx..."
 systemctl daemon-reload
+if systemctl list-unit-files opnserver-authd.service >/dev/null 2>&1; then
+    systemctl restart opnserver-authd.service 2>&1 | tee -a "${DETAIL_LOG}" || true
+fi
 if ! systemctl start "${SERVICE_NAME}"; then
     log "[ERRO] Falha ao iniciar ${SERVICE_NAME}."
     journalctl -u "${SERVICE_NAME}" -n 30 --no-pager 2>&1 | tee -a "${DETAIL_LOG}" || true

@@ -156,6 +156,7 @@ step_1_install_dependencies() {
         python3-pip
         sqlite3
         libsqlite3-0
+        bash-completion
     )
 
     local missing_pkgs=()

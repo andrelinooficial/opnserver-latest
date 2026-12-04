@@ -9,30 +9,8 @@ export interface TerminalSessionInfo {
   os_release?: string;
 }
 
-export interface TerminalExecuteRequest {
-  command: string;
-  cwd?: string;
-}
-
-export interface TerminalExecuteResponse {
-  stdout: string;
-  stderr: string;
-  exit_code: number;
-  cwd: string;
-  executed_at: string;
-}
-
 export function fetchTerminalSession(): Promise<TerminalSessionInfo> {
   return apiRequest<TerminalSessionInfo>('/terminal/session');
-}
-
-export function executeTerminalCommand(
-  payload: TerminalExecuteRequest
-): Promise<TerminalExecuteResponse> {
-  return apiRequest<TerminalExecuteResponse>('/terminal/execute', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
 }
 
 export function getTerminalWebSocketUrl(cols = 100, rows = 28): string {

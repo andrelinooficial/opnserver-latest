@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import contextlib
 import fcntl
 import json
@@ -33,6 +34,7 @@ router = APIRouter(prefix="/terminal", tags=["terminal"])
 
 _ALLOWED_TERMINAL_USERS = {"administrator", ".\\administrator"}
 _MAX_ACTIVE_TERMINALS = 2
+_MAX_WS_MESSAGE_BYTES = 65536
 _IDLE_TIMEOUT_SECONDS = 900
 _ACTIVE_TERMINAL_PIDS: set[int] = set()
 
@@ -51,15 +53,16 @@ def _ensure_terminal_admin(session: dict[str, Any]) -> None:
 
 
 def _is_valid_ws_origin(websocket: WebSocket) -> bool:
-    """Proteção contra Cross-Site WebSocket Hijacking (CSWSH)."""
+    """Proteção estrita contra Cross-Site WebSocket Hijacking (CSWSH)."""
+    req_host = (websocket.headers.get("host") or "").lower()
+    req_hostname = req_host.split(":", 1)[0]
     origin = (websocket.headers.get("origin") or "").strip()
     if not origin:
-        return True
+        return req_hostname in {"localhost", "127.0.0.1"}
+
     parsed_origin = urlparse(origin)
     origin_host = (parsed_origin.netloc or "").lower()
-    req_host = (websocket.headers.get("host") or "").lower()
     origin_hostname = (parsed_origin.hostname or "").lower()
-    req_hostname = req_host.split(":", 1)[0]
     if origin_host and req_host and (origin_host == req_host or origin_hostname == req_hostname):
         return True
     # Permite acesso local de desenvolvimento (localhost / 127.0.0.1 via Vite proxy)
@@ -133,13 +136,27 @@ def _request_pty_from_authd(cols: int, rows: int) -> tuple[dict[str, Any], int]:
 
 
 def _terminate_pty_process(pid: int) -> None:
-    """Encerra o grupo de processos do shell PTY de forma limpa."""
+    """Encerra o processo do shell PTY quando permitido."""
     if pid <= 0:
         return
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.kill(pid, signal.SIGHUP)
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.kill(pid, signal.SIGKILL)
+
+
+async def _write_all_nonblocking(fd: int, data: bytes) -> None:
+    """Escreve todo o buffer no descritor não bloqueante sem perder bytes em colagens grandes."""
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        try:
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                break
+            written += n
+        except BlockingIOError:
+            await asyncio.sleep(0.005)
 
 
 @router.get("/session")
@@ -156,9 +173,8 @@ def get_terminal_session(
         cwd = "/home/administrator"
         shell = "/bin/bash"
 
-    authd_available = AUTH_SOCKET_PATH.exists()
     return {
-        "connected": authd_available,
+        "connected": AUTH_SOCKET_PATH.exists(),
         "username": "administrator",
         "hostname": platform.node() or "opnserver",
         "cwd": cwd,
@@ -216,23 +232,41 @@ async def terminal_websocket(websocket: WebSocket) -> None:
     loop = asyncio.get_running_loop()
     last_activity = time.monotonic()
     closed = asyncio.Event()
+    output_queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+    utf8_decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
     def _on_pty_readable() -> None:
         nonlocal last_activity
         try:
             data = os.read(master_fd, 4096)
             if not data:
+                output_queue.put_nowait(None)
                 closed.set()
                 return
             last_activity = time.monotonic()
-            text = data.decode("utf-8", errors="replace")
-            asyncio.create_task(websocket.send_text(text))
+            output_queue.put_nowait(data)
         except BlockingIOError:
             return
         except OSError:
+            output_queue.put_nowait(None)
             closed.set()
 
     loop.add_reader(master_fd, _on_pty_readable)
+
+    async def _pty_sender() -> None:
+        while True:
+            chunk = await output_queue.get()
+            if chunk is None:
+                tail = utf8_decoder.decode(b"", final=True)
+                if tail:
+                    with contextlib.suppress(Exception):
+                        await websocket.send_text(tail)
+                with contextlib.suppress(Exception):
+                    await websocket.close(code=1000, reason="Shell encerrado")
+                break
+            text = utf8_decoder.decode(chunk, final=False)
+            if text:
+                await websocket.send_text(text)
 
     async def _idle_watchdog() -> None:
         while not closed.is_set():
@@ -244,13 +278,17 @@ async def terminal_websocket(websocket: WebSocket) -> None:
                     )
                     await websocket.close(code=1000, reason="Idle timeout")
                 closed.set()
+                output_queue.put_nowait(None)
                 break
 
+    sender_task = asyncio.create_task(_pty_sender())
     watchdog_task = asyncio.create_task(_idle_watchdog())
 
     try:
         while not closed.is_set():
             raw = await websocket.receive_text()
+            if len(raw) > _MAX_WS_MESSAGE_BYTES:
+                continue
             last_activity = time.monotonic()
             try:
                 msg = json.loads(raw)
@@ -263,7 +301,9 @@ async def terminal_websocket(websocket: WebSocket) -> None:
             if msg_type == "input":
                 text_data = msg.get("data")
                 if isinstance(text_data, str) and text_data:
-                    os.write(master_fd, text_data.encode("utf-8", errors="ignore"))
+                    await _write_all_nonblocking(
+                        master_fd, text_data.encode("utf-8", errors="ignore")
+                    )
             elif msg_type == "resize":
                 try:
                     new_cols = max(10, min(300, int(msg.get("cols", cols))))
@@ -276,6 +316,8 @@ async def terminal_websocket(websocket: WebSocket) -> None:
         pass
     finally:
         closed.set()
+        output_queue.put_nowait(None)
+        sender_task.cancel()
         watchdog_task.cancel()
         with contextlib.suppress(Exception):
             loop.remove_reader(master_fd)

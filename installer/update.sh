@@ -149,10 +149,12 @@ step_1_backup() {
         warn "Backend atual não encontrado em ${APP_DIR}/app para backup."
     fi
 
-    log "Fazendo backup dos arquivos de configuração (Nginx, env, systemd)..."
+    log "Fazendo backup dos arquivos de configuração (Nginx, env, systemd, authd)..."
     if [[ -f "${ENV_FILE}" ]]; then cp -a "${ENV_FILE}" "${BACKUP_DIR}/config/"; fi
     if [[ -f "${NGINX_SITE}" ]]; then cp -a "${NGINX_SITE}" "${BACKUP_DIR}/config/"; fi
     if [[ -f "${SERVICE_FILE}" ]]; then cp -a "${SERVICE_FILE}" "${BACKUP_DIR}/config/"; fi
+    if [[ -f "/usr/local/libexec/opnserver-authd.py" ]]; then cp -a "/usr/local/libexec/opnserver-authd.py" "${BACKUP_DIR}/config/"; fi
+    if [[ -f "/etc/systemd/system/opnserver-authd.service" ]]; then cp -a "/etc/systemd/system/opnserver-authd.service" "${BACKUP_DIR}/config/"; fi
 
     cat > "${BACKUP_DIR}/manifest.txt" <<EOF
 timestamp=${TIMESTAMP}
@@ -364,6 +366,11 @@ EOF
         chmod 0640 "${ENV_FILE}"
     elif ! grep -q '^OPNSERVER_SESSION_SECRET=' "${ENV_FILE}"; then
         printf 'OPNSERVER_SESSION_SECRET=%s\n' "$(openssl rand -hex 32)" >> "${ENV_FILE}"
+    fi
+
+    if ! dpkg -s bash-completion >/dev/null 2>&1; then
+        log "Instalando bash-completion para autocompletar no Terminal..."
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash-completion >/dev/null 2>&1 || true
     fi
 
     if [[ -f "${REPO_DIR}/system/permissions/opnserver-authd.py" && -f "${REPO_DIR}/system/systemd/opnserver-authd.service" ]]; then

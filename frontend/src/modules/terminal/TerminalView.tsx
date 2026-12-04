@@ -165,7 +165,14 @@ export function TerminalView() {
     resizeObserver.observe(container);
 
     const handleWindowTabCapture = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab') return;
+      if (
+        event.key !== 'Tab' ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.metaKey
+      ) {
+        return;
+      }
       const focusedTerminalWin = document.querySelector(
         '[data-terminal-focused="true"]'
       );
