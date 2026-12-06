@@ -42,6 +42,7 @@ BLOCKED_SYSTEM_ACCOUNTS = {
 _RATE_LIMIT_MAX_ATTEMPTS = 3
 _RATE_LIMIT_LOCK_SECONDS = 60
 _IP_GLOBAL_MAX_ATTEMPTS = 6
+_ACCOUNT_GLOBAL_MAX_ATTEMPTS = 12
 _rate_lock = threading.Lock()
 
 
@@ -121,23 +122,24 @@ def _ensure_rate_limit_table(db: Session) -> None:
     )
 
 
-def _client_keys(request: Request, username: str) -> tuple[str, str]:
+def _client_keys(request: Request, username: str) -> tuple[str, str, str]:
     ip = _resolve_client_ip(request)
-    return f"user:{ip}:{username.lower()}", f"ip:{ip}"
+    uname = username.lower()
+    return f"user:{ip}:{uname}", f"ip:{ip}", f"account:{uname}"
 
 
 def check_rate_limit(request: Request, username: str, db: Session) -> None:
-    """Bloqueia por 60s após 3 erros seguidos por usuário/IP ou 6 erros globais por IP."""
-    user_key, ip_key = _client_keys(request, username)
+    """Bloqueia por 60s após 3 erros por usuário/IP, 6 por IP ou 12 globais por conta."""
+    user_key, ip_key, account_key = _client_keys(request, username)
     now = time.time()
     with _rate_lock:
         _ensure_rate_limit_table(db)
         rows = db.execute(
             text(
                 "SELECT client_key, locked_until FROM auth_rate_limits "
-                "WHERE client_key IN (:uk, :ik)"
+                "WHERE client_key IN (:uk, :ik, :ak)"
             ),
-            {"uk": user_key, "ik": ip_key},
+            {"uk": user_key, "ik": ip_key, "ak": account_key},
         ).fetchall()
 
         max_locked_until = max((float(r[1]) for r in rows), default=0.0)
@@ -200,19 +202,29 @@ def register_failed_attempt(
     db: Session,
 ) -> tuple[bool, int]:
     """Registra falha de login; retorna (bloqueado, segundos_ou_tentativas_restantes)."""
-    user_key, ip_key = _client_keys(request, username)
+    user_key, ip_key, account_key = _client_keys(request, username)
     now = time.time()
     with _rate_lock:
         _ensure_rate_limit_table(db)
+        db.execute(
+            text(
+                "DELETE FROM auth_rate_limits "
+                "WHERE locked_until <= :now AND (:now - updated_at) > 3600"
+            ),
+            {"now": now},
+        )
         user_locked_until = _increment_key_failure(
             db, user_key, _RATE_LIMIT_MAX_ATTEMPTS, now
         )
         ip_locked_until = _increment_key_failure(
             db, ip_key, _IP_GLOBAL_MAX_ATTEMPTS, now
         )
+        account_locked_until = _increment_key_failure(
+            db, account_key, _ACCOUNT_GLOBAL_MAX_ATTEMPTS, now
+        )
         db.commit()
 
-        locked_until = max(user_locked_until, ip_locked_until)
+        locked_until = max(user_locked_until, ip_locked_until, account_locked_until)
         if locked_until > now:
             remaining_sec = max(1, int(math.ceil(locked_until - now)))
             record_auth_audit(
@@ -235,12 +247,15 @@ def register_failed_attempt(
 
 
 def clear_failed_attempts(request: Request, username: str, db: Session) -> None:
-    user_key, ip_key = _client_keys(request, username)
+    user_key, ip_key, account_key = _client_keys(request, username)
     with _rate_lock:
         _ensure_rate_limit_table(db)
         db.execute(
-            text("DELETE FROM auth_rate_limits WHERE client_key IN (:uk, :ik)"),
-            {"uk": user_key, "ik": ip_key},
+            text(
+                "DELETE FROM auth_rate_limits "
+                "WHERE client_key IN (:uk, :ik, :ak)"
+            ),
+            {"uk": user_key, "ik": ip_key, "ak": account_key},
         )
         db.commit()
 

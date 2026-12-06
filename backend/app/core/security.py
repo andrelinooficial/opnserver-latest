@@ -12,6 +12,10 @@ from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
 
 SESSION_COOKIE_NAME = "opnserver_session"
 SESSION_TTL_SECONDS = 8 * 60 * 60
@@ -165,11 +169,57 @@ def verify_same_origin(request: Request) -> None:
         )
 
 
-def get_current_session(request: Request) -> dict[str, Any]:
-    """Dependência FastAPI que exige sessão válida no cookie HttpOnly."""
+def _ensure_revoked_tokens_table(db: Session) -> None:
+    db.execute(
+        text(
+            "CREATE TABLE IF NOT EXISTS revoked_tokens ("
+            "jti TEXT PRIMARY KEY, "
+            "expires_at INTEGER NOT NULL"
+            ")"
+        )
+    )
+
+
+def revoke_session_token(db: Session, payload: dict[str, Any]) -> None:
+    """Revoga imediatamente o jti do token no SQLite até sua expiração."""
+    jti = payload.get("jti")
+    exp = payload.get("exp")
+    if not isinstance(jti, str) or not jti.strip():
+        return
+    exp_ts = int(exp) if isinstance(exp, int) else int(time.time()) + SESSION_TTL_SECONDS
+    now = int(time.time())
+    _ensure_revoked_tokens_table(db)
+    db.execute(text("DELETE FROM revoked_tokens WHERE expires_at < :now"), {"now": now})
+    db.execute(
+        text(
+            "INSERT OR IGNORE INTO revoked_tokens (jti, expires_at) "
+            "VALUES (:jti, :exp)"
+        ),
+        {"jti": jti.strip(), "exp": exp_ts},
+    )
+    db.commit()
+
+
+def is_token_revoked(db: Session, payload: dict[str, Any]) -> bool:
+    jti = payload.get("jti")
+    if not isinstance(jti, str) or not jti.strip():
+        return True
+    _ensure_revoked_tokens_table(db)
+    row = db.execute(
+        text("SELECT 1 FROM revoked_tokens WHERE jti = :jti LIMIT 1"),
+        {"jti": jti.strip()},
+    ).first()
+    return row is not None
+
+
+def get_current_session(
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Dependência FastAPI que exige sessão válida e não revogada no cookie HttpOnly."""
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
     session = verify_session_token(token)
-    if session is None:
+    if session is None or is_token_revoked(db, session):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Sessão ausente ou expirada. Faça login novamente.",

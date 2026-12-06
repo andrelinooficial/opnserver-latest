@@ -71,6 +71,11 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
     updated_at REAL NOT NULL DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+    jti TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL
+);
+
 INSERT OR IGNORE INTO app_settings (key, value, category) VALUES
     ('system.timezone', 'America/Sao_Paulo', 'system'),
     ('ui.default_wallpaper', '/images/wallpapers/bg01.jpg', 'ui'),

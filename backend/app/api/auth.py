@@ -12,6 +12,7 @@ from app.core.security import (
     SESSION_TTL_SECONDS,
     create_session_token,
     get_current_session,
+    revoke_session_token,
     verify_same_origin,
     verify_session_token,
 )
@@ -104,10 +105,7 @@ def login(
                 )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail=(
-                    f"Usuário ou senha incorretos. "
-                    f"Tentativas restantes antes do bloqueio: {lock_or_left}."
-                ),
+                detail="Usuário ou senha incorretos.",
             )
         canonical_user = ".\\administrator"
         groups = ["opnadmin"]
@@ -200,6 +198,7 @@ def logout(
         secure=is_https,
     )
     if session is not None:
+        revoke_session_token(db, session)
         record_auth_audit(db, actor, "logout", "success", request)
     return {"detail": "Sessão encerrada."}
 
@@ -225,6 +224,7 @@ def change_password(
             db,
             request,
         )
+        revoke_session_token(db, session)
         new_token = create_session_token(
             username,
             groups,
