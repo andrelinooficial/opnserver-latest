@@ -125,30 +125,44 @@ def verify_session_token(token: str) -> dict[str, Any] | None:
     return payload
 
 
+def _extract_hostname(netloc: str) -> str:
+    if not netloc:
+        return ""
+    try:
+        return (urlparse(f"//{netloc}").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
 def verify_same_origin(request: Request) -> None:
     """Protege endpoints sensíveis contra CSRF validando Origin/Referer quando presentes."""
-    host = (request.headers.get("host") or "").strip().lower()
+    host = (
+        request.headers.get("x-forwarded-host")
+        or request.headers.get("host")
+        or ""
+    ).strip().lower()
     if not host:
         return
 
-    origin = (request.headers.get("origin") or "").strip()
-    if origin:
-        parsed = urlparse(origin)
-        if (parsed.netloc or "").lower() != host:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Origem da requisição não autorizada.",
-            )
+    host_name = _extract_hostname(host)
+    if not host_name:
         return
 
-    referer = (request.headers.get("referer") or "").strip()
-    if referer:
-        parsed = urlparse(referer)
-        if (parsed.netloc or "").lower() != host:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Origem da requisição não autorizada.",
-            )
+    for header_name in ("origin", "referer"):
+        raw_value = (request.headers.get(header_name) or "").strip()
+        if not raw_value:
+            continue
+        parsed = urlparse(raw_value)
+        source_netloc = (parsed.netloc or "").lower()
+        source_hostname = (parsed.hostname or "").lower()
+        if source_netloc == host:
+            return
+        if source_hostname and source_hostname == host_name:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Origem da requisição não autorizada.",
+        )
 
 
 def get_current_session(request: Request) -> dict[str, Any]:
