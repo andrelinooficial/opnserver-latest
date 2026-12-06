@@ -28,6 +28,7 @@ export interface AuthSession {
 interface AuthContextValue {
   session: AuthSession | null;
   isAuthenticated: boolean;
+  isCheckingSession: boolean;
   mustChangePassword: boolean;
   isEnteringDesktop: boolean;
   login: (username: string, password: string) => Promise<void>;
@@ -36,62 +37,42 @@ interface AuthContextValue {
   refreshProvisioningStatus: () => Promise<void>;
 }
 
-const SESSION_STORAGE_KEY = 'opnserver.auth.session.v1';
+const LEGACY_SESSION_STORAGE_KEY = 'opnserver.auth.session.v1';
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-function loadStoredSession(): AuthSession | null {
-  try {
-    const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-    if (!raw) {
-      return null;
-    }
-    return JSON.parse(raw) as AuthSession;
-  } catch {
-    return null;
-  }
-}
-
-function saveStoredSession(nextSession: AuthSession | null) {
-  try {
-    if (nextSession) {
-      window.sessionStorage.setItem(
-        SESSION_STORAGE_KEY,
-        JSON.stringify(nextSession)
-      );
-    } else {
-      window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage errors
-  }
-}
-
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [session, setSession] = useState<AuthSession | null>(loadStoredSession);
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [isCheckingSession, setIsCheckingSession] = useState(true);
   const [isEnteringDesktop, setIsEnteringDesktop] = useState(false);
   // Mantém a senha atual em memória apenas durante o fluxo obrigatório de troca inicial na LoginPage
   const pendingCurrentPasswordRef = useRef<string>('');
 
   useEffect(() => {
+    try {
+      window.sessionStorage.removeItem(LEGACY_SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+
     let cancelled = false;
     async function syncSession() {
       try {
         const remote = await fetchCurrentSessionApi();
         if (!cancelled) {
           setSession(remote);
-          saveStoredSession(remote);
         }
       } catch {
         if (!cancelled) {
           setSession(null);
-          saveStoredSession(null);
+        }
+      } finally {
+        if (!cancelled) {
+          setIsCheckingSession(false);
         }
       }
     }
-    if (session) {
-      void syncSession();
-    }
+    void syncSession();
     return () => {
       cancelled = true;
     };
@@ -111,7 +92,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     async (username: string, password: string) => {
       const resolvedSession = await loginApi(username, password);
       setSession(resolvedSession);
-      saveStoredSession(resolvedSession);
 
       if (resolvedSession.mustChangePassword) {
         pendingCurrentPasswordRef.current = password;
@@ -126,7 +106,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const completeInitialPasswordChange = useCallback(
     async (newPassword: string) => {
-      const currentPassword = pendingCurrentPasswordRef.current || 'opnserver';
+      const currentPassword = pendingCurrentPasswordRef.current;
+      if (!currentPassword) {
+        setSession(null);
+        throw new Error('Sessão expirada durante a troca de senha. Faça login novamente.');
+      }
       const res = await changeAdministratorPasswordApi({
         currentPassword,
         newPassword,
@@ -137,13 +121,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!prev) {
           return prev;
         }
-        const updated: AuthSession = {
+        return {
           ...prev,
           mustChangePassword: Boolean(res.mustChangePassword ?? false),
           initialPasswordChanged: Boolean(res.initialPasswordChanged ?? true),
         };
-        saveStoredSession(updated);
-        return updated;
       });
 
       await enterDesktop();
@@ -157,7 +139,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Ignora erro de rede ao encerrar sessão local
     });
     setSession(null);
-    saveStoredSession(null);
   }, []);
 
   const refreshProvisioningStatus = useCallback(async () => {
@@ -170,14 +151,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!prev) {
           return prev;
         }
-        const updated: AuthSession = {
+        return {
           ...prev,
           adProvisioned: prov.adProvisioned,
           initialPasswordChanged: prov.initialPasswordChanged,
           domainName: prov.domainName,
         };
-        saveStoredSession(updated);
-        return updated;
       });
     } catch {
       // Mantém estado atual se o backend estiver indisponível
@@ -189,6 +168,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       value={{
         session,
         isAuthenticated: Boolean(session),
+        isCheckingSession,
         mustChangePassword: Boolean(session?.mustChangePassword),
         isEnteringDesktop,
         login,

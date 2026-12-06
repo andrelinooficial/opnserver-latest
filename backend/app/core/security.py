@@ -7,20 +7,46 @@ import json
 import os
 import secrets
 import time
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import Depends, HTTPException, Request, status
 
 SESSION_COOKIE_NAME = "opnserver_session"
 SESSION_TTL_SECONDS = 8 * 60 * 60
+_SECRET_FILE_PATH = Path("/var/lib/opnserver/.session_secret")
 
-# Usa segredo configurado em ambiente ou gera chave efêmera criptográfica por processo
+# Usa segredo configurado em ambiente, arquivo persistido ou fallback efêmero
 _EPHEMERAL_SECRET = secrets.token_hex(32)
+_CACHED_FILE_SECRET: str | None = None
 
 
 def _get_signing_key() -> bytes:
-    secret = os.environ.get("OPNSERVER_SESSION_SECRET", "").strip() or _EPHEMERAL_SECRET
-    return secret.encode("utf-8")
+    global _CACHED_FILE_SECRET
+    env_secret = os.environ.get("OPNSERVER_SESSION_SECRET", "").strip()
+    if env_secret:
+        return env_secret.encode("utf-8")
+
+    if _CACHED_FILE_SECRET:
+        return _CACHED_FILE_SECRET.encode("utf-8")
+
+    try:
+        if _SECRET_FILE_PATH.is_file():
+            stored = _SECRET_FILE_PATH.read_text(encoding="utf-8").strip()
+            if len(stored) >= 32:
+                _CACHED_FILE_SECRET = stored
+                return stored.encode("utf-8")
+        if _SECRET_FILE_PATH.parent.is_dir():
+            generated = secrets.token_hex(32)
+            _SECRET_FILE_PATH.write_text(generated, encoding="utf-8")
+            os.chmod(_SECRET_FILE_PATH, 0o600)
+            _CACHED_FILE_SECRET = generated
+            return generated.encode("utf-8")
+    except OSError:
+        pass
+
+    return _EPHEMERAL_SECRET.encode("utf-8")
 
 
 def _b64url_encode(data: bytes) -> str:
@@ -39,13 +65,15 @@ def create_session_token(
     must_change_password: bool = False,
 ) -> str:
     """Cria um token de sessão assinado com HMAC-SHA256 e expiração."""
+    now = int(time.time())
     payload = {
+        "jti": secrets.token_hex(16),
         "sub": username,
         "groups": groups,
         "authMode": auth_mode,
         "mustChangePassword": must_change_password,
-        "iat": int(time.time()),
-        "exp": int(time.time()) + SESSION_TTL_SECONDS,
+        "iat": now,
+        "exp": now + SESSION_TTL_SECONDS,
     }
     encoded_payload = _b64url_encode(
         json.dumps(payload, separators=(",", ":")).encode("utf-8")
@@ -80,11 +108,47 @@ def verify_session_token(token: str) -> dict[str, Any] | None:
 
     if not isinstance(payload, dict):
         return None
+    sub = payload.get("sub")
+    groups = payload.get("groups")
+    if not isinstance(sub, str) or not sub.strip():
+        return None
+    if not isinstance(groups, list) or not all(isinstance(g, str) for g in groups):
+        return None
+    now = int(time.time())
+    iat = payload.get("iat", 0)
     exp = payload.get("exp", 0)
-    if not isinstance(exp, int) or exp < int(time.time()):
+    if not isinstance(iat, int) or iat > now + 30:
+        return None
+    if not isinstance(exp, int) or exp < now:
         return None
 
     return payload
+
+
+def verify_same_origin(request: Request) -> None:
+    """Protege endpoints sensíveis contra CSRF validando Origin/Referer quando presentes."""
+    host = (request.headers.get("host") or "").strip().lower()
+    if not host:
+        return
+
+    origin = (request.headers.get("origin") or "").strip()
+    if origin:
+        parsed = urlparse(origin)
+        if (parsed.netloc or "").lower() != host:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Origem da requisição não autorizada.",
+            )
+        return
+
+    referer = (request.headers.get("referer") or "").strip()
+    if referer:
+        parsed = urlparse(referer)
+        if (parsed.netloc or "").lower() != host:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Origem da requisição não autorizada.",
+            )
 
 
 def get_current_session(request: Request) -> dict[str, Any]:

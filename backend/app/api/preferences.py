@@ -192,15 +192,29 @@ def update_preferences(
 
 @router.get("/appearance")
 def get_appearance(
+    request: Request,
     username: str = "administrator",
     db: Session = Depends(get_db),
 ) -> dict[str, str | bool]:
-    """Retorna as preferências visuais globais da interface armazenadas no SQLite."""
+    """Retorna as preferências visuais da interface armazenadas no SQLite."""
     lock_wp = _get_app_setting(
         db, "ui.lock_wallpaper", "/images/wallpapers/bg02.jpg"
     )
     if lock_wp == "/images/background-lock.jpg":
         lock_wp = "/images/wallpapers/bg02.jpg"
+
+    avatar_key = _normalize_avatar_key(username)
+    avatar_url = _get_app_setting(db, f"ui.avatar.{avatar_key}", "")
+    admin_avatar_url = _get_app_setting(db, "ui.avatar.administrator", "")
+
+    token = request.cookies.get(SESSION_COOKIE_NAME, "")
+    if verify_session_token(token) is None:
+        return {
+            "lockWallpaperUrl": lock_wp,
+            "avatarUrl": avatar_url,
+            "adminAvatarUrl": admin_avatar_url,
+        }
+
     default_wp = _get_app_setting(
         db, "ui.default_wallpaper", "/images/wallpapers/bg01.jpg"
     )
@@ -210,9 +224,6 @@ def get_appearance(
     start_menu_style = _get_app_setting(db, "ui.start_menu_style", "standard")
     if start_menu_style not in ("standard", "minimal"):
         start_menu_style = "standard"
-    avatar_key = _normalize_avatar_key(username)
-    avatar_url = _get_app_setting(db, f"ui.avatar.{avatar_key}", "")
-    admin_avatar_url = _get_app_setting(db, "ui.avatar.administrator", "")
     return {
         "lockWallpaperUrl": lock_wp,
         "defaultWallpaperUrl": default_wp,
@@ -552,20 +563,39 @@ def get_uploaded_avatar(filename: str) -> FileResponse:
 
 
 @router.get("/wallpapers/{filename}")
-def get_uploaded_wallpaper(filename: str) -> FileResponse:
-    """Serve uma imagem de papel de parede armazenada em /var/lib/opnserver/wallpapers/."""
+def get_uploaded_wallpaper(
+    filename: str,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    """Serve uma imagem de papel de parede; sem sessão libera apenas a da tela de bloqueio."""
     if not _SAFE_FILENAME_RE.match(filename):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Nome de arquivo inválido.",
         )
+
+    token = request.cookies.get(SESSION_COOKIE_NAME, "")
+    if verify_session_token(token) is None:
+        lock_wp = _get_app_setting(
+            db, "ui.lock_wallpaper", "/images/wallpapers/bg02.jpg"
+        )
+        if lock_wp != f"/api/system/wallpapers/{filename}":
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Sessão ausente ou expirada. Faça login novamente.",
+            )
+
     file_path = _wallpapers_dir() / filename
     if not file_path.is_file():
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Papel de parede não encontrado.",
         )
-    return FileResponse(file_path)
+    return FileResponse(
+        file_path,
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
 
 
 _PROTECTED_SYSTEM_WALLPAPERS = {

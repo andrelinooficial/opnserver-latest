@@ -12,6 +12,8 @@ from app.core.security import (
     SESSION_TTL_SECONDS,
     create_session_token,
     get_current_session,
+    verify_same_origin,
+    verify_session_token,
 )
 from app.services.auth_service import (
     authenticate_samba_ad,
@@ -58,7 +60,7 @@ def _set_session_cookie(
     )
 
 
-@router.post("/login")
+@router.post("/login", dependencies=[Depends(verify_same_origin)])
 def login(
     payload: LoginRequest,
     request: Request,
@@ -66,22 +68,49 @@ def login(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Autentica o usuário (`.\\administrator` local via PAM ou conta Samba AD) e emite cookie HttpOnly."""
+    response.headers["Cache-Control"] = "no-store"
     prov = read_provisioning_state(db)
     identity = parse_login_identity(payload.username, bool(prov["adProvisioned"]))
 
-    check_rate_limit(request, identity.username)
+    check_rate_limit(request, identity.username, db)
 
     if identity.auth_mode == "local":
-        validate_local_account_eligibility(identity, db, request)
+        try:
+            validate_local_account_eligibility(identity, db, request)
+        except HTTPException as exc:
+            locked, lock_or_left = register_failed_attempt(request, identity.username, db)
+            if locked:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        f"Muitas tentativas inválidas. Acesso bloqueado temporariamente. "
+                        f"Tente novamente em {lock_or_left}s."
+                    ),
+                    headers={"Retry-After": str(lock_or_left)},
+                ) from exc
+            raise
+
         if not verify_local_admin_password(payload.password):
-            register_failed_attempt(request, identity.username)
+            locked, lock_or_left = register_failed_attempt(request, identity.username, db)
             record_auth_audit(db, ".\\administrator", "login", "denied", request)
+            if locked:
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail=(
+                        f"Muitas tentativas inválidas. Acesso bloqueado temporariamente. "
+                        f"Tente novamente em {lock_or_left}s."
+                    ),
+                    headers={"Retry-After": str(lock_or_left)},
+                )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Usuário ou senha incorretos.",
+                detail=(
+                    f"Usuário ou senha incorretos. "
+                    f"Tentativas restantes antes do bloqueio: {lock_or_left}."
+                ),
             )
         canonical_user = ".\\administrator"
-        groups = ["Local Admins"]
+        groups = ["opnadmin"]
         must_change_password = not bool(prov["initialPasswordChanged"])
     else:
         groups = authenticate_samba_ad(
@@ -94,7 +123,7 @@ def login(
         canonical_user = identity.username
         must_change_password = False
 
-    clear_failed_attempts(request, identity.username)
+    clear_failed_attempts(request, identity.username, db)
     token = create_session_token(
         canonical_user,
         groups,
@@ -117,10 +146,12 @@ def login(
 
 @router.get("/me")
 def get_me(
+    response: Response,
     session: dict[str, Any] = Depends(get_current_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Retorna a sessão autenticada e o status atual do provisioning_state."""
+    response.headers["Cache-Control"] = "no-store"
     prov = read_provisioning_state(db)
     auth_mode = str(session.get("authMode") or "local")
     must_change = (
@@ -147,19 +178,33 @@ def get_provisioning_status(
     return read_provisioning_state(db)
 
 
-@router.post("/logout")
+@router.post("/logout", dependencies=[Depends(verify_same_origin)])
 def logout(
     request: Request,
     response: Response,
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """Encerra a sessão removendo o cookie HttpOnly."""
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
-    record_auth_audit(db, ".\\administrator", "logout", "success", request)
+    response.headers["Cache-Control"] = "no-store"
+    token = request.cookies.get(SESSION_COOKIE_NAME, "")
+    session = verify_session_token(token)
+    actor = str(session["sub"]) if session and isinstance(session.get("sub"), str) else "anonymous"
+    is_https = request.url.scheme == "https" or (
+        request.headers.get("x-forwarded-proto", "").lower() == "https"
+    )
+    response.delete_cookie(
+        key=SESSION_COOKIE_NAME,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=is_https,
+    )
+    if session is not None:
+        record_auth_audit(db, actor, "logout", "success", request)
     return {"detail": "Sessão encerrada."}
 
 
-@router.post("/change-password")
+@router.post("/change-password", dependencies=[Depends(verify_same_origin)])
 def change_password(
     payload: ChangePasswordRequest,
     request: Request,
@@ -168,6 +213,7 @@ def change_password(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Altera a senha real do usuário autenticado (local `administrator` via PAM ou Samba AD)."""
+    response.headers["Cache-Control"] = "no-store"
     username = str(session["sub"])
     auth_mode = str(session.get("authMode") or "local")
     groups = list(session.get("groups", []))

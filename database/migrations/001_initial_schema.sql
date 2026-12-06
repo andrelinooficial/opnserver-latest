@@ -64,6 +64,13 @@ CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs (created_at);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_module ON audit_logs (module);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_username ON audit_logs (username);
 
+CREATE TABLE IF NOT EXISTS auth_rate_limits (
+    client_key TEXT PRIMARY KEY,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    locked_until REAL NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL DEFAULT 0
+);
+
 INSERT OR IGNORE INTO app_settings (key, value, category) VALUES
     ('system.timezone', 'America/Sao_Paulo', 'system'),
     ('ui.default_wallpaper', '/images/wallpapers/bg01.jpg', 'ui'),

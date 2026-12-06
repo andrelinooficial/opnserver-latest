@@ -375,6 +375,9 @@ EOF
 
     if [[ -f "${REPO_DIR}/system/permissions/opnserver-authd.py" && -f "${REPO_DIR}/system/systemd/opnserver-authd.service" ]]; then
         log "Atualizando daemon de autenticação PAM restrito (opnserver-authd)..."
+        if [[ -f "${REPO_DIR}/system/pam/opnserver" ]]; then
+            install -o root -g root -m 0644 "${REPO_DIR}/system/pam/opnserver" "/etc/pam.d/opnserver"
+        fi
         install -d -o root -g root -m 0755 "/usr/local/libexec"
         install -o root -g root -m 0750 "${REPO_DIR}/system/permissions/opnserver-authd.py" "/usr/local/libexec/opnserver-authd.py"
         install -o root -g root -m 0644 "${REPO_DIR}/system/systemd/opnserver-authd.service" "/etc/systemd/system/opnserver-authd.service"

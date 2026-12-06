@@ -1,0 +1,5 @@
+# OPNServer - Serviço PAM dedicado para autenticação web via opnserver-authd
+# O bloqueio por tentativas (3 erros / 60s) é controlado pelo backend no SQLite (auth_rate_limits),
+# evitando conflito com o bloqueio de 10 minutos do pam_faillock no login web.
+auth    required    pam_unix.so
+account required    pam_unix.so

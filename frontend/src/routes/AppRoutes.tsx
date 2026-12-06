@@ -1,10 +1,33 @@
+import { Spinner } from '@fluentui/react-components';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { DashboardPage } from '../pages/DashboardPage';
 import { LoginPage } from '../pages/LoginPage';
 
 export function AppRoutes() {
-  const { isAuthenticated, mustChangePassword, isEnteringDesktop } = useAuth();
+  const {
+    isAuthenticated,
+    isCheckingSession,
+    mustChangePassword,
+    isEnteringDesktop,
+  } = useAuth();
+
+  if (isCheckingSession) {
+    return (
+      <div
+        style={{
+          width: '100vw',
+          height: '100vh',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: '#0a1638',
+        }}
+      >
+        <Spinner size="large" appearance="inverted" aria-label="Verificando sessão" />
+      </div>
+    );
+  }
 
   if (!isAuthenticated || mustChangePassword || isEnteringDesktop) {
     return (

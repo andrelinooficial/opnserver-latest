@@ -27,6 +27,7 @@ from pathlib import Path
 SOCKET_PATH = Path(os.environ.get("OPNSERVER_AUTH_SOCKET", "/run/opnserver-auth/auth.sock"))
 SOCKET_GROUP = os.environ.get("OPNSERVER_AUTH_GROUP", "dbopnserver")
 ALLOWED_LOCAL_USER = "administrator"
+ALLOWED_LOCAL_GROUP = "opnadmin"
 DISALLOWED_SHELLS = {"/usr/sbin/nologin", "/sbin/nologin", "/bin/false"}
 
 
@@ -99,16 +100,19 @@ _LIBPAM, _LIBC = _load_pam_and_libc()
 
 
 def _validate_eligible_account(username: str) -> bool:
-    """Garante defesa em profundidade: apenas `administrator` com UID >= 1000 e shell válido."""
+    """Garante defesa em profundidade: apenas `administrator` no grupo `opnadmin`, UID >= 1000 e shell válido."""
     if username.strip().lower() != ALLOWED_LOCAL_USER:
         return False
     try:
         pw = pwd.getpwnam(ALLOWED_LOCAL_USER)
+        opnadmin_grp = grp.getgrnam(ALLOWED_LOCAL_GROUP)
     except KeyError:
         return False
     if pw.pw_uid == 0 or pw.pw_uid < 1000:
         return False
     if pw.pw_shell in DISALLOWED_SHELLS:
+        return False
+    if pw.pw_gid != opnadmin_grp.gr_gid and pw.pw_name not in opnadmin_grp.gr_mem:
         return False
     return True
 
@@ -137,7 +141,8 @@ def _verify_pam_password(username: str, password: str) -> bool:
 
     pamh = ctypes.POINTER(_PamHandle)()
     conv = _PamConv(_conv, None)
-    rc = _LIBPAM.pam_start(b"login", ALLOWED_LOCAL_USER.encode("utf-8"), ctypes.byref(conv), ctypes.byref(pamh))
+    pam_service = b"opnserver" if os.path.isfile("/etc/pam.d/opnserver") else b"login"
+    rc = _LIBPAM.pam_start(pam_service, ALLOWED_LOCAL_USER.encode("utf-8"), ctypes.byref(conv), ctypes.byref(pamh))
     if rc != 0:
         return False
     try:

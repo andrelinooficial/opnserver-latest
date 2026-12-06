@@ -56,6 +56,7 @@ LISTEN_PORT="8000"
 HTTPS_PORT="8001"
 
 LOCAL_ADMIN_USER="administrator"
+LOCAL_ADMIN_GROUP="opnadmin"
 LOCAL_ADMIN_PASS="opnserver"
 
 SERVER_IP=""
@@ -480,6 +481,9 @@ EOF
 
     if [[ -f "${REPO_DIR}/system/permissions/opnserver-authd.py" && -f "${REPO_DIR}/system/systemd/opnserver-authd.service" ]]; then
         log "Instalando daemon de autenticação PAM restrito (opnserver-authd)..."
+        if [[ -f "${REPO_DIR}/system/pam/opnserver" ]]; then
+            install -o root -g root -m 0644 "${REPO_DIR}/system/pam/opnserver" "/etc/pam.d/opnserver"
+        fi
         install -d -o root -g root -m 0755 "/usr/local/libexec"
         install -o root -g root -m 0750 "${REPO_DIR}/system/permissions/opnserver-authd.py" "/usr/local/libexec/opnserver-authd.py"
         install -o root -g root -m 0644 "${REPO_DIR}/system/systemd/opnserver-authd.service" "/etc/systemd/system/opnserver-authd.service"
@@ -534,24 +538,31 @@ EOF
 }
 
 # ===========================================================================
-# STEP 7: Criar usuário administrador local no Ubuntu (administrator / opnserver)
+# STEP 7: Criar grupo opnadmin e usuário administrador local no Ubuntu (administrator / opnserver)
 # ===========================================================================
 step_7_create_local_admin() {
+    if ! getent group "${LOCAL_ADMIN_GROUP}" >/dev/null 2>&1; then
+        log "Criando grupo restrito '${LOCAL_ADMIN_GROUP}' no Ubuntu..."
+        groupadd "${LOCAL_ADMIN_GROUP}"
+    else
+        log "Grupo restrito '${LOCAL_ADMIN_GROUP}' já existe no sistema."
+    fi
+
     if id -u "${LOCAL_ADMIN_USER}" >/dev/null 2>&1; then
         log "Usuário local '${LOCAL_ADMIN_USER}' já existe no sistema."
+        usermod -g "${LOCAL_ADMIN_GROUP}" "${LOCAL_ADMIN_USER}"
     else
-        log "Criando usuário local '${LOCAL_ADMIN_USER}' no Ubuntu..."
-        useradd -m -s /bin/bash -c "OPNServer Local Administrator" "${LOCAL_ADMIN_USER}"
+        log "Criando usuário local '${LOCAL_ADMIN_USER}' vinculado ao grupo '${LOCAL_ADMIN_GROUP}'..."
+        useradd -m -g "${LOCAL_ADMIN_GROUP}" -s /bin/bash -c "OPNServer Local Administrator" "${LOCAL_ADMIN_USER}"
     fi
 
     printf '%s:%s\n' "${LOCAL_ADMIN_USER}" "${LOCAL_ADMIN_PASS}" | chpasswd
 
-    if getent group sudo >/dev/null 2>&1; then
-        usermod -aG sudo "${LOCAL_ADMIN_USER}"
-        log "Usuário '${LOCAL_ADMIN_USER}' adicionado ao grupo 'sudo' (privilégios administrativos controlados)."
-    else
-        warn "Grupo 'sudo' não encontrado; verifique permissões administrativas do usuário '${LOCAL_ADMIN_USER}'."
+    if id -nG "${LOCAL_ADMIN_USER}" | tr ' ' '\n' | grep -qx "sudo"; then
+        gpasswd -d "${LOCAL_ADMIN_USER}" sudo >/dev/null 2>&1 || true
+        log "Usuário '${LOCAL_ADMIN_USER}' removido do grupo 'sudo' (acesso restrito ao grupo '${LOCAL_ADMIN_GROUP}')."
     fi
+    log "Usuário '${LOCAL_ADMIN_USER}' vinculado ao grupo restrito '${LOCAL_ADMIN_GROUP}' (sem acesso sudo)."
 
     local admin_home="/home/${LOCAL_ADMIN_USER}"
     install -d -o "${LOCAL_ADMIN_USER}" -g "${DB_GROUP}" -m 0750 "${admin_home}"
@@ -619,8 +630,24 @@ collect_verification_report() {
         add_verify_row "API FastAPI + Proxy /api/" "ERRO" "Serviço inativo ou sem resposta no healthcheck"
     fi
 
-    if id -u "${LOCAL_ADMIN_USER}" >/dev/null 2>&1; then
-        add_verify_row "Usuário Local Ubuntu" "OK" "${LOCAL_ADMIN_USER} (grupo sudo)"
+    if systemctl is-active --quiet opnserver-authd.service && [[ -S /run/opnserver-auth/auth.sock ]]; then
+        add_verify_row "Daemon PAM (opnserver-authd)" "OK" "Ativo (/run/opnserver-auth/auth.sock)"
+    else
+        add_verify_row "Daemon PAM (opnserver-authd)" "ERRO" "Serviço inativo ou socket ausente"
+    fi
+
+    if [[ -f "${ENV_FILE}" ]] && grep -q '^OPNSERVER_SESSION_SECRET=.\+' "${ENV_FILE}"; then
+        add_verify_row "Segredo de Sessão (HMAC)" "OK" "OPNSERVER_SESSION_SECRET configurado"
+    else
+        add_verify_row "Segredo de Sessão (HMAC)" "ATENCAO" "OPNSERVER_SESSION_SECRET ausente em ${ENV_FILE}"
+    fi
+
+    if id -u "${LOCAL_ADMIN_USER}" >/dev/null 2>&1 \
+        && id -nG "${LOCAL_ADMIN_USER}" | tr ' ' '\n' | grep -qx "${LOCAL_ADMIN_GROUP}" \
+        && ! id -nG "${LOCAL_ADMIN_USER}" | tr ' ' '\n' | grep -qx "sudo"; then
+        add_verify_row "Usuário Local Ubuntu" "OK" "${LOCAL_ADMIN_USER} (grupo restrito ${LOCAL_ADMIN_GROUP}, sem sudo)"
+    elif id -u "${LOCAL_ADMIN_USER}" >/dev/null 2>&1; then
+        add_verify_row "Usuário Local Ubuntu" "ATENCAO" "${LOCAL_ADMIN_USER} fora de ${LOCAL_ADMIN_GROUP} ou ainda no grupo sudo"
     else
         add_verify_row "Usuário Local Ubuntu" "ERRO" "Usuário ${LOCAL_ADMIN_USER} não encontrado"
     fi

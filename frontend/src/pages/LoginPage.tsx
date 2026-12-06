@@ -20,7 +20,23 @@ import {
   Power20Regular,
 } from '@fluentui/react-icons';
 import { useAuth } from '../hooks/useAuth';
+import { ApiError } from '../services/apiClient';
 import { fetchAppearanceSettings } from '../services/systemService';
+
+const LOCKOUT_STORAGE_KEY = 'opnserver.auth.lockout_until';
+
+function readStoredLockoutSeconds(): number {
+  try {
+    const raw = window.sessionStorage.getItem(LOCKOUT_STORAGE_KEY);
+    if (!raw) return 0;
+    const until = Number.parseInt(raw, 10);
+    if (!Number.isFinite(until)) return 0;
+    const remaining = Math.ceil((until - Date.now()) / 1000);
+    return remaining > 0 ? remaining : 0;
+  } catch {
+    return 0;
+  }
+}
 
 const useStyles = makeStyles({
   page: {
@@ -309,6 +325,7 @@ export function LoginPage() {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [lockoutSeconds, setLockoutSeconds] = useState<number>(readStoredLockoutSeconds);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(() =>
     Boolean(typeof document !== 'undefined' && document.fullscreenElement)
   );
@@ -353,6 +370,31 @@ export function LoginPage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (lockoutSeconds <= 0) {
+      try {
+        window.sessionStorage.removeItem(LOCKOUT_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      setLockoutSeconds((prev) => {
+        if (prev <= 1) {
+          setError(null);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [lockoutSeconds]);
+
   async function handleToggleFullscreen() {
     try {
       if (document.fullscreenElement) {
@@ -368,14 +410,32 @@ export function LoginPage() {
 
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
+    if (lockoutSeconds > 0) {
+      return;
+    }
     setError(null);
     setSubmitting(true);
     try {
       await login(otherUserMode ? username : '.\\administrator', password);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Falha ao autenticar no sistema.'
-      );
+      if (err instanceof ApiError && (err.status === 429 || err.retryAfterSeconds)) {
+        const seconds = err.retryAfterSeconds ?? 60;
+        setLockoutSeconds(seconds);
+        setPassword('');
+        try {
+          window.sessionStorage.setItem(
+            LOCKOUT_STORAGE_KEY,
+            String(Date.now() + seconds * 1000)
+          );
+        } catch {
+          // Ignore storage errors
+        }
+        setError(null);
+      } else {
+        setError(
+          err instanceof Error ? err.message : 'Falha ao autenticar no sistema.'
+        );
+      }
     } finally {
       setSubmitting(false);
     }
@@ -550,6 +610,7 @@ export function LoginPage() {
                   placeholder="Ex.: .\\administrator ou usuario@dominio"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
+                  disabled={submitting || lockoutSeconds > 0}
                   autoFocus
                 />
               </div>
@@ -562,12 +623,14 @@ export function LoginPage() {
                 placeholder="Senha"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                disabled={submitting || lockoutSeconds > 0}
                 autoFocus={!otherUserMode}
               />
               <button
                 type="button"
                 className={styles.iconButton}
                 aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                disabled={submitting || lockoutSeconds > 0}
                 onClick={() => setShowPassword((prev) => !prev)}
               >
                 {showPassword ? <EyeOff20Regular /> : <Eye20Regular />}
@@ -576,11 +639,31 @@ export function LoginPage() {
                 type="submit"
                 className={styles.iconButton}
                 aria-label="Entrar"
-                disabled={submitting}
+                disabled={submitting || lockoutSeconds > 0}
               >
                 <ArrowRight20Regular />
               </button>
             </div>
+
+            {lockoutSeconds > 0 && (
+              <Text
+                size={200}
+                role="alert"
+                style={{
+                  color: '#ffd6a5',
+                  textAlign: 'center',
+                  lineHeight: '1.4',
+                  padding: '8px 10px',
+                  borderRadius: '4px',
+                  backgroundColor: 'rgba(196, 43, 28, 0.35)',
+                  border: '1px solid rgba(255, 180, 180, 0.4)',
+                }}
+              >
+                Muitas tentativas incorretas. Acesso bloqueado temporariamente.
+                <br />
+                Tente novamente em <strong>{lockoutSeconds}s</strong>.
+              </Text>
+            )}
 
             {error && (
               <Text size={200} className={styles.errorText}>
