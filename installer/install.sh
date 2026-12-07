@@ -89,7 +89,7 @@ warn() {
 apt_update_once() {
     if [[ "${APT_UPDATED}" -eq 0 ]]; then
         log "Atualizando índices de pacotes APT..."
-        apt-get update -qq
+        apt-get -o DPkg::Lock::Timeout=120 update -qq
         APT_UPDATED=1
     fi
 }
@@ -107,7 +107,11 @@ run_step() {
     log "=========================================================="
 
     local step_tmp="/tmp/opnserver-step-${step_num}-${TIMESTAMP}.log"
-    if ( set -Eeuo pipefail; "${step_fn}" ) > >(tee -a "${DETAIL_LOG}" "${step_tmp}") 2>&1; then
+    local step_rc=0
+    ( set -Eeuo pipefail; "${step_fn}" ) > >(tee -a "${DETAIL_LOG}" "${step_tmp}") 2>&1
+    step_rc=$?
+
+    if [[ "${step_rc}" -eq 0 ]]; then
         if grep -q '^\[ATENCAO\]' "${step_tmp}" 2>/dev/null; then
             STEP_STATUS["${step_num}"]="ATENCAO"
             STEP_NOTES["${step_num}"]="Concluído com avisos — revise o log."
@@ -222,11 +226,18 @@ step_1_install_dependencies() {
     done
 
     if [[ "${#missing_pkgs[@]}" -gt 0 ]]; then
-        log "Instalando dependências: ${missing_pkgs[*]}..."
-        apt-get install -y --no-install-recommends "${missing_pkgs[@]}"
+        log "Instalando dependências: ${missing_pkgs[*]} (aguardando lock APT se necessário)..."
+        apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "${missing_pkgs[@]}"
     else
         log "Todas as dependências base (Git, Nginx, Python, SQLite e OpenSSL) já estão instaladas."
     fi
+
+    for cmd_req in git nginx python3 sqlite3; do
+        command -v "${cmd_req}" >/dev/null 2>&1 || {
+            echo "Dependência obrigatória '${cmd_req}' não encontrada após instalação."
+            return 1
+        }
+    done
 
     log "Git     : $(git --version)"
     log "Nginx   : $(nginx -v 2>&1)"

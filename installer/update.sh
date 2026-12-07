@@ -374,12 +374,12 @@ EOF
 
     if ! dpkg -s bash-completion >/dev/null 2>&1; then
         log "Instalando bash-completion para autocompletar no Terminal..."
-        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash-completion >/dev/null 2>&1 || true
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends bash-completion >/dev/null 2>&1 || true
     fi
 
     if ! dpkg -s iputils-ping >/dev/null 2>&1; then
         log "Instalando iputils-ping para validação de conectividade de rede..."
-        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iputils-ping >/dev/null 2>&1 || true
+        DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends iputils-ping >/dev/null 2>&1 || true
     fi
 
     if [[ -f "${REPO_DIR}/system/permissions/opnserver-authd.py" && -f "${REPO_DIR}/system/systemd/opnserver-authd.service" ]]; then
