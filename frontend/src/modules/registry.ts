@@ -48,7 +48,6 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Domínio, usuários, grupos, OUs e computadores (Samba 4 AD DC)',
     category: 'core',
     iconSrc: '/images/icons/icon-ad-opnserver.svg',
-    showOnDesktop: true,
   },
   {
     id: 'dns',
@@ -56,7 +55,6 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Administração de zonas e registros (Samba Internal DNS)',
     category: 'core',
     iconSrc: '/images/icons/icon-dns-opnserver.svg',
-    showOnDesktop: true,
   },
   {
     id: 'dhcp',
@@ -64,7 +62,6 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Escopos, reservas e concessões (Kea DHCP)',
     category: 'core',
     iconSrc: '/images/icons/icon-dhcp-opnserver.svg',
-    showOnDesktop: true,
   },
   {
     id: 'fileserver',
@@ -88,7 +85,6 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Navegação e gerenciamento controlado de diretórios autorizados',
     category: 'system-program',
     iconSrc: '/images/icons/icon-files-opnserver.svg',
-    showOnDesktop: true,
   },
   {
     id: 'trash',
@@ -104,7 +100,6 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Editor de texto simples estilo Notepad para arquivos de configuração e textos no servidor',
     category: 'system-program',
     iconSrc: '/images/icons/icon-notepad-opnserver.svg',
-    showOnDesktop: true,
   },
   {
     id: 'calculator',
@@ -120,7 +115,6 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Monitoramento e controle de serviços systemd autorizados',
     category: 'infra-support',
     iconSrc: '/images/icons/icon-services-opnserver.svg',
-    showOnDesktop: true,
   },
   {
     id: 'terminal',
@@ -128,7 +122,6 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Terminal Linux para administração controlada do servidor Ubuntu Server 26.04',
     category: 'infra-support',
     iconSrc: '/images/icons/icon-terminal-opnserver.svg',
-    showOnDesktop: true,
   },
   {
     id: 'dashboard',
