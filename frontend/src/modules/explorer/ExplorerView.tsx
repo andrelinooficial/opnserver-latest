@@ -168,6 +168,7 @@ const useStyles = makeStyles({
     flexShrink: 0,
   },
   addressBar: {
+    position: 'relative',
     flex: 1,
     minWidth: 0,
     height: '34px',
@@ -179,6 +180,28 @@ const useStyles = makeStyles({
     border: '1px solid #E0E0E0',
     borderRadius: '6px',
     overflow: 'hidden',
+  },
+  addressProgressFill: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(134, 239, 172, 0.45)',
+    borderBottom: '2px solid #22C55E',
+    pointerEvents: 'none',
+    transitionProperty: 'width',
+    transitionDuration: '140ms',
+    transitionTimingFunction: 'ease-out',
+    zIndex: 0,
+  },
+  addressBarContent: {
+    position: 'relative',
+    zIndex: 1,
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    minWidth: 0,
+    flex: 1,
   },
   addressSeparator: {
     color: '#6B7280',
@@ -1026,6 +1049,9 @@ export function ExplorerView({
     }
   }, [viewMode]);
   const [loading, setLoading] = useState(false);
+  const [showAddressProgress, setShowAddressProgress] = useState(false);
+  const [addressProgressPct, setAddressProgressPct] = useState(0);
+  const loadSeqRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [resolvedDirectoryPath, setResolvedDirectoryPath] = useState('');
   const [trashItems, setTrashItems] = useState<TrashEntry[]>([]);
@@ -1232,18 +1258,23 @@ export function ExplorerView({
 
   const loadSectionData = useCallback(
     async (targetSection: ExplorerSection, targetPath = '') => {
+      const reqId = ++loadSeqRef.current;
       setLoading(true);
       setSelectedItemNames([]);
       setUserFolderNotice(null);
+      setEntries([]);
+      setResolvedDirectoryPath('');
       try {
         if (targetSection === 'desktop') {
           await refreshDesktopState();
+          if (loadSeqRef.current !== reqId) return;
           setResolvedDirectoryPath('');
           setError(null);
           return;
         }
         if (targetSection === 'trash') {
           const trashRes = await listTrashEntries();
+          if (loadSeqRef.current !== reqId) return;
           setTrashItems(trashRes.items);
           window.dispatchEvent(
             new CustomEvent('opnserver:trash-changed', {
@@ -1256,6 +1287,7 @@ export function ExplorerView({
         }
         if (targetSection === 'this-pc') {
           const diskList = await fetchLinuxDisks();
+          if (loadSeqRef.current !== reqId) return;
           setDisks(diskList);
           setResolvedDirectoryPath('');
           setError(null);
@@ -1265,6 +1297,7 @@ export function ExplorerView({
               USER_FOLDER_PREFIX.length
             ) as UserFolderKey;
             const res = await fetchUserFolder(folderKey, session?.username);
+            if (loadSeqRef.current !== reqId) return;
             setEntries(res.entries);
             setResolvedDirectoryPath(res.currentPath);
             if (!res.provisioned) {
@@ -1275,28 +1308,67 @@ export function ExplorerView({
             setError(null);
           } else {
             const res = await fetchExplorerDirectory(targetPath || '/');
+            if (loadSeqRef.current !== reqId) return;
             setEntries(res.entries);
             setResolvedDirectoryPath(res.currentPath);
             setError(null);
           }
         } else {
           const fsOverview = await fetchFileServerOverview();
+          if (loadSeqRef.current !== reqId) return;
           setFileServer(fsOverview);
           setResolvedDirectoryPath('');
           setError(null);
         }
       } catch (err) {
+        if (loadSeqRef.current !== reqId) return;
         setError(
           err instanceof Error
             ? err.message
             : 'Não foi possível consultar os dados reais no backend.'
         );
       } finally {
-        setLoading(false);
+        if (loadSeqRef.current === reqId) {
+          setLoading(false);
+        }
       }
     },
     [session?.username, refreshDesktopState]
   );
+
+  useEffect(() => {
+    if (!loading) {
+      if (!showAddressProgress) {
+        return;
+      }
+      setAddressProgressPct(100);
+      const hideTimer = window.setTimeout(() => {
+        setShowAddressProgress(false);
+        setAddressProgressPct(0);
+      }, 160);
+      return () => window.clearTimeout(hideTimer);
+    }
+
+    const delayTimer = window.setTimeout(() => {
+      setShowAddressProgress(true);
+      setAddressProgressPct(18);
+    }, 150);
+
+    return () => window.clearTimeout(delayTimer);
+  }, [loading, showAddressProgress]);
+
+  useEffect(() => {
+    if (!loading || !showAddressProgress) {
+      return;
+    }
+    const tickTimer = window.setInterval(() => {
+      setAddressProgressPct((prev) => {
+        if (prev >= 90) return prev;
+        return Math.min(90, prev + Math.max(2, (90 - prev) * 0.2));
+      });
+    }, 120);
+    return () => window.clearInterval(tickTimer);
+  }, [loading, showAddressProgress]);
 
   useEffect(() => {
     void loadSectionData(section, currentPath);
@@ -2000,6 +2072,13 @@ export function ExplorerView({
         </div>
 
         <div className={styles.addressBar}>
+          {showAddressProgress && (
+            <div
+              className={styles.addressProgressFill}
+              style={{ width: `${addressProgressPct}%` }}
+            />
+          )}
+          <div className={styles.addressBarContent}>
           {section === 'this-pc' && <Desktop20Regular />}
           {section === 'desktop' && <WinDesktopIcon />}
           {section === 'directory' && <Folder20Regular />}
@@ -2283,6 +2362,7 @@ export function ExplorerView({
               })}
             </>
           )}
+          </div>
         </div>
 
         <div className={styles.searchBox}>
