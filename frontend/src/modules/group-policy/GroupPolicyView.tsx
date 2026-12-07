@@ -458,7 +458,7 @@ export function GroupPolicyView() {
               Arquivo
             </Button>
           </MenuTrigger>
-          <MenuPopover>
+          <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
               <MenuItem onClick={() => selectTreeNode('root')}>Atualizar console</MenuItem>
             </MenuList>
@@ -470,7 +470,7 @@ export function GroupPolicyView() {
               Ação
             </Button>
           </MenuTrigger>
-          <MenuPopover>
+          <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
               <MenuItem disabled>Novo Objeto de Política de Grupo...</MenuItem>
               <MenuItem disabled>Vincular um GPO Existente...</MenuItem>

@@ -1054,7 +1054,7 @@ export function NetworkView() {
                     </div>
                   </button>
                 </MenuTrigger>
-                <MenuPopover>
+                <MenuPopover className="opn-mmc-menu-popover">
                   <MenuList>
                     <MenuItem
                       icon={<Settings20Regular />}

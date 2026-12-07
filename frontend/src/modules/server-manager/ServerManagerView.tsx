@@ -459,7 +459,7 @@ export function ServerManagerView({
                 Ferramentas
               </Button>
             </MenuTrigger>
-            <MenuPopover>
+            <MenuPopover className="opn-mmc-menu-popover">
               <MenuList>
                 <MenuItem
                   icon={<People20Regular />}

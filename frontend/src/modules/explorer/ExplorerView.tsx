@@ -2587,7 +2587,7 @@ export function ExplorerView({
                 </span>
               </Button>
             </MenuTrigger>
-            <MenuPopover>
+            <MenuPopover className="opn-mmc-menu-popover">
               <MenuList>
                 <MenuItemRadio
                   name="viewMode"

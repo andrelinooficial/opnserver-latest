@@ -416,7 +416,7 @@ export function ServicesView() {
               Ação
             </Button>
           </MenuTrigger>
-          <MenuPopover>
+          <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
               <MenuItem
                 disabled={!selectedService || isRunning || actionBusy}
@@ -464,7 +464,7 @@ export function ServicesView() {
               Exibir
             </Button>
           </MenuTrigger>
-          <MenuPopover>
+          <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
               <MenuItem onClick={() => setViewTab('extended')}>Estendido</MenuItem>
               <MenuItem onClick={() => setViewTab('standard')}>Padrão</MenuItem>

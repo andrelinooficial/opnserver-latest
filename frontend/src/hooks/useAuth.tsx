@@ -14,6 +14,7 @@ import {
   loginApi,
   logoutApi,
 } from '../services/authService';
+import { apiRequest } from '../services/apiClient';
 
 export interface AuthSession {
   username: string;
@@ -78,14 +79,51 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const enterDesktop = useCallback(async () => {
+  const enterDesktop = useCallback(async (targetUsername?: string) => {
     setIsEnteringDesktop(true);
-    await new Promise<void>((resolve) => {
-      window.setTimeout(() => {
-        setIsEnteringDesktop(false);
-        resolve();
-      }, 2500);
+    const minDelay = new Promise<void>((resolve) => {
+      window.setTimeout(resolve, 2500);
     });
+
+    const prefetchWallpaper = (async () => {
+      if (!targetUsername) return;
+      try {
+        const res = await apiRequest<{ wallpaper_url?: string }>(
+          `/system/preferences?username=${encodeURIComponent(targetUsername)}`
+        );
+        const rawWp = res?.wallpaper_url;
+        const nextWallpaper =
+          !rawWp || rawWp === '/images/background.jpg'
+            ? '/images/wallpapers/bg01.jpg'
+            : rawWp;
+        try {
+          window.sessionStorage.setItem(
+            `opnserver.desktop.wallpaper.${targetUsername.toLowerCase()}`,
+            nextWallpaper
+          );
+        } catch {
+          // Ignore storage errors
+        }
+        await new Promise<void>((resolve) => {
+          const img = new Image();
+          const fallbackTimer = window.setTimeout(resolve, 1500);
+          img.onload = () => {
+            window.clearTimeout(fallbackTimer);
+            resolve();
+          };
+          img.onerror = () => {
+            window.clearTimeout(fallbackTimer);
+            resolve();
+          };
+          img.src = nextWallpaper;
+        });
+      } catch {
+        // Ignore prefetch errors; useDesktopState will fetch on mount
+      }
+    })();
+
+    await Promise.all([minDelay, prefetchWallpaper]);
+    setIsEnteringDesktop(false);
   }, []);
 
   const login = useCallback(
@@ -99,7 +137,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
 
       pendingCurrentPasswordRef.current = '';
-      await enterDesktop();
+      await enterDesktop(resolvedSession.username);
     },
     [enterDesktop]
   );

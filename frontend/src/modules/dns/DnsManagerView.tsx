@@ -689,7 +689,7 @@ export function DnsManagerView() {
               Ação
             </Button>
           </MenuTrigger>
-          <MenuPopover>
+          <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
               <MenuItem
                 disabled={!activeZone}

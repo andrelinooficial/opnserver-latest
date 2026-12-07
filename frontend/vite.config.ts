@@ -6,7 +6,7 @@ export default defineConfig({
   server: {
     proxy: {
       '/api': {
-        target: 'http://srv-opnserver-homelab:8000',
+        target: 'http://172.21.209.195:8000',
         changeOrigin: true,
         ws: true,
       },

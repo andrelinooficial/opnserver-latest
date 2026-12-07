@@ -21,3 +21,39 @@ body.opn-cursor-wait {
 body.opn-cursor-wait #root {
   pointer-events: none;
 }
+
+/* Menus suspensos estilo clássico Windows Server / MMC (apenas texto simples) */
+.opn-mmc-menu-popover {
+  background-color: #F2F2F2 !important;
+  border: 1px solid #B9B9B9 !important;
+  border-radius: 0 !important;
+  box-shadow: 2px 4px 10px rgba(0, 0, 0, 0.18) !important;
+  padding: 2px 0 !important;
+  min-width: 190px !important;
+}
+
+.opn-mmc-menu-popover .fui-MenuItem {
+  min-height: 22px !important;
+  height: 22px !important;
+  padding: 0 22px 0 24px !important;
+  border-radius: 0 !important;
+  font-size: 12px !important;
+  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif !important;
+  color: #111827 !important;
+  background-color: transparent !important;
+}
+
+.opn-mmc-menu-popover .fui-MenuItem:hover:not([aria-disabled='true']),
+.opn-mmc-menu-popover .fui-MenuItem:focus-visible:not([aria-disabled='true']) {
+  background-color: #91C9F7 !important;
+  color: #111827 !important;
+}
+
+.opn-mmc-menu-popover .fui-MenuItem__icon {
+  display: none !important;
+}
+
+.opn-mmc-menu-popover .fui-MenuDivider {
+  margin: 2px 4px !important;
+  background-color: #D7D7D7 !important;
+}

@@ -262,9 +262,17 @@ export function useDesktopState() {
   const [entryPositions, setEntryPositions] = useState<
     Record<string, GridPosition>
   >({});
-  const [wallpaperUrl, setWallpaperUrl] = useState<string>(
-    '/images/wallpapers/bg01.jpg'
-  );
+  const [wallpaperUrl, setWallpaperUrl] = useState<string>(() => {
+    try {
+      return (
+        window.sessionStorage.getItem(
+          `opnserver.desktop.wallpaper.${username.toLowerCase()}`
+        ) || ''
+      );
+    } catch {
+      return '';
+    }
+  });
   const [startMenuStyle, setStartMenuStyle] =
     useState<StartMenuStyle>('standard');
 
@@ -302,6 +310,14 @@ export function useDesktopState() {
         wallpaper_url: nextWallpaper,
         theme_mode: res.theme_mode === 'dark' ? 'dark' : 'light',
       };
+      try {
+        window.sessionStorage.setItem(
+          `opnserver.desktop.wallpaper.${username.toLowerCase()}`,
+          nextWallpaper
+        );
+      } catch {
+        // Ignore storage errors
+      }
       setWallpaperUrl(nextWallpaper);
 
       let resolvedMenuStyle: StartMenuStyle | null = null;

@@ -1383,7 +1383,10 @@ export function DesktopLayout() {
   return (
     <div
       className={styles.desktop}
-      style={{ backgroundImage: `url("${wallpaperUrl}")` }}
+      style={{
+        backgroundColor: '#0B1120',
+        backgroundImage: wallpaperUrl ? `url("${wallpaperUrl}")` : undefined,
+      }}
       onClick={() => {
         setStartMenuOpen(false);
         setTaskbarMenuPos(null);

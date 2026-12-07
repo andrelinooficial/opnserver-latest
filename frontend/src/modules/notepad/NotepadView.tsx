@@ -491,7 +491,7 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
                 Arquivo
               </Button>
             </MenuTrigger>
-            <MenuPopover>
+            <MenuPopover className="opn-mmc-menu-popover">
               <MenuList>
                 <MenuItem icon={<Document16Regular />} onClick={handleNewDocument}>
                   Novo
@@ -537,7 +537,7 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
                 Editar
               </Button>
             </MenuTrigger>
-            <MenuPopover>
+            <MenuPopover className="opn-mmc-menu-popover">
               <MenuList>
                 <MenuItem
                   icon={<ArrowUndo16Regular />}
@@ -595,7 +595,7 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
                 Exibir
               </Button>
             </MenuTrigger>
-            <MenuPopover>
+            <MenuPopover className="opn-mmc-menu-popover">
               <MenuList>
                 <MenuItem onClick={() => setZoom((z) => Math.min(200, z + 10))}>
                   Ampliar zoom

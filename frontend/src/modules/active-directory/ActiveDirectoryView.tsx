@@ -467,7 +467,7 @@ export function ActiveDirectoryView() {
               Arquivo
             </Button>
           </MenuTrigger>
-          <MenuPopover>
+          <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
               <MenuItem onClick={() => void loadOverview()}>
                 Atualizar console
@@ -482,7 +482,7 @@ export function ActiveDirectoryView() {
               Ação
             </Button>
           </MenuTrigger>
-          <MenuPopover>
+          <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
               <MenuItem
                 icon={<PersonAdd20Regular />}
