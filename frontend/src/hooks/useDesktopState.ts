@@ -578,6 +578,17 @@ export function useDesktopState() {
     setDesktopShortcutIds((prev) => prev.filter((id) => id !== moduleId));
   }, []);
 
+  const removeDesktopShortcuts = useCallback((moduleIds: OpnModuleId[]) => {
+    const targets = new Set<OpnModuleId>(
+      moduleIds.filter((id) => id !== 'trash')
+    );
+    if (targets.size === 0) {
+      return;
+    }
+    hasLocalMutationRef.current = true;
+    setDesktopShortcutIds((prev) => prev.filter((id) => !targets.has(id)));
+  }, []);
+
   const pinToTaskbar = useCallback((moduleId: OpnModuleId) => {
     hasLocalMutationRef.current = true;
     setPinnedModules((prev) =>
@@ -610,6 +621,7 @@ export function useDesktopState() {
     moveIcon,
     addDesktopShortcut,
     removeDesktopShortcut,
+    removeDesktopShortcuts,
     pinToTaskbar,
     unpinFromTaskbar,
     refreshDesktopState,

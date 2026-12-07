@@ -547,7 +547,7 @@ export function DesktopLayout() {
     updateWallpaper,
     moveIcon,
     addDesktopShortcut,
-    removeDesktopShortcut,
+    removeDesktopShortcuts,
     pinToTaskbar,
     unpinFromTaskbar,
     refreshDesktopState,
@@ -747,7 +747,7 @@ export function DesktopLayout() {
         const bottom = Math.max(prev.startY, clampedY);
 
         if (right - left >= 4 || bottom - top >= 4) {
-          const intersecting = desktopShortcuts
+          const intersectingShortcuts = desktopShortcuts
             .filter((shortcut) => {
               const pos = resolvedPositions[shortcut.id] ?? { col: 0, row: 0 };
               const coords = gridToPixels(
@@ -765,7 +765,29 @@ export function DesktopLayout() {
               );
             })
             .map((shortcut) => shortcut.id);
-          setSelectedIcons(intersecting);
+
+          const entryPosMap = resolvedEntryPositionsRef.current;
+          const intersectingEntries = desktopEntries
+            .filter((entry) => {
+              const pos = entryPosMap[entry.path] ?? { col: 1, row: 0 };
+              const coords = gridToPixels(
+                pos,
+                workspaceSize.width,
+                workspaceSize.height
+              );
+              const iconRight = coords.x + 88;
+              const iconBottom = coords.y + 82;
+              return (
+                coords.x < right &&
+                iconRight > left &&
+                coords.y < bottom &&
+                iconBottom > top
+              );
+            })
+            .map((entry) => entry.path);
+
+          setSelectedIcons(intersectingShortcuts);
+          setSelectedEntryPaths(intersectingEntries);
         }
 
         return {
@@ -789,7 +811,13 @@ export function DesktopLayout() {
       window.removeEventListener('pointerup', handlePointerUp);
       window.removeEventListener('pointercancel', handlePointerUp);
     };
-  }, [selectionBox !== null, desktopShortcuts, resolvedPositions, workspaceSize]);
+  }, [
+    selectionBox !== null,
+    desktopShortcuts,
+    desktopEntries,
+    resolvedPositions,
+    workspaceSize,
+  ]);
 
   useEffect(() => {
     if (!startMenuOpen) {
@@ -868,6 +896,7 @@ export function DesktopLayout() {
   } | null>(null);
   const [trashHasItems, setTrashHasItems] = useState(false);
 
+  const resolvedEntryPositionsRef = useRef<Record<string, GridPosition>>({});
   const loadDesktopFolderEntries = useCallback(async () => {
     try {
       const res = await fetchUserFolder('desktop', session?.username);
@@ -1000,6 +1029,97 @@ export function DesktopLayout() {
     resolvedPositions,
     workspaceSize.height,
     workspaceSize.width,
+  ]);
+
+  resolvedEntryPositionsRef.current = resolvedEntryPositions;
+
+  const deleteSelectedDesktopItems = useCallback(
+    async (fallbackShortcutId?: OpnModuleId, fallbackEntryPath?: string) => {
+      const clickedInSelection =
+        (fallbackShortcutId && selectedIcons.includes(fallbackShortcutId)) ||
+        (fallbackEntryPath && selectedEntryPaths.includes(fallbackEntryPath));
+      const useCurrentSelection =
+        (!fallbackShortcutId && !fallbackEntryPath) || clickedInSelection;
+
+      const shortcutIdsToRemove = (
+        useCurrentSelection
+          ? selectedIcons
+          : fallbackShortcutId
+          ? [fallbackShortcutId]
+          : []
+      ).filter((id) => id !== 'trash');
+
+      const entryPathsToDelete = useCurrentSelection
+        ? selectedEntryPaths
+        : fallbackEntryPath
+        ? [fallbackEntryPath]
+        : [];
+
+      const entriesToDelete = desktopEntries.filter(
+        (entry) => entryPathsToDelete.includes(entry.path) && !entry.protected
+      );
+
+      if (shortcutIdsToRemove.length > 0) {
+        removeDesktopShortcuts(shortcutIdsToRemove);
+      }
+
+      if (entriesToDelete.length > 0) {
+        for (const target of entriesToDelete) {
+          await deleteExplorerEntry(target.path, false);
+        }
+        await loadDesktopFolderEntries();
+        const trashRes = await listTrashEntries();
+        setTrashHasItems(trashRes.items.length > 0);
+        window.dispatchEvent(
+          new CustomEvent('opnserver:trash-changed', {
+            detail: { count: trashRes.items.length },
+          })
+        );
+        window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
+      }
+
+      setSelectedIcons([]);
+      setSelectedEntryPaths([]);
+    },
+    [
+      desktopEntries,
+      loadDesktopFolderEntries,
+      removeDesktopShortcuts,
+      selectedEntryPaths,
+      selectedIcons,
+    ]
+  );
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Delete') return;
+      if (entryRenameTarget || pendingNewFolder) return;
+      if (selectedIcons.length === 0 && selectedEntryPaths.length === 0) return;
+
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (focusedWindowId !== null) return;
+      event.preventDefault();
+      void deleteSelectedDesktopItems().catch(() => {});
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    deleteSelectedDesktopItems,
+    entryRenameTarget,
+    focusedWindowId,
+    pendingNewFolder,
+    selectedEntryPaths.length,
+    selectedIcons.length,
   ]);
 
   useEffect(() => {
@@ -1359,8 +1479,16 @@ export function DesktopLayout() {
                     }
                     event.stopPropagation();
                     const buttonRect = event.currentTarget.getBoundingClientRect();
-                    setSelectedIcons([shortcut.id]);
-                    setSelectedEntryPaths([]);
+                    if (event.ctrlKey || event.metaKey) {
+                      setSelectedIcons((prev) =>
+                        prev.includes(shortcut.id)
+                          ? prev.filter((id) => id !== shortcut.id)
+                          : [...prev, shortcut.id]
+                      );
+                    } else if (!selectedIcons.includes(shortcut.id)) {
+                      setSelectedIcons([shortcut.id]);
+                      setSelectedEntryPaths([]);
+                    }
                     setStartMenuOpen(false);
                     setTaskbarMenuPos(null);
                     setDragState({
@@ -1374,6 +1502,12 @@ export function DesktopLayout() {
                       isDragging: false,
                       overTaskbar: false,
                     });
+                  }}
+                  onContextMenu={() => {
+                    if (!selectedIcons.includes(shortcut.id)) {
+                      setSelectedIcons([shortcut.id]);
+                      setSelectedEntryPaths([]);
+                    }
                   }}
                   onClick={(event) => {
                     event.stopPropagation();
@@ -1467,9 +1601,20 @@ export function DesktopLayout() {
                       <MenuDivider />
                       <MenuItem
                         icon={<Delete20Regular />}
-                        onClick={() => removeDesktopShortcut(shortcut.id)}
+                        onClick={() => {
+                          void deleteSelectedDesktopItems(shortcut.id).catch(
+                            () => {}
+                          );
+                        }}
                       >
-                        Remover atalho
+                        {selectedIcons.filter((id) => id !== 'trash').length +
+                          selectedEntryPaths.length >
+                          1 && selectedIcons.includes(shortcut.id)
+                          ? `Excluir selecionados (${
+                              selectedIcons.filter((id) => id !== 'trash')
+                                .length + selectedEntryPaths.length
+                            })`
+                          : 'Remover atalho'}
                       </MenuItem>
                     </>
                   )}
@@ -1526,8 +1671,16 @@ export function DesktopLayout() {
                     event.stopPropagation();
                     const buttonRect =
                       event.currentTarget.getBoundingClientRect();
-                    setSelectedEntryPaths([entry.path]);
-                    setSelectedIcons([]);
+                    if (event.ctrlKey || event.metaKey) {
+                      setSelectedEntryPaths((prev) =>
+                        prev.includes(entry.path)
+                          ? prev.filter((p) => p !== entry.path)
+                          : [...prev, entry.path]
+                      );
+                    } else if (!selectedEntryPaths.includes(entry.path)) {
+                      setSelectedEntryPaths([entry.path]);
+                      setSelectedIcons([]);
+                    }
                     setStartMenuOpen(false);
                     setTaskbarMenuPos(null);
                     setEntryDragState({
@@ -1540,6 +1693,12 @@ export function DesktopLayout() {
                       offsetY: event.clientY - buttonRect.top,
                       isDragging: false,
                     });
+                  }}
+                  onContextMenu={() => {
+                    if (!selectedEntryPaths.includes(entry.path)) {
+                      setSelectedEntryPaths([entry.path]);
+                      setSelectedIcons([]);
+                    }
                   }}
                   onClick={(event) => event.stopPropagation()}
                   onDoubleClick={(event) => {
@@ -1614,24 +1773,20 @@ export function DesktopLayout() {
                       <MenuItem
                         icon={<Delete20Regular />}
                         onClick={() => {
-                          void deleteExplorerEntry(entry.path, false)
-                            .then(async () => {
-                              await loadDesktopFolderEntries();
-                              const trashRes = await listTrashEntries();
-                              setTrashHasItems(trashRes.items.length > 0);
-                              window.dispatchEvent(
-                                new CustomEvent('opnserver:trash-changed', {
-                                  detail: { count: trashRes.items.length },
-                                })
-                              );
-                              window.dispatchEvent(
-                                new CustomEvent('opnserver:desktop-fs-changed')
-                              );
-                            })
-                            .catch(() => {});
+                          void deleteSelectedDesktopItems(
+                            undefined,
+                            entry.path
+                          ).catch(() => {});
                         }}
                       >
-                        Excluir
+                        {selectedIcons.filter((id) => id !== 'trash').length +
+                          selectedEntryPaths.length >
+                          1 && selectedEntryPaths.includes(entry.path)
+                          ? `Excluir selecionados (${
+                              selectedIcons.filter((id) => id !== 'trash')
+                                .length + selectedEntryPaths.length
+                            })`
+                          : 'Excluir'}
                       </MenuItem>
                     </>
                   )}
