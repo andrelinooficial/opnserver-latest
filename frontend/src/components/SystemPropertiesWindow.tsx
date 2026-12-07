@@ -550,10 +550,10 @@ export function SystemPropertiesWindow({
               </span>
 
               <fieldset className={styles.fieldset}>
-                <legend className={styles.legend}>Desempenho</legend>
+                <legend className={styles.legend}>Informação de Versão</legend>
                 <span className={styles.fieldsetDesc}>
-                  Efeitos visuais, marca d&apos;água da área de trabalho e uso de
-                  memória
+                  Exibição da marca d&apos;água de build e informações da área de
+                  trabalho
                 </span>
                 <Checkbox
                   label="Exibir marca d'água na área de trabalho"
@@ -562,19 +562,12 @@ export function SystemPropertiesWindow({
                     setDraftWatermark(Boolean(data.checked))
                   }
                 />
-                <div className={styles.winBtnRow}>
-                  <button
-                    type="button"
-                    className={styles.winBtn}
-                    onClick={onOpenPersonalization}
-                  >
-                    Configurações...
-                  </button>
-                </div>
               </fieldset>
 
               <fieldset className={styles.fieldset}>
-                <legend className={styles.legend}>Perfis de Usuário</legend>
+                <legend className={styles.legend}>
+                  Personalização do Perfil de Usuário
+                </legend>
                 <span className={styles.fieldsetDesc}>
                   Configurações da área de trabalho relativas à entrada ({username})
                 </span>
