@@ -35,18 +35,25 @@ export interface PendingIpv4Rollback {
   remainingSeconds?: number;
 }
 
-export function applyNetworkIpv4Config(
+export async function applyNetworkIpv4Config(
   interfaceName: string,
   payload: NetworkIpv4Payload
 ) {
-  return apiRequest<{
-    rollbackTimeoutSeconds: number;
-    confirmToken: string;
-    detail: string;
-  }>(`/network/interfaces/${encodeURIComponent(interfaceName)}/ipv4`, {
-    method: 'PUT',
-    body: JSON.stringify(payload),
-  });
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+  try {
+    return await apiRequest<{
+      rollbackTimeoutSeconds: number;
+      confirmToken: string;
+      detail: string;
+    }>(`/network/interfaces/${encodeURIComponent(interfaceName)}/ipv4`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 }
 
 export function fetchPendingIpv4Rollback() {

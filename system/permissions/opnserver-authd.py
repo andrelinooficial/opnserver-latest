@@ -626,6 +626,75 @@ def _set_network_ipv4(req: dict) -> tuple[bool, str] | tuple[bool, str, str | No
             lines.append("      nameservers:")
             lines.append(f"        addresses: [{', '.join(dns_list)}]")
 
+    carrier_file = Path(f"/sys/class/net/{iface}/carrier")
+    try:
+        if carrier_file.is_file() and carrier_file.read_text(encoding="utf-8").strip() == "0":
+            return False, f"A interface '{iface}' está sem enlace físico (cabo desconectado). Revise as configurações de rede.", None
+    except OSError:
+        pass
+
+    if mode == "static":
+        addr_proc = subprocess.run(
+            ["ip", "-4", "addr", "show", "dev", iface],
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        already_assigned = f"inet {ip_addr_str}/" in (addr_proc.stdout or "")
+        if not already_assigned:
+            conflict_proc = subprocess.run(
+                ["ping", "-c", "1", "-W", "1", ip_addr_str],
+                text=True,
+                capture_output=True,
+                timeout=3,
+                check=False,
+            )
+            if conflict_proc.returncode == 0:
+                return False, f"O endereço IP {ip_addr_str} já está em uso por outro dispositivo na rede. Revise as configurações de rede.", None
+
+            if gw_str:
+                added_temp = False
+                cidr = f"{ip_addr_str}/{prefix_len}"
+                try:
+                    add_proc = subprocess.run(
+                        ["ip", "addr", "add", cidr, "dev", iface],
+                        text=True,
+                        capture_output=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    if add_proc.returncode == 0:
+                        added_temp = True
+                        time.sleep(0.5)
+                        gw_ok = False
+                        for attempt in range(2):
+                            ping_proc = subprocess.run(
+                                ["ping", "-c", "1", "-W", "2", "-I", ip_addr_str, gw_str],
+                                text=True,
+                                capture_output=True,
+                                timeout=5,
+                                check=False,
+                            )
+                            if ping_proc.returncode == 0:
+                                gw_ok = True
+                                break
+                            if attempt == 0:
+                                time.sleep(0.8)
+                        if not gw_ok:
+                            return (
+                                False,
+                                f"Sem conectividade com o gateway padrão ({gw_str}) usando {cidr}. Revise as configurações de rede.",
+                                None,
+                            )
+                finally:
+                    if added_temp:
+                        subprocess.run(
+                            ["ip", "addr", "del", cidr, "dev", iface],
+                            timeout=10,
+                            check=False,
+                        )
+
     NETPLAN_DIR.mkdir(parents=True, exist_ok=True)
     target_file = NETPLAN_DIR / f"90-opnserver-{iface}.yaml"
     backup_dir = _backup_netplan_files()
