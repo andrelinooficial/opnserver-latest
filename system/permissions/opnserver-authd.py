@@ -40,7 +40,7 @@ _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
 _IFACE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 NETPLAN_DIR = Path("/etc/netplan")
 NETPLAN_BACKUP_DIR = Path("/var/lib/opnserver/netplan-backup")
-ROLLBACK_TIMEOUT_SECONDS = 60
+ROLLBACK_TIMEOUT_SECONDS = 120
 
 _PENDING_ROLLBACK_LOCK = threading.Lock()
 _PENDING_ROLLBACK: dict | None = None
@@ -486,7 +486,68 @@ def _strip_iface_from_other_netplan_files(iface: str, own_file: Path) -> None:
             os.chmod(item, 0o600)
 
 
-def _set_network_ipv4(req: dict) -> tuple[bool, str]:
+def _verify_interface_connectivity(
+    iface: str, mode: str, expected_ip: str, gateway: str
+) -> tuple[bool, str]:
+    """Valida se a interface recebeu link/IPv4 e alcança o gateway padrão após netplan apply."""
+    time.sleep(1.5)
+
+    carrier_file = Path(f"/sys/class/net/{iface}/carrier")
+    try:
+        if carrier_file.is_file() and carrier_file.read_text(encoding="utf-8").strip() == "0":
+            return False, f"A interface '{iface}' está sem enlace físico (cabo desconectado)."
+    except OSError:
+        pass
+
+    if mode == "static":
+        addr_proc = subprocess.run(
+            ["ip", "-4", "addr", "show", "dev", iface],
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if f"inet {expected_ip}/" not in (addr_proc.stdout or ""):
+            return False, f"O endereço {expected_ip} não foi ativado na interface '{iface}'."
+    else:
+        has_dhcp_ip = False
+        for _ in range(5):
+            addr_proc = subprocess.run(
+                ["ip", "-4", "addr", "show", "dev", iface],
+                text=True,
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            if "inet " in (addr_proc.stdout or ""):
+                has_dhcp_ip = True
+                break
+            time.sleep(1.0)
+        if not has_dhcp_ip:
+            return False, f"Nenhum endereço IPv4 foi obtido via DHCP na interface '{iface}'."
+
+    if mode == "static" and gateway:
+        gw_ok = False
+        for attempt in range(2):
+            ping_proc = subprocess.run(
+                ["ping", "-c", "1", "-W", "2", "-I", iface, gateway],
+                text=True,
+                capture_output=True,
+                timeout=5,
+                check=False,
+            )
+            if ping_proc.returncode == 0:
+                gw_ok = True
+                break
+            if attempt == 0:
+                time.sleep(1.0)
+        if not gw_ok:
+            return False, f"Sem conectividade com o gateway padrão ({gateway}) na interface '{iface}'."
+
+    return True, ""
+
+
+def _set_network_ipv4(req: dict) -> tuple[bool, str] | tuple[bool, str, str | None]:
     """Valida e aplica configuração IPv4 persistente no Ubuntu via Netplan."""
     iface = str(req.get("interface", "")).strip()
     if not _IFACE_RE.match(iface) or iface == "lo":
@@ -608,11 +669,22 @@ def _set_network_ipv4(req: dict) -> tuple[bool, str]:
 
         current_host = _read_current_short_hostname()
         _sync_etc_hosts(current_host, ip_addr_str if mode == "static" else None)
+
+        conn_ok, conn_err = _verify_interface_connectivity(iface, mode, ip_addr_str, gw_str)
+        if not conn_ok:
+            _apply_restored_netplan(backup_dir, target_file, iface, renderer)
+            return False, f"{conn_err} Configuração anterior restaurada automaticamente.", None
     except Exception as exc:
         _restore_netplan_files(backup_dir, target_file)
         return False, f"Erro ao gravar configuração Netplan: {exc}", None
 
-    token = _schedule_network_rollback(iface, backup_dir, target_file, renderer)
+    token = _schedule_network_rollback(
+        iface,
+        backup_dir,
+        target_file,
+        renderer,
+        target_ip=ip_addr_str if mode == "static" else "",
+    )
 
     if mode == "static":
         return (
@@ -652,7 +724,11 @@ def _execute_auto_rollback(token: str) -> None:
 
 
 def _schedule_network_rollback(
-    iface: str, backup_dir: Path, target_file: Path, renderer: str
+    iface: str,
+    backup_dir: Path,
+    target_file: Path,
+    renderer: str,
+    target_ip: str = "",
 ) -> str:
     """Agenda rollback automático da rede se não houver confirmação no prazo."""
     global _PENDING_ROLLBACK
@@ -669,6 +745,7 @@ def _schedule_network_rollback(
             "backup_dir": backup_dir,
             "target_file": target_file,
             "renderer": renderer,
+            "target_ip": target_ip,
             "expires_at": time.monotonic() + ROLLBACK_TIMEOUT_SECONDS,
             "timer": timer,
         }
@@ -728,6 +805,7 @@ def _get_network_rollback_status() -> dict:
             "pending": True,
             "interface": pending["interface"],
             "confirmToken": pending["token"],
+            "targetIp": str(pending.get("target_ip") or ""),
             "remainingSeconds": remaining,
         }
 

@@ -31,6 +31,7 @@ export interface PendingIpv4Rollback {
   pending: boolean;
   interface?: string;
   confirmToken?: string;
+  targetIp?: string;
   remainingSeconds?: number;
 }
 

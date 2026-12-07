@@ -226,7 +226,8 @@ def _apply_netplan_ipv4_via_authd(
             "dnsAuto": payload.dnsAuto,
             "dnsPrimary": payload.dnsPrimary.strip(),
             "dnsSecondary": payload.dnsSecondary.strip(),
-        }
+        },
+        timeout=35.0,
     )
 
     if not resp.get("ok"):
@@ -342,6 +343,7 @@ def get_pending_ipv4_confirmation() -> dict[str, Any]:
             "pending": bool(resp.get("pending", False)),
             "interface": str(resp.get("interface") or ""),
             "confirmToken": str(resp.get("confirmToken") or ""),
+            "targetIp": str(resp.get("targetIp") or ""),
             "remainingSeconds": int(resp.get("remainingSeconds") or 0),
         }
     except HTTPException:

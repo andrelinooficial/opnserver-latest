@@ -59,7 +59,10 @@ import { StartMenu } from '../components/StartMenu';
 import { ModuleWindow } from '../components/ModuleWindow';
 import { OPN_MODULES, type OpnModuleId } from '../modules/registry';
 import { changeAdministratorPasswordApi } from '../services/authService';
-import { fetchNetworkInterfaces } from '../services/networkService';
+import {
+  fetchNetworkInterfaces,
+  fetchPendingIpv4Rollback,
+} from '../services/networkService';
 import { fetchAppearanceSettings } from '../services/systemService';
 import { saveServerTextFile } from '../services/notepadService';
 import { useAuth } from '../hooks/useAuth';
@@ -485,9 +488,29 @@ export function DesktopLayout() {
       }
     }
 
+    void fetchPendingIpv4Rollback()
+      .then((res) => {
+        if (!cancelled && res.pending && (res.remainingSeconds ?? 0) > 0) {
+          handleOpenModule('network');
+        }
+      })
+      .catch(() => {
+        /* silencioso */
+      });
+
     void refreshNetworkIp();
     const timer = window.setInterval(() => {
-      void refreshNetworkIp();
+      void fetchPendingIpv4Rollback()
+      .then((res) => {
+        if (!cancelled && res.pending && (res.remainingSeconds ?? 0) > 0) {
+          handleOpenModule('network');
+        }
+      })
+      .catch(() => {
+        /* silencioso */
+      });
+
+    void refreshNetworkIp();
     }, 30000);
     return () => {
       cancelled = true;

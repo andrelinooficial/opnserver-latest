@@ -688,6 +688,7 @@ export function NetworkView() {
   const [pendingConfirm, setPendingConfirm] = useState<{
     interfaceName: string;
     confirmToken: string;
+    targetIp?: string;
     remainingSeconds: number;
     connectionLost?: boolean;
   } | null>(null);
@@ -732,7 +733,8 @@ export function NetworkView() {
           setPendingConfirm({
             interfaceName: res.interface || 'rede',
             confirmToken: res.confirmToken,
-            remainingSeconds: res.remainingSeconds ?? 60,
+            targetIp: res.targetIp || undefined,
+            remainingSeconds: res.remainingSeconds ?? 120,
           });
           setTopDialog('confirm');
         }
@@ -765,6 +767,7 @@ export function NetworkView() {
                 ? {
                     ...prev,
                     confirmToken: res.confirmToken || prev.confirmToken,
+                    targetIp: res.targetIp || prev.targetIp,
                     remainingSeconds: res.remainingSeconds ?? prev.remainingSeconds,
                     connectionLost: false,
                   }
@@ -884,6 +887,7 @@ export function NetworkView() {
         setPendingConfirm({
           interfaceName: targetIfaceName,
           confirmToken: res.confirmToken,
+          targetIp: ipMode === 'static' ? ipAddress.trim() : undefined,
           remainingSeconds: res.rollbackTimeoutSeconds,
         });
         setTopDialog('confirm');
@@ -898,13 +902,15 @@ export function NetworkView() {
         setIpv4Error(err.message);
       } else {
         // Quando o IP da interface em uso muda, a conexão HTTP atual é interrompida
-        // antes da resposta voltar — ainda assim o rollback de 60s já foi iniciado no servidor.
+        // antes da resposta voltar — ainda assim o rollback de 120s já foi iniciado no servidor
+        // (caso a conectividade com o gateway tenha sido validada).
         setIpv4DialogOpen(false);
         setAdapterPropsTarget(null);
         setPendingConfirm({
           interfaceName: targetIfaceName,
           confirmToken: '',
-          remainingSeconds: 60,
+          targetIp: ipMode === 'static' ? ipAddress.trim() : undefined,
+          remainingSeconds: 120,
           connectionLost: true,
         });
         setTopDialog('confirm');
@@ -1546,9 +1552,12 @@ export function NetworkView() {
               </span>
               {pendingConfirm?.connectionLost && (
                 <span className={styles.winLabel} style={{ color: '#92400E' }}>
-                  A conexão com o endereço anterior foi interrompida após a troca de IP.
-                  Se o novo IP estiver acessível, confirme pelo novo endereço; caso contrário,
-                  aguarde o retorno automático.
+                  A conexão com o endereço anterior ({window.location.hostname}) foi interrompida após
+                  a troca de IP.{' '}
+                  {pendingConfirm.targetIp &&
+                  pendingConfirm.targetIp !== window.location.hostname
+                    ? `Acesse o novo endereço (${pendingConfirm.targetIp}) para confirmar as alterações; se não houver acesso, aguarde o retorno automático.`
+                    : 'Se o novo IP estiver acessível, confirme pelo novo endereço; caso contrário, aguarde o retorno automático.'}
                 </span>
               )}
               <span className={styles.winLabel}>
@@ -1560,14 +1569,32 @@ export function NetworkView() {
           </div>
 
           <div className={styles.winFooter}>
-            <button
-              type="button"
-              className={`${styles.winBtn} ${styles.winBtnPrimary}`}
-              disabled={confirmBusy}
-              onClick={() => void handleConfirmChanges()}
-            >
-              {confirmBusy ? 'Confirmando...' : 'Manter alterações'}
-            </button>
+            {pendingConfirm?.targetIp &&
+              pendingConfirm.targetIp !== window.location.hostname && (
+                <button
+                  type="button"
+                  className={`${styles.winBtn} ${pendingConfirm.connectionLost ? styles.winBtnPrimary : ''}`}
+                  disabled={confirmBusy}
+                  onClick={() => {
+                    const port = window.location.port ? `:${window.location.port}` : '';
+                    window.location.assign(
+                      `${window.location.protocol}//${pendingConfirm.targetIp}${port}/`
+                    );
+                  }}
+                >
+                  Acessar novo IP ({pendingConfirm.targetIp})
+                </button>
+              )}
+            {!pendingConfirm?.connectionLost && (
+              <button
+                type="button"
+                className={`${styles.winBtn} ${styles.winBtnPrimary}`}
+                disabled={confirmBusy}
+                onClick={() => void handleConfirmChanges()}
+              >
+                {confirmBusy ? 'Confirmando...' : 'Manter alterações'}
+              </button>
+            )}
             <button
               type="button"
               className={styles.winBtn}
