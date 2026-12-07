@@ -18,6 +18,7 @@ import os
 import pty
 import pwd
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -25,6 +26,8 @@ import struct
 import subprocess
 import sys
 import termios
+import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -37,6 +40,10 @@ _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
 _IFACE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 NETPLAN_DIR = Path("/etc/netplan")
 NETPLAN_BACKUP_DIR = Path("/var/lib/opnserver/netplan-backup")
+ROLLBACK_TIMEOUT_SECONDS = 60
+
+_PENDING_ROLLBACK_LOCK = threading.Lock()
+_PENDING_ROLLBACK: dict | None = None
 
 
 class _PamHandle(ctypes.Structure):
@@ -515,11 +522,126 @@ def _set_network_ipv4(req: dict) -> tuple[bool, str]:
             )
     except Exception as exc:
         _restore_netplan_files(backup_dir, target_file)
-        return False, f"Erro ao gravar configuração Netplan: {exc}"
+        return False, f"Erro ao gravar configuração Netplan: {exc}", None
+
+    token = _schedule_network_rollback(iface, backup_dir, target_file, renderer)
 
     if mode == "static":
-        return True, f"IPv4 estático ({ip_addr_str}/{prefix_len}) aplicado com persistência em '{iface}'."
-    return True, f"IPv4 em modo DHCP aplicado com persistência em '{iface}'."
+        return (
+            True,
+            f"IPv4 estático ({ip_addr_str}/{prefix_len}) aplicado em '{iface}'. Confirme em até {ROLLBACK_TIMEOUT_SECONDS}s.",
+            token,
+        )
+    return (
+        True,
+        f"IPv4 em modo DHCP aplicado em '{iface}'. Confirme em até {ROLLBACK_TIMEOUT_SECONDS}s.",
+        token,
+    )
+
+
+def _apply_restored_netplan(backup_dir: Path, target_file: Path, iface: str, renderer: str) -> None:
+    """Restaura os arquivos Netplan de backup e reaplica na interface."""
+    _restore_netplan_files(backup_dir, target_file)
+    subprocess.run(["netplan", "apply"], timeout=20, check=False)
+    if renderer == "networkd":
+        subprocess.run(["networkctl", "renew", iface], timeout=10, check=False)
+
+
+def _execute_auto_rollback(token: str) -> None:
+    """Executado pelo timer caso o administrador não confirme a nova rede."""
+    with _PENDING_ROLLBACK_LOCK:
+        pending = _PENDING_ROLLBACK
+        if not pending or pending.get("token") != token:
+            return
+        globals()["_PENDING_ROLLBACK"] = None
+
+    _apply_restored_netplan(
+        pending["backup_dir"],
+        pending["target_file"],
+        pending["interface"],
+        pending["renderer"],
+    )
+
+
+def _schedule_network_rollback(
+    iface: str, backup_dir: Path, target_file: Path, renderer: str
+) -> str:
+    """Agenda rollback automático da rede se não houver confirmação no prazo."""
+    global _PENDING_ROLLBACK
+    token = secrets.token_hex(16)
+    timer = threading.Timer(ROLLBACK_TIMEOUT_SECONDS, _execute_auto_rollback, args=(token,))
+    timer.daemon = True
+
+    with _PENDING_ROLLBACK_LOCK:
+        if _PENDING_ROLLBACK and isinstance(_PENDING_ROLLBACK.get("timer"), threading.Timer):
+            _PENDING_ROLLBACK["timer"].cancel()
+        _PENDING_ROLLBACK = {
+            "token": token,
+            "interface": iface,
+            "backup_dir": backup_dir,
+            "target_file": target_file,
+            "renderer": renderer,
+            "expires_at": time.monotonic() + ROLLBACK_TIMEOUT_SECONDS,
+            "timer": timer,
+        }
+    timer.start()
+    return token
+
+
+def _confirm_network_ipv4(token: str) -> tuple[bool, str]:
+    """Confirma a configuração de rede pendente e cancela o rollback automático."""
+    global _PENDING_ROLLBACK
+    with _PENDING_ROLLBACK_LOCK:
+        pending = _PENDING_ROLLBACK
+        if not pending:
+            return False, "O tempo de confirmação expirou e a rede foi revertida para a configuração anterior."
+        if token and pending.get("token") != token:
+            return False, "Token de confirmação inválido ou substituído por outra alteração."
+        timer = pending.get("timer")
+        if isinstance(timer, threading.Timer):
+            timer.cancel()
+        iface = str(pending.get("interface", ""))
+        _PENDING_ROLLBACK = None
+    return True, f"Configurações de rede da interface '{iface}' mantidas com sucesso."
+
+
+def _rollback_network_ipv4(token: str) -> tuple[bool, str]:
+    """Reverte imediatamente para a configuração de rede anterior."""
+    global _PENDING_ROLLBACK
+    with _PENDING_ROLLBACK_LOCK:
+        pending = _PENDING_ROLLBACK
+        if not pending:
+            return False, "Nenhuma alteração pendente para reverter."
+        if token and pending.get("token") != token:
+            return False, "Token de reversão inválido ou expirado."
+        timer = pending.get("timer")
+        if isinstance(timer, threading.Timer):
+            timer.cancel()
+        _PENDING_ROLLBACK = None
+
+    _apply_restored_netplan(
+        pending["backup_dir"],
+        pending["target_file"],
+        pending["interface"],
+        pending["renderer"],
+    )
+    return True, f"Configuração anterior restaurada na interface '{pending['interface']}'."
+
+
+def _get_network_rollback_status() -> dict:
+    """Retorna o estado atual de confirmação pendente, se houver."""
+    with _PENDING_ROLLBACK_LOCK:
+        pending = _PENDING_ROLLBACK
+        if not pending:
+            return {"ok": True, "pending": False}
+        remaining = max(0, int(round(pending["expires_at"] - time.monotonic())))
+        return {
+            "ok": True,
+            "pending": True,
+            "interface": pending["interface"],
+            "confirmToken": pending["token"],
+            "remainingSeconds": remaining,
+        }
 
 
 def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
@@ -556,8 +678,30 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
         return {"ok": ok, "detail": msg}, None
 
     if action == "set_network_ipv4":
-        ok, msg = _set_network_ipv4(req)
+        res = _set_network_ipv4(req)
+        if len(res) == 3:
+            ok, msg, token = res
+            return {
+                "ok": ok,
+                "detail": msg,
+                "rollbackTimeoutSeconds": ROLLBACK_TIMEOUT_SECONDS if ok else 0,
+                "confirmToken": token or "",
+            }, None
+        ok, msg = res
+        return {"ok": ok, "detail": msg, "rollbackTimeoutSeconds": 0, "confirmToken": ""}, None
+
+    if action == "confirm_network_ipv4":
+        token = str(req.get("confirmToken", "")).strip()
+        ok, msg = _confirm_network_ipv4(token)
         return {"ok": ok, "detail": msg}, None
+
+    if action == "rollback_network_ipv4":
+        token = str(req.get("confirmToken", "")).strip()
+        ok, msg = _rollback_network_ipv4(token)
+        return {"ok": ok, "detail": msg}, None
+
+    if action == "network_rollback_status":
+        return _get_network_rollback_status(), None
 
     return {"ok": False, "error": "Ação não suportada."}, None
 

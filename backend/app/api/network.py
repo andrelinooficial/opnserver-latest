@@ -173,30 +173,18 @@ def _ensure_network_admin(session: dict[str, Any]) -> str:
     return str(session.get("sub") or ".\\administrator")
 
 
-def _apply_netplan_ipv4_via_authd(interface_name: str, payload: NetworkIpv4Payload) -> str:
-    """Envia a configuração IPv4 validada para o daemon privilegiado opnserver-authd."""
+def _call_authd(req_body: dict[str, Any], timeout: float = 25.0) -> dict[str, Any]:
+    """Comunica com o daemon privilegiado opnserver-authd via socket Unix."""
     if not AUTH_SOCKET_PATH.exists():
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Serviço opnserver-authd indisponível para aplicar a rede no Ubuntu.",
+            detail="Serviço opnserver-authd indisponível para gerenciar a rede no Ubuntu.",
         )
 
-    req_body = {
-        "action": "set_network_ipv4",
-        "interface": interface_name,
-        "mode": payload.mode,
-        "ipAddress": payload.ipAddress.strip(),
-        "subnetMask": payload.subnetMask.strip(),
-        "gateway": payload.gateway.strip(),
-        "dnsAuto": payload.dnsAuto,
-        "dnsPrimary": payload.dnsPrimary.strip(),
-        "dnsSecondary": payload.dnsSecondary.strip(),
-    }
     raw_req = (json.dumps(req_body) + "\n").encode("utf-8")
-
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(25.0)
+            client.settimeout(timeout)
             client.connect(str(AUTH_SOCKET_PATH))
             client.sendall(raw_req)
             chunks: list[bytes] = []
@@ -212,16 +200,41 @@ def _apply_netplan_ipv4_via_authd(interface_name: str, payload: NetworkIpv4Paylo
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Falha ao comunicar com opnserver-authd para aplicar configuração IPv4.",
+            detail="Falha ao comunicar com opnserver-authd para gerenciar a rede.",
         ) from exc
 
-    if not isinstance(resp, dict) or not resp.get("ok"):
+    if not isinstance(resp, dict):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Resposta inválida do opnserver-authd.",
+        )
+    return resp
+
+
+def _apply_netplan_ipv4_via_authd(
+    interface_name: str, payload: NetworkIpv4Payload
+) -> dict[str, Any]:
+    """Envia a configuração IPv4 validada para o daemon privilegiado opnserver-authd."""
+    resp = _call_authd(
+        {
+            "action": "set_network_ipv4",
+            "interface": interface_name,
+            "mode": payload.mode,
+            "ipAddress": payload.ipAddress.strip(),
+            "subnetMask": payload.subnetMask.strip(),
+            "gateway": payload.gateway.strip(),
+            "dnsAuto": payload.dnsAuto,
+            "dnsPrimary": payload.dnsPrimary.strip(),
+            "dnsSecondary": payload.dnsSecondary.strip(),
+        }
+    )
+
+    if not resp.get("ok"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(resp.get("detail") or "Não foi possível aplicar a configuração IPv4."),
         )
-
-    return str(resp.get("detail") or f"Configuração IPv4 aplicada em '{interface_name}'.")
+    return resp
 
 
 @router.put("/interfaces/{interface_name}/ipv4")
@@ -281,7 +294,10 @@ def update_interface_ipv4(
                         detail=f"{label} inválido.",
                     ) from exc
 
-    detail = _apply_netplan_ipv4_via_authd(iface, payload)
+    authd_resp = _apply_netplan_ipv4_via_authd(iface, payload)
+    detail = str(authd_resp.get("detail") or f"Configuração IPv4 aplicada em '{iface}'.")
+    rollback_seconds = int(authd_resp.get("rollbackTimeoutSeconds") or 0)
+    confirm_token = str(authd_resp.get("confirmToken") or "")
 
     client_ip = request.headers.get("x-real-ip") or (
         request.client.host if request.client else None
@@ -305,6 +321,106 @@ def update_interface_ipv4(
 
     return {
         "ok": True,
-        "rollbackTimeoutSeconds": 0,
+        "rollbackTimeoutSeconds": rollback_seconds,
+        "confirmToken": confirm_token,
         "detail": detail,
     }
+
+
+class NetworkConfirmPayload(BaseModel):
+    confirmToken: str = ""
+
+
+@router.get("/ipv4/pending")
+def get_pending_ipv4_confirmation() -> dict[str, Any]:
+    """Consulta se há alteração IPv4 aguardando confirmação antes do rollback automático."""
+    if not AUTH_SOCKET_PATH.exists():
+        return {"pending": False}
+    try:
+        resp = _call_authd({"action": "network_rollback_status"}, timeout=5.0)
+        return {
+            "pending": bool(resp.get("pending", False)),
+            "interface": str(resp.get("interface") or ""),
+            "confirmToken": str(resp.get("confirmToken") or ""),
+            "remainingSeconds": int(resp.get("remainingSeconds") or 0),
+        }
+    except HTTPException:
+        return {"pending": False}
+
+
+@router.post("/ipv4/confirm")
+def confirm_ipv4_configuration(
+    payload: NetworkConfirmPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Confirma e mantém a configuração IPv4 aplicada, cancelando o rollback automático."""
+    actor = _ensure_network_admin(session)
+    resp = _call_authd(
+        {
+            "action": "confirm_network_ipv4",
+            "confirmToken": payload.confirmToken.strip(),
+        },
+        timeout=10.0,
+    )
+    if not resp.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(resp.get("detail") or "Não foi possível confirmar a alteração."),
+        )
+
+    client_ip = request.headers.get("x-real-ip") or (
+        request.client.host if request.client else None
+    )
+    db.add(
+        AuditLog(
+            username=actor[:128],
+            module="network",
+            operation="confirm_ipv4",
+            target="network-ipv4",
+            result="success",
+            source_ip=client_ip,
+        )
+    )
+    db.commit()
+    return {"ok": True, "detail": str(resp.get("detail") or "Alterações de rede mantidas.")}
+
+
+@router.post("/ipv4/rollback")
+def rollback_ipv4_configuration(
+    payload: NetworkConfirmPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Reverte imediatamente para a configuração de rede anterior."""
+    actor = _ensure_network_admin(session)
+    resp = _call_authd(
+        {
+            "action": "rollback_network_ipv4",
+            "confirmToken": payload.confirmToken.strip(),
+        },
+        timeout=25.0,
+    )
+    if not resp.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(resp.get("detail") or "Não foi possível reverter a configuração."),
+        )
+
+    client_ip = request.headers.get("x-real-ip") or (
+        request.client.host if request.client else None
+    )
+    db.add(
+        AuditLog(
+            username=actor[:128],
+            module="network",
+            operation="rollback_ipv4",
+            target="network-ipv4",
+            result="success",
+            source_ip=client_ip,
+        )
+    )
+    db.commit()
+    return {"ok": True, "detail": str(resp.get("detail") or "Configuração anterior restaurada.")}

@@ -23,7 +23,10 @@ import {
 } from '@fluentui/react-icons';
 import {
   applyNetworkIpv4Config,
+  confirmNetworkIpv4,
   fetchNetworkInterfaces,
+  fetchPendingIpv4Rollback,
+  rollbackNetworkIpv4,
   type NetworkInterfaceItem,
 } from '../../services/networkService';
 
@@ -680,8 +683,13 @@ export function NetworkView() {
 
   const [ipv4DialogOpen, setIpv4DialogOpen] = useState(false);
   const [ipv4Tab, setIpv4Tab] = useState<'general' | 'alternate'>('general');
-  const [validateOnExit, setValidateOnExit] = useState(false);
-  const [topDialog, setTopDialog] = useState<'adapter' | 'ipv4'>('ipv4');
+  const [topDialog, setTopDialog] = useState<'adapter' | 'ipv4' | 'confirm'>('ipv4');
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    interfaceName: string;
+    confirmToken: string;
+    remainingSeconds: number;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const [ipMode, setIpMode] = useState<'dhcp' | 'static'>('dhcp');
   const [ipAddress, setIpAddress] = useState('');
@@ -716,7 +724,42 @@ export function NetworkView() {
 
   useEffect(() => {
     void loadInterfaces();
+    void fetchPendingIpv4Rollback()
+      .then((res) => {
+        if (res.pending && res.confirmToken && (res.remainingSeconds ?? 0) > 0) {
+          setPendingConfirm({
+            interfaceName: res.interface || 'rede',
+            confirmToken: res.confirmToken,
+            remainingSeconds: res.remainingSeconds ?? 60,
+          });
+          setTopDialog('confirm');
+        }
+      })
+      .catch(() => {
+        /* silencioso */
+      });
   }, [loadInterfaces]);
+
+  useEffect(() => {
+    if (!pendingConfirm) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setPendingConfirm((prev) => {
+        if (!prev) return null;
+        if (prev.remainingSeconds <= 1) {
+          window.clearInterval(timer);
+          setStatusMessage(
+            `Tempo de confirmação esgotado. A interface '${prev.interfaceName}' foi revertida para a configuração anterior.`
+          );
+          void loadInterfaces();
+          return null;
+        }
+        return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pendingConfirm, loadInterfaces]);
 
   const selectedInterface =
     interfaces.find((iface) => iface.name === selectedName) ?? null;
@@ -803,13 +846,19 @@ export function NetworkView() {
         dnsPrimary: dnsPrimary.trim(),
         dnsSecondary: dnsSecondary.trim(),
       });
-      setStatusMessage(
-        res.rollbackTimeoutSeconds > 0
-          ? `${res.detail} (Rollback automático em ${res.rollbackTimeoutSeconds}s se não confirmado.)`
-          : res.detail
-      );
+      const ifaceName = adapterPropsTarget.name;
       setIpv4DialogOpen(false);
       setAdapterPropsTarget(null);
+      if (res.rollbackTimeoutSeconds > 0 && res.confirmToken) {
+        setPendingConfirm({
+          interfaceName: ifaceName,
+          confirmToken: res.confirmToken,
+          remainingSeconds: res.rollbackTimeoutSeconds,
+        });
+        setTopDialog('confirm');
+      } else {
+        setStatusMessage(res.detail);
+      }
       await loadInterfaces();
     } catch (err) {
       setIpv4Error(
@@ -819,6 +868,47 @@ export function NetworkView() {
       );
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleConfirmChanges() {
+    if (!pendingConfirm) return;
+    setConfirmBusy(true);
+    try {
+      const res = await confirmNetworkIpv4(pendingConfirm.confirmToken);
+      setStatusMessage(res.detail);
+      setPendingConfirm(null);
+      await loadInterfaces();
+    } catch (err) {
+      setStatusMessage(
+        err instanceof Error
+          ? err.message
+          : 'O tempo de confirmação expirou e a rede foi revertida.'
+      );
+      setPendingConfirm(null);
+      await loadInterfaces();
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  async function handleRevertNow() {
+    if (!pendingConfirm) return;
+    setConfirmBusy(true);
+    try {
+      const res = await rollbackNetworkIpv4(pendingConfirm.confirmToken);
+      setStatusMessage(res.detail);
+      setPendingConfirm(null);
+      await loadInterfaces();
+    } catch (err) {
+      setStatusMessage(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível reverter manualmente; aguarde o rollback automático.'
+      );
+      setPendingConfirm(null);
+    } finally {
+      setConfirmBusy(false);
     }
   }
 
@@ -1306,12 +1396,20 @@ export function NetworkView() {
                   }}
                 >
                   <label
-                    style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}
+                    aria-disabled="true"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      cursor: 'not-allowed',
+                      opacity: 0.45,
+                      color: '#6B7280',
+                    }}
                   >
                     <input
                       type="checkbox"
-                      checked={validateOnExit}
-                      onChange={(e) => setValidateOnExit(e.target.checked)}
+                      checked={false}
+                      disabled
                     />
                     <span className={styles.winLabel}>
                       Validar configurações na saída
@@ -1364,6 +1462,72 @@ export function NetworkView() {
               </button>
             </div>
           </div>
+      </DraggableWinWindow>
+
+      {/* JANELA 3: Confirmar alterações de rede (estilo Windows "Manter alterações") */}
+      <DraggableWinWindow
+        open={Boolean(pendingConfirm)}
+        title="Confirmar alterações de rede"
+        zIndex={topDialog === 'confirm' ? 1280 : 1230}
+        initialOffset={28}
+        onFocus={() => setTopDialog('confirm')}
+        onClose={() => void handleRevertNow()}
+      >
+        <div className={styles.winBody}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+            <div
+              style={{
+                width: '32px',
+                height: '32px',
+                borderRadius: '50%',
+                backgroundColor: '#FFF4CE',
+                border: '1px solid #F59E0B',
+                color: '#B45309',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontWeight: 700,
+                fontSize: '16px',
+                flexShrink: 0,
+              }}
+            >
+              !
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <span style={{ fontSize: '13px', fontWeight: 600, color: '#111827' }}>
+                Deseja manter estas configurações de rede?
+              </span>
+              <span className={styles.winLabel}>
+                As alterações foram aplicadas na interface{' '}
+                <strong>{pendingConfirm?.interfaceName}</strong>.
+              </span>
+              <span className={styles.winLabel}>
+                Se você perdeu acesso ao servidor ou não confirmar, as configurações
+                anteriores serão restauradas automaticamente em{' '}
+                <strong>{pendingConfirm?.remainingSeconds ?? 0} segundos</strong>.
+              </span>
+            </div>
+          </div>
+
+          <div className={styles.winFooter}>
+            <button
+              type="button"
+              className={`${styles.winBtn} ${styles.winBtnPrimary}`}
+              disabled={confirmBusy}
+              onClick={() => void handleConfirmChanges()}
+            >
+              {confirmBusy ? 'Confirmando...' : 'Manter alterações'}
+            </button>
+            <button
+              type="button"
+              className={styles.winBtn}
+              disabled={confirmBusy}
+              onClick={() => void handleRevertNow()}
+            >
+              Reverter agora
+            </button>
+          </div>
+        </div>
       </DraggableWinWindow>
     </div>
   );
