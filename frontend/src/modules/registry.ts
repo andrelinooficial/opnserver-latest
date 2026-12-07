@@ -8,6 +8,7 @@
 export type OpnModuleId =
   | 'dashboard'
   | 'active-directory'
+  | 'group-policy'
   | 'dns'
   | 'dhcp'
   | 'fileserver'
@@ -48,6 +49,13 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Domínio, usuários, grupos, OUs e computadores (Samba 4 AD DC)',
     category: 'core',
     iconSrc: '/images/icons/icon-ad-opnserver.svg',
+  },
+  {
+    id: 'group-policy',
+    title: 'Política de Grupo',
+    description: 'Gerenciamento de Política de Grupo (GPOs) do domínio Samba 4 AD DC',
+    category: 'core',
+    iconSrc: '/images/icons/icon-gpo-opnserver.svg',
   },
   {
     id: 'dns',

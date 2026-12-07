@@ -20,15 +20,8 @@ import {
   MessageBarBody,
   Option,
   Spinner,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text,
   makeStyles,
-  tokens,
 } from '@fluentui/react-components';
 import {
   AddCircle20Regular,
@@ -41,10 +34,10 @@ import {
   Delete20Regular,
   Desktop16Filled,
   Document16Regular,
-  Folder16Filled,
-  Globe16Filled,
+  Filter20Regular,
   Info20Regular,
   Mail16Regular,
+  PanelLeft20Regular,
   Search20Regular,
   Server16Filled,
 } from '@fluentui/react-icons';
@@ -66,6 +59,7 @@ type TreeSelection =
   | { kind: 'server' }
   | { kind: 'forward-folder' }
   | { kind: 'reverse-folder' }
+  | { kind: 'trust-folder' }
   | { kind: 'conditional-folder' }
   | { kind: 'zone'; zone: DnsZone };
 
@@ -110,32 +104,43 @@ const useStyles = makeStyles({
     height: '100%',
     minHeight: 0,
     backgroundColor: '#FFFFFF',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
   },
   menuBar: {
-    height: '28px',
+    height: '24px',
     display: 'flex',
     alignItems: 'center',
     gap: '2px',
-    padding: '0 8px',
-    backgroundColor: '#F6F6F6',
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    padding: '0 6px',
+    backgroundColor: '#FFFFFF',
+    borderBottom: '1px solid #E5E7EB',
     flexShrink: 0,
   },
   menuBarBtn: {
     minWidth: 'auto',
-    height: '24px',
+    height: '20px',
     padding: '0 8px',
     fontSize: '12px',
+    fontWeight: 400,
+    color: '#111827',
+    borderRadius: '2px',
   },
   toolbar: {
-    height: '36px',
+    height: '30px',
     display: 'flex',
     alignItems: 'center',
-    gap: '4px',
-    padding: '0 8px',
-    backgroundColor: '#FAFAFA',
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    gap: '2px',
+    padding: '0 6px',
+    backgroundColor: '#F5F6F7',
+    borderBottom: '1px solid #D1D5DB',
     flexShrink: 0,
+  },
+  toolbarBtn: {
+    minWidth: '24px',
+    width: '24px',
+    height: '24px',
+    padding: 0,
+    borderRadius: '2px',
   },
   body: {
     flex: 1,
@@ -146,48 +151,55 @@ const useStyles = makeStyles({
   treePane: {
     display: 'flex',
     flexDirection: 'column',
-    padding: '6px 4px',
+    padding: '4px 2px',
     backgroundColor: '#FFFFFF',
     overflowY: 'auto',
+    overflowX: 'auto',
     flexShrink: 0,
   },
   resizeHandle: {
     width: '4px',
     cursor: 'col-resize',
-    borderLeft: `1px solid ${tokens.colorNeutralStroke2}`,
-    backgroundColor: 'transparent',
+    borderLeft: '1px solid #D1D5DB',
+    backgroundColor: '#F3F4F6',
     flexShrink: 0,
     touchAction: 'none',
     ':hover': {
-      backgroundColor: tokens.colorBrandStroke2,
+      backgroundColor: '#93C5FD',
     },
   },
   treeRow: {
     display: 'flex',
     alignItems: 'center',
-    gap: '5px',
-    padding: '3px 6px',
-    borderRadius: '3px',
-    border: 'none',
+    gap: '4px',
+    height: '21px',
+    padding: '0 6px',
+    borderRadius: '2px',
+    border: '1px solid transparent',
     backgroundColor: 'transparent',
     cursor: 'pointer',
     textAlign: 'left',
-    color: tokens.colorNeutralForeground1,
+    color: '#111827',
     width: '100%',
+    whiteSpace: 'nowrap',
+    fontSize: '12px',
     ':hover': {
-      backgroundColor: '#EEF4FA',
+      backgroundColor: '#E5F3FF',
     },
   },
   treeRowActive: {
-    backgroundColor: '#CCE4F7',
-    fontWeight: tokens.fontWeightSemibold,
+    backgroundColor: '#CCE8FF',
+    border: '1px solid #99D1FF',
+    ':hover': {
+      backgroundColor: '#CCE8FF',
+    },
   },
   treeChevron: {
     width: '14px',
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    color: tokens.colorNeutralForeground3,
+    color: '#6B7280',
     flexShrink: 0,
   },
   listPane: {
@@ -198,34 +210,74 @@ const useStyles = makeStyles({
     backgroundColor: '#FFFFFF',
     overflow: 'hidden',
   },
-  listHeaderBar: {
+  filterBar: {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: '10px',
-    padding: '6px 12px',
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
-    backgroundColor: '#FCFCFC',
+    gap: '8px',
+    padding: '4px 10px',
+    borderBottom: '1px solid #E5E7EB',
+    backgroundColor: '#F9FAFB',
   },
   bannerWrap: {
-    padding: '8px 12px 0',
+    padding: '6px 10px 0',
   },
   tableWrap: {
     flex: 1,
     overflowY: 'auto',
+    backgroundColor: '#FFFFFF',
+  },
+  mmcTable: {
+    width: '100%',
+    borderCollapse: 'collapse',
+    fontSize: '12px',
+    color: '#111827',
+    tableLayout: 'fixed',
+  },
+  mmcTh: {
+    textAlign: 'left',
+    fontWeight: 400,
+    fontSize: '12px',
+    color: '#4B5563',
+    padding: '4px 8px',
+    borderBottom: '1px solid #E5E7EB',
+    borderRight: '1px solid #E5E7EB',
+    backgroundColor: '#FFFFFF',
+    userSelect: 'none',
+    position: 'sticky',
+    top: 0,
+    zIndex: 1,
+  },
+  mmcTr: {
+    height: '22px',
+    cursor: 'default',
+    ':hover': {
+      backgroundColor: '#E5F3FF',
+    },
   },
   selectedRow: {
-    backgroundColor: '#E5F1FB',
+    backgroundColor: '#CCE8FF',
+    ':hover': {
+      backgroundColor: '#CCE8FF',
+    },
+  },
+  mmcTd: {
+    padding: '2px 8px',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    verticalAlign: 'middle',
   },
   statusBar: {
-    height: '24px',
+    height: '22px',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: '0 10px',
-    backgroundColor: '#F3F3F3',
-    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
-    color: tokens.colorNeutralForeground3,
+    padding: '0 8px',
+    backgroundColor: '#F5F6F7',
+    borderTop: '1px solid #D1D5DB',
+    color: '#4B5563',
+    fontSize: '11px',
     flexShrink: 0,
   },
   contextMenu: {
@@ -250,7 +302,7 @@ const useStyles = makeStyles({
     fontSize: '12.5px',
     color: '#1F1F1F',
     cursor: 'pointer',
-    fontFamily: tokens.fontFamilyBase,
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
     ':hover': {
       backgroundColor: '#D6E8F8',
     },
@@ -274,6 +326,49 @@ const useStyles = makeStyles({
     marginBottom: '10px',
   },
 });
+
+function DnsMmcRootIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <circle cx="8" cy="4" r="2.8" fill="#2563EB" stroke="#1E3A8A" strokeWidth="0.8" />
+      <path d="M6.5 2.8c.8-.4 1.8-.1 2.2.8.3.7-.3 1.5.2 2 .4.3.8.1 1-.3" stroke="#4ADE80" strokeWidth="1" fill="none" />
+      <rect x="6.2" y="8" width="3.6" height="2.6" fill="#FFFFFF" stroke="#4B5563" strokeWidth="0.8" />
+      <rect x="3.2" y="11.5" width="3.6" height="2.6" fill="#FFFFFF" stroke="#4B5563" strokeWidth="0.8" />
+      <rect x="9.2" y="11.5" width="3.6" height="2.6" fill="#FFFFFF" stroke="#4B5563" strokeWidth="0.8" />
+    </svg>
+  );
+}
+
+function DnsMmcServerIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <rect x="4" y="1.5" width="8" height="13" rx="0.8" fill="#E5E7EB" stroke="#4B5563" strokeWidth="1" />
+      <line x1="5.5" y1="4" x2="10.5" y2="4" stroke="#6B7280" strokeWidth="1" />
+      <line x1="5.5" y1="6.2" x2="10.5" y2="6.2" stroke="#6B7280" strokeWidth="1" />
+      <circle cx="10" cy="11.8" r="1" fill="#22C55E" />
+    </svg>
+  );
+}
+
+function DnsMmcFolderIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <path d="M1.5 3.5h4.8l1.2 1.5H14.5v8h-13z" fill="#F8D787" stroke="#C59B38" strokeWidth="1" />
+      <path d="M1.5 5.2h13v7.8h-13z" fill="#F8D787" stroke="#C59B38" strokeWidth="1" />
+    </svg>
+  );
+}
+
+function DnsMmcZoneIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <path d="M1.5 3.5h4.8l1.2 1.5H14.5v8h-13z" fill="#F8D787" stroke="#C59B38" strokeWidth="1" />
+      <rect x="8.5" y="7" width="6" height="6.5" rx="0.6" fill="#FFFFFF" stroke="#374151" strokeWidth="0.9" />
+      <line x1="9.8" y1="9.2" x2="13.2" y2="9.2" stroke="#2563EB" strokeWidth="0.9" />
+      <line x1="9.8" y1="11.2" x2="13.2" y2="11.2" stroke="#6B7280" strokeWidth="0.9" />
+    </svg>
+  );
+}
 
 function renderRecordIcon(type: DnsRecordType) {
   if (type === 'MX') {
@@ -301,8 +396,10 @@ export function DnsManagerView() {
 
   const [dnsExpanded, setDnsExpanded] = useState(true);
   const [serverExpanded, setServerExpanded] = useState(true);
-  const [forwardExpanded, setForwardExpanded] = useState(true);
-  const [reverseExpanded, setReverseExpanded] = useState(true);
+  const [forwardExpanded, setForwardExpanded] = useState(false);
+  const [reverseExpanded, setReverseExpanded] = useState(false);
+  const [treeVisible, setTreeVisible] = useState(true);
+  const [filterOpen, setFilterOpen] = useState(false);
 
   const [treeWidth, setTreeWidth] = useState(255);
   const [resizingTree, setResizingTree] = useState<{
@@ -644,13 +741,15 @@ export function DnsManagerView() {
         <Button
           size="small"
           appearance="subtle"
-          icon={<ArrowLeft20Regular />}
+          className={styles.toolbarBtn}
+          icon={<ArrowLeft20Regular style={{ color: '#2563EB' }} />}
           aria-label="Voltar"
           onClick={() => setSelection({ kind: 'forward-folder' })}
         />
         <Button
           size="small"
           appearance="subtle"
+          className={styles.toolbarBtn}
           icon={<ArrowRight20Regular />}
           aria-label="Avançar"
           disabled
@@ -658,7 +757,8 @@ export function DnsManagerView() {
         <Button
           size="small"
           appearance="subtle"
-          icon={<ArrowUp20Regular />}
+          className={styles.toolbarBtn}
+          icon={<ArrowUp20Regular style={{ color: '#CA8A04' }} />}
           aria-label="Acima"
           disabled={selection.kind !== 'zone'}
           onClick={() =>
@@ -670,54 +770,46 @@ export function DnsManagerView() {
             })
           }
         />
-        <Divider vertical style={{ height: '20px', margin: '0 2px' }} />
         <Button
           size="small"
           appearance="subtle"
-          icon={loading ? <Spinner size="tiny" /> : <ArrowClockwise20Regular />}
+          className={styles.toolbarBtn}
+          icon={<PanelLeft20Regular style={{ color: '#2563EB' }} />}
+          title="Mostrar/Ocultar árvore do console"
+          aria-label="Mostrar/Ocultar árvore"
+          onClick={() => setTreeVisible((prev) => !prev)}
+        />
+        <Divider vertical style={{ height: '18px', margin: '0 3px' }} />
+        <Button
+          size="small"
+          appearance="subtle"
+          className={styles.toolbarBtn}
+          icon={
+            loading ? (
+              <Spinner size="tiny" />
+            ) : (
+              <ArrowClockwise20Regular style={{ color: '#16A34A' }} />
+            )
+          }
           aria-label="Atualizar"
           title="Atualizar"
           onClick={handleRefresh}
         />
-        <Divider vertical style={{ height: '20px', margin: '0 2px' }} />
         <Button
           size="small"
           appearance="subtle"
+          className={styles.toolbarBtn}
           icon={<AddCircle20Regular style={{ color: '#0078D4' }} />}
+          title="Novo Host (A/AAAA)"
+          aria-label="Novo Host"
           disabled={!activeZone}
           onClick={() => openCreateRecordDialog('A')}
-        >
-          Novo Host (A/AAAA)
-        </Button>
+        />
         <Button
           size="small"
           appearance="subtle"
-          disabled={!activeZone}
-          onClick={() => openCreateRecordDialog('CNAME')}
-        >
-          CNAME
-        </Button>
-        <Button
-          size="small"
-          appearance="subtle"
-          disabled={!activeZone}
-          onClick={() => openCreateRecordDialog('MX')}
-        >
-          MX
-        </Button>
-        <Button
-          size="small"
-          appearance="subtle"
-          disabled={!activeZone}
-          onClick={() => openCreateRecordDialog('TXT')}
-        >
-          Outros Registros
-        </Button>
-        <Divider vertical style={{ height: '20px', margin: '0 2px' }} />
-        <Button
-          size="small"
-          appearance="subtle"
-          icon={<Delete20Regular />}
+          className={styles.toolbarBtn}
+          icon={<Delete20Regular style={{ color: '#DC2626' }} />}
           aria-label="Excluir registro"
           title="Excluir registro selecionado"
           disabled={!selectedRecord || selectedRecord.protected}
@@ -726,223 +818,253 @@ export function DnsManagerView() {
         <Button
           size="small"
           appearance="subtle"
-          icon={<Info20Regular />}
+          className={styles.toolbarBtn}
+          icon={<Info20Regular style={{ color: '#2563EB' }} />}
           aria-label="Propriedades"
           title="Propriedades"
           disabled={!activeZone && !selectedRecord}
+        />
+        <Button
+          size="small"
+          appearance="subtle"
+          className={styles.toolbarBtn}
+          icon={<Filter20Regular style={{ color: '#4B5563' }} />}
+          aria-label="Filtrar"
+          title="Filtrar registros"
+          onClick={() => setFilterOpen((prev) => !prev)}
         />
       </div>
 
       {/* Corpo dividido: Árvore DNS à esquerda + Lista de registros à direita */}
       <div className={styles.body}>
-        <aside className={styles.treePane} style={{ width: `${treeWidth}px` }}>
-          {/* Raiz DNS */}
-          <button
-            type="button"
-            className={`${styles.treeRow} ${
-              selection.kind === 'root' ? styles.treeRowActive : ''
-            }`}
-            onClick={() => {
-              setDnsExpanded((prev) => !prev);
-              setSelection({ kind: 'root' });
-            }}
-          >
-            <span className={styles.treeChevron}>
-              {dnsExpanded ? <ChevronDown16Regular /> : <ChevronRight16Regular />}
-            </span>
-            <Globe16Filled style={{ color: '#0078D4', flexShrink: 0 }} />
-            <Text size={200}>DNS</Text>
-          </button>
-
-          {dnsExpanded && (
-            <>
-              {/* Nó do Servidor */}
+        {treeVisible && (
+          <>
+            <aside className={styles.treePane} style={{ width: `${treeWidth}px` }}>
+              {/* Raiz DNS */}
               <button
                 type="button"
                 className={`${styles.treeRow} ${
-                  selection.kind === 'server' ? styles.treeRowActive : ''
+                  selection.kind === 'root' ? styles.treeRowActive : ''
                 }`}
-                style={{ paddingLeft: '20px' }}
                 onClick={() => {
-                  setServerExpanded((prev) => !prev);
-                  setSelection({ kind: 'server' });
+                  setDnsExpanded((prev) => !prev);
+                  setSelection({ kind: 'root' });
                 }}
               >
                 <span className={styles.treeChevron}>
-                  {serverExpanded ? (
-                    <ChevronDown16Regular />
-                  ) : (
-                    <ChevronRight16Regular />
-                  )}
+                  {dnsExpanded ? <ChevronDown16Regular /> : <ChevronRight16Regular />}
                 </span>
-                <Server16Filled style={{ color: '#475569', flexShrink: 0 }} />
-                <Text size={200}>{serverLabel}</Text>
+                <DnsMmcRootIcon />
+                <span>DNS</span>
               </button>
 
-              {serverExpanded && (
+              {dnsExpanded && (
                 <>
-                  {/* Zonas de Pesquisa Direta */}
+                  {/* Nó do Servidor */}
                   <button
                     type="button"
                     className={`${styles.treeRow} ${
-                      selection.kind === 'forward-folder'
-                        ? styles.treeRowActive
-                        : ''
+                      selection.kind === 'server' ? styles.treeRowActive : ''
                     }`}
-                    style={{ paddingLeft: '36px' }}
+                    style={{ paddingLeft: '18px' }}
                     onClick={() => {
-                      setForwardExpanded((prev) => !prev);
-                      setSelection({ kind: 'forward-folder' });
-                    }}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      setSelection({ kind: 'forward-folder' });
-                      setContextMenu({
-                        x: event.clientX,
-                        y: event.clientY,
-                        target: 'folder',
-                        folderKind: 'forward',
-                      });
+                      setServerExpanded((prev) => !prev);
+                      setSelection({ kind: 'server' });
                     }}
                   >
                     <span className={styles.treeChevron}>
-                      {forwardExpanded ? (
+                      {serverExpanded ? (
                         <ChevronDown16Regular />
                       ) : (
                         <ChevronRight16Regular />
                       )}
                     </span>
-                    <Folder16Filled style={{ color: '#EAB308', flexShrink: 0 }} />
-                    <Text size={200}>Zonas de Pesquisa Direta</Text>
+                    <DnsMmcServerIcon />
+                    <span>{serverLabel}</span>
                   </button>
 
-                  {forwardExpanded &&
-                    forwardZones.map((zone) => (
+                  {serverExpanded && (
+                    <>
+                      {/* Zonas de pesquisa direta */}
                       <button
-                        key={zone.name}
                         type="button"
                         className={`${styles.treeRow} ${
-                          selection.kind === 'zone' &&
-                          selection.zone.name === zone.name
+                          selection.kind === 'forward-folder'
                             ? styles.treeRowActive
                             : ''
                         }`}
-                        style={{ paddingLeft: '54px' }}
-                        onClick={() => setSelection({ kind: 'zone', zone })}
+                        style={{ paddingLeft: '34px' }}
+                        onClick={() => {
+                          setForwardExpanded((prev) => !prev);
+                          setSelection({ kind: 'forward-folder' });
+                        }}
                         onContextMenu={(event) => {
                           event.preventDefault();
-                          setSelection({ kind: 'zone', zone });
+                          setSelection({ kind: 'forward-folder' });
                           setContextMenu({
                             x: event.clientX,
                             y: event.clientY,
-                            target: 'zone-or-list',
+                            target: 'folder',
+                            folderKind: 'forward',
                           });
                         }}
                       >
-                        <span className={styles.treeChevron} />
-                        <Globe16Filled
-                          style={{ color: '#0078D4', flexShrink: 0 }}
-                        />
-                        <Text size={200}>{zone.name}</Text>
+                        <span className={styles.treeChevron}>
+                          {forwardExpanded ? (
+                            <ChevronDown16Regular />
+                          ) : (
+                            <ChevronRight16Regular />
+                          )}
+                        </span>
+                        <DnsMmcFolderIcon />
+                        <span>Zonas de pesquisa direta</span>
                       </button>
-                    ))}
 
-                  {/* Zonas de Pesquisa Reversa */}
-                  <button
-                    type="button"
-                    className={`${styles.treeRow} ${
-                      selection.kind === 'reverse-folder'
-                        ? styles.treeRowActive
-                        : ''
-                    }`}
-                    style={{ paddingLeft: '36px' }}
-                    onClick={() => {
-                      setReverseExpanded((prev) => !prev);
-                      setSelection({ kind: 'reverse-folder' });
-                    }}
-                    onContextMenu={(event) => {
-                      event.preventDefault();
-                      setSelection({ kind: 'reverse-folder' });
-                      setContextMenu({
-                        x: event.clientX,
-                        y: event.clientY,
-                        target: 'folder',
-                        folderKind: 'reverse',
-                      });
-                    }}
-                  >
-                    <span className={styles.treeChevron}>
-                      {reverseExpanded ? (
-                        <ChevronDown16Regular />
-                      ) : (
-                        <ChevronRight16Regular />
-                      )}
-                    </span>
-                    <Folder16Filled style={{ color: '#EAB308', flexShrink: 0 }} />
-                    <Text size={200}>Zonas de Pesquisa Reversa</Text>
-                  </button>
+                      {forwardExpanded &&
+                        forwardZones.map((zone) => (
+                          <button
+                            key={zone.name}
+                            type="button"
+                            className={`${styles.treeRow} ${
+                              selection.kind === 'zone' &&
+                              selection.zone.name === zone.name
+                                ? styles.treeRowActive
+                                : ''
+                            }`}
+                            style={{ paddingLeft: '52px' }}
+                            onClick={() => setSelection({ kind: 'zone', zone })}
+                            onContextMenu={(event) => {
+                              event.preventDefault();
+                              setSelection({ kind: 'zone', zone });
+                              setContextMenu({
+                                x: event.clientX,
+                                y: event.clientY,
+                                target: 'zone-or-list',
+                              });
+                            }}
+                          >
+                            <span className={styles.treeChevron} />
+                            <DnsMmcZoneIcon />
+                            <span>{zone.name}</span>
+                          </button>
+                        ))}
 
-                  {reverseExpanded &&
-                    reverseZones.map((zone) => (
+                      {/* Zonas de Pesquisa Inversa */}
                       <button
-                        key={zone.name}
                         type="button"
                         className={`${styles.treeRow} ${
-                          selection.kind === 'zone' &&
-                          selection.zone.name === zone.name
+                          selection.kind === 'reverse-folder'
                             ? styles.treeRowActive
                             : ''
                         }`}
-                        style={{ paddingLeft: '54px' }}
-                        onClick={() => setSelection({ kind: 'zone', zone })}
+                        style={{ paddingLeft: '34px' }}
+                        onClick={() => {
+                          setReverseExpanded((prev) => !prev);
+                          setSelection({ kind: 'reverse-folder' });
+                        }}
                         onContextMenu={(event) => {
                           event.preventDefault();
-                          setSelection({ kind: 'zone', zone });
+                          setSelection({ kind: 'reverse-folder' });
                           setContextMenu({
                             x: event.clientX,
                             y: event.clientY,
-                            target: 'zone-or-list',
+                            target: 'folder',
+                            folderKind: 'reverse',
                           });
                         }}
                       >
-                        <span className={styles.treeChevron} />
-                        <Globe16Filled
-                          style={{ color: '#0284C7', flexShrink: 0 }}
-                        />
-                        <Text size={200}>{zone.name}</Text>
+                        <span className={styles.treeChevron}>
+                          {reverseExpanded ? (
+                            <ChevronDown16Regular />
+                          ) : (
+                            <ChevronRight16Regular />
+                          )}
+                        </span>
+                        <DnsMmcFolderIcon />
+                        <span>Zonas de Pesquisa Inversa</span>
                       </button>
-                    ))}
 
-                  {/* Encaminhadores Condicionais */}
-                  <button
-                    type="button"
-                    className={`${styles.treeRow} ${
-                      selection.kind === 'conditional-folder'
-                        ? styles.treeRowActive
-                        : ''
-                    }`}
-                    style={{ paddingLeft: '36px' }}
-                    onClick={() => setSelection({ kind: 'conditional-folder' })}
-                  >
-                    <span className={styles.treeChevron} />
-                    <Folder16Filled style={{ color: '#EAB308', flexShrink: 0 }} />
-                    <Text size={200}>Encaminhadores Condicionais</Text>
-                  </button>
+                      {reverseExpanded &&
+                        reverseZones.map((zone) => (
+                          <button
+                            key={zone.name}
+                            type="button"
+                            className={`${styles.treeRow} ${
+                              selection.kind === 'zone' &&
+                              selection.zone.name === zone.name
+                                ? styles.treeRowActive
+                                : ''
+                            }`}
+                            style={{ paddingLeft: '52px' }}
+                            onClick={() => setSelection({ kind: 'zone', zone })}
+                            onContextMenu={(event) => {
+                              event.preventDefault();
+                              setSelection({ kind: 'zone', zone });
+                              setContextMenu({
+                                x: event.clientX,
+                                y: event.clientY,
+                                target: 'zone-or-list',
+                              });
+                            }}
+                          >
+                            <span className={styles.treeChevron} />
+                            <DnsMmcZoneIcon />
+                            <span>{zone.name}</span>
+                          </button>
+                        ))}
+
+                      {/* Pontos de Confiança */}
+                      <button
+                        type="button"
+                        className={`${styles.treeRow} ${
+                          selection.kind === 'trust-folder'
+                            ? styles.treeRowActive
+                            : ''
+                        }`}
+                        style={{ paddingLeft: '34px' }}
+                        onClick={() => setSelection({ kind: 'trust-folder' })}
+                      >
+                        <span className={styles.treeChevron}>
+                          <ChevronRight16Regular />
+                        </span>
+                        <DnsMmcFolderIcon />
+                        <span>Pontos de Confiança</span>
+                      </button>
+
+                      {/* Encaminhadores Condicionais */}
+                      <button
+                        type="button"
+                        className={`${styles.treeRow} ${
+                          selection.kind === 'conditional-folder'
+                            ? styles.treeRowActive
+                            : ''
+                        }`}
+                        style={{ paddingLeft: '34px' }}
+                        onClick={() => setSelection({ kind: 'conditional-folder' })}
+                      >
+                        <span className={styles.treeChevron}>
+                          <ChevronRight16Regular />
+                        </span>
+                        <DnsMmcFolderIcon />
+                        <span>Encaminhadores Condicionais</span>
+                      </button>
+                    </>
+                  )}
                 </>
               )}
-            </>
-          )}
-        </aside>
+            </aside>
 
-        <div
-          className={styles.resizeHandle}
-          onPointerDown={(event) =>
-            setResizingTree({
-              startX: event.clientX,
-              startWidth: treeWidth,
-            })
-          }
-        />
+            <div
+              className={styles.resizeHandle}
+              onPointerDown={(event) =>
+                setResizingTree({
+                  startX: event.clientX,
+                  startWidth: treeWidth,
+                })
+              }
+            />
+          </>
+        )}
 
         {/* Painel direito: Lista de Zonas ou Registros DNS */}
         <div
@@ -959,33 +1081,34 @@ export function DnsManagerView() {
             });
           }}
         >
-          <div className={styles.listHeaderBar}>
-            <Text size={200} weight="semibold">
-              {activeZone
-                ? `Zona: ${activeZone.name} (Samba Internal DNS)`
-                : selection.kind === 'reverse-folder'
-                  ? 'Zonas de Pesquisa Reversa'
-                  : selection.kind === 'conditional-folder'
-                    ? 'Encaminhadores Condicionais'
-                    : 'Zonas de Pesquisa Direta'}
-            </Text>
-            <Input
-              size="small"
-              contentBefore={<Search20Regular />}
-              placeholder="Filtrar registros..."
-              value={search}
-              onChange={(_, data) => setSearch(data.value)}
-              style={{ width: '220px' }}
-            />
-          </div>
+          {filterOpen && (
+            <div className={styles.filterBar}>
+              <Input
+                size="small"
+                contentBefore={<Search20Regular />}
+                placeholder="Filtrar registros..."
+                value={search}
+                onChange={(_, data) => setSearch(data.value)}
+                style={{ width: '240px' }}
+              />
+              <Button
+                size="small"
+                appearance="subtle"
+                onClick={() => {
+                  setSearch('');
+                  setFilterOpen(false);
+                }}
+              >
+                Fechar filtro
+              </Button>
+            </div>
+          )}
 
           {error && (
             <div className={styles.bannerWrap}>
               <MessageBar intent="warning">
                 <MessageBarBody>
                   Samba Internal DNS ainda não conectado no backend ({error}).
-                  Assim que a API <code>/api/dns/*</code> estiver ativa no Ubuntu Server 26.04,
-                  as zonas e registros reais do domínio serão listados aqui.
                 </MessageBarBody>
               </MessageBar>
             </div>
@@ -993,22 +1116,22 @@ export function DnsManagerView() {
 
           <div className={styles.tableWrap}>
             {activeZone ? (
-              <Table size="small" aria-label="Registros DNS">
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell>Nome</TableHeaderCell>
-                    <TableHeaderCell>Tipo</TableHeaderCell>
-                    <TableHeaderCell>Dados</TableHeaderCell>
-                    <TableHeaderCell>Carimbo de data/hora</TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <table className={styles.mmcTable} aria-label="Registros DNS">
+                <thead>
+                  <tr>
+                    <th className={styles.mmcTh} style={{ width: '28%' }}>Nome</th>
+                    <th className={styles.mmcTh} style={{ width: '22%' }}>Tipo</th>
+                    <th className={styles.mmcTh} style={{ width: '28%' }}>Dados</th>
+                    <th className={styles.mmcTh} style={{ width: '22%' }}>Carimbo de data/hora</th>
+                  </tr>
+                </thead>
+                <tbody>
                   {filteredRecords.map((rec) => (
-                    <TableRow
+                    <tr
                       key={rec.id}
-                      className={
-                        selectedRecordId === rec.id ? styles.selectedRow : undefined
-                      }
+                      className={`${styles.mmcTr} ${
+                        selectedRecordId === rec.id ? styles.selectedRow : ''
+                      }`}
                       onClick={() => setSelectedRecordId(rec.id)}
                       onContextMenu={(event) => {
                         event.preventDefault();
@@ -1021,56 +1144,48 @@ export function DnsManagerView() {
                         });
                       }}
                     >
-                      <TableCell>
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                          }}
-                        >
+                      <td className={styles.mmcTd}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                           {renderRecordIcon(rec.type)}
-                          <span>
-                            {rec.name === '@' ? '(mesmo que pasta pai)' : rec.name}
-                          </span>
-                        </div>
-                      </TableCell>
-                      <TableCell>{RECORD_TYPE_DISPLAY[rec.type] ?? rec.type}</TableCell>
-                      <TableCell>{rec.data}</TableCell>
-                      <TableCell>{rec.timestamp}</TableCell>
-                    </TableRow>
+                          <span>{rec.name === '@' ? '(mesmo que pasta pai)' : rec.name}</span>
+                        </span>
+                      </td>
+                      <td className={styles.mmcTd}>{RECORD_TYPE_DISPLAY[rec.type] ?? rec.type}</td>
+                      <td className={styles.mmcTd}>{rec.data}</td>
+                      <td className={styles.mmcTd}>{rec.timestamp}</td>
+                    </tr>
                   ))}
                   {!loading && filteredRecords.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={4}>
-                        <Text
-                          size={200}
-                          style={{ color: tokens.colorNeutralForeground3 }}
-                        >
-                          Nenhum registro exibido. Clique com o botão direito nesta área
-                          para adicionar um novo registro (A, AAAA, CNAME, MX, TXT, NS, SRV ou PTR).
-                        </Text>
-                      </TableCell>
-                    </TableRow>
+                    <tr>
+                      <td colSpan={4} style={{ padding: '10px 12px', color: '#6B7280', fontSize: '12px' }}>
+                        Nenhum registro exibido. Clique com o botão direito nesta área
+                        para adicionar um novo registro (A, AAAA, CNAME, MX, TXT, NS, SRV ou PTR).
+                      </td>
+                    </tr>
                   )}
-                </TableBody>
-              </Table>
+                </tbody>
+              </table>
             ) : (
-              <Table size="small" aria-label="Zonas DNS">
-                <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell>Nome da Zona</TableHeaderCell>
-                    <TableHeaderCell>Tipo</TableHeaderCell>
-                    <TableHeaderCell>Integração</TableHeaderCell>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <table className={styles.mmcTable} aria-label="Zonas DNS">
+                <thead>
+                  <tr>
+                    <th className={styles.mmcTh} style={{ width: '26%' }}>Nome</th>
+                    <th className={styles.mmcTh} style={{ width: '28%' }}>Tipo</th>
+                    <th className={styles.mmcTh} style={{ width: '16%' }}>Status</th>
+                    <th className={styles.mmcTh} style={{ width: '16%' }}>Status do DNSSEC</th>
+                    <th className={styles.mmcTh} style={{ width: '14%' }}>Mestre de C...</th>
+                  </tr>
+                </thead>
+                <tbody>
                   {(selection.kind === 'reverse-folder'
                     ? reverseZones
-                    : forwardZones
+                    : selection.kind === 'trust-folder' || selection.kind === 'conditional-folder'
+                      ? []
+                      : forwardZones
                   ).map((zone) => (
-                    <TableRow
+                    <tr
                       key={zone.name}
+                      className={styles.mmcTr}
                       onDoubleClick={() => setSelection({ kind: 'zone', zone })}
                       onContextMenu={(event) => {
                         event.preventDefault();
@@ -1082,50 +1197,41 @@ export function DnsManagerView() {
                         });
                       }}
                     >
-                      <TableCell>
-                        <div
-                          style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                          }}
-                        >
-                          <Globe16Filled style={{ color: '#0078D4' }} />
+                      <td className={styles.mmcTd}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                          <DnsMmcZoneIcon />
                           <span>{zone.name}</span>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        {zone.kind === 'reverse'
-                          ? 'Pesquisa Reversa'
-                          : 'Pesquisa Direta'}
-                      </TableCell>
-                      <TableCell>
+                        </span>
+                      </td>
+                      <td className={styles.mmcTd}>
                         {zone.is_ad_integrated
-                          ? 'Integrada ao Samba AD'
-                          : zone.backend || 'Samba Internal DNS'}
-                      </TableCell>
-                    </TableRow>
+                          ? 'Primário Integrado ao Active ...'
+                          : zone.kind === 'reverse'
+                            ? 'Pesquisa Reversa'
+                            : 'Primário'}
+                      </td>
+                      <td className={styles.mmcTd}>Em execução</td>
+                      <td className={styles.mmcTd}>Não Assinado</td>
+                      <td className={styles.mmcTd} />
+                    </tr>
                   ))}
                   {!loading &&
                     (selection.kind === 'reverse-folder'
                       ? reverseZones
-                      : forwardZones
+                      : selection.kind === 'trust-folder' || selection.kind === 'conditional-folder'
+                        ? []
+                        : forwardZones
                     ).length === 0 && (
-                      <TableRow>
-                        <TableCell colSpan={3}>
-                          <Text
-                            size={200}
-                            style={{ color: tokens.colorNeutralForeground3 }}
-                          >
-                            Nenhuma zona DNS carregada. Clique com o botão direito na
-                            pasta à esquerda para criar uma nova zona ou conecte o
-                            backend Samba Internal DNS.
-                          </Text>
-                        </TableCell>
-                      </TableRow>
+                      <tr>
+                        <td colSpan={5} style={{ padding: '10px 12px', color: '#6B7280', fontSize: '12px' }}>
+                          {selection.kind === 'trust-folder' || selection.kind === 'conditional-folder'
+                            ? 'Nenhum item configurado nesta pasta.'
+                            : 'Nenhuma zona DNS carregada. Clique com o botão direito na pasta à esquerda para criar uma nova zona.'}
+                        </td>
+                      </tr>
                     )}
-                </TableBody>
-              </Table>
+                </tbody>
+              </table>
             )}
           </div>
         </div>

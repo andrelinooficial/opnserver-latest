@@ -163,10 +163,13 @@ const useStyles = makeStyles({
   },
   shortcutLabel: {
     fontSize: '12px',
-    lineHeight: '14px',
+    fontWeight: 400,
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    lineHeight: '15px',
     textAlign: 'center',
-    color: '#1b1b1b',
-    textShadow: '0 1px 2px rgba(255, 255, 255, 0.85)',
+    color: '#FFFFFF',
+    textShadow:
+      '-1px 0 1px rgba(0, 0, 0, 0.75), 1px 0 1px rgba(0, 0, 0, 0.75), 0 -1px 1px rgba(0, 0, 0, 0.75), 0 1px 2px rgba(0, 0, 0, 0.95), 1px 2px 3px rgba(0, 0, 0, 0.85)',
     wordBreak: 'break-word',
     pointerEvents: 'none',
   },

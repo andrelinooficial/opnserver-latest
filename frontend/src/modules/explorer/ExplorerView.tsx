@@ -1278,7 +1278,7 @@ export function ExplorerView({
           setTrashItems(trashRes.items);
           window.dispatchEvent(
             new CustomEvent('opnserver:trash-changed', {
-              detail: { count: trashRes.items.length },
+              detail: { count: trashRes.items.length, source: 'explorer-load' },
             })
           );
           setResolvedDirectoryPath('');
@@ -1337,7 +1337,7 @@ export function ExplorerView({
   );
 
   useEffect(() => {
-    if (!loading) {
+    if (!loading || section !== 'directory') {
       if (!showAddressProgress) {
         return;
       }
@@ -1355,10 +1355,10 @@ export function ExplorerView({
     }, 150);
 
     return () => window.clearTimeout(delayTimer);
-  }, [loading, showAddressProgress]);
+  }, [loading, section, showAddressProgress]);
 
   useEffect(() => {
-    if (!loading || !showAddressProgress) {
+    if (!loading || section !== 'directory' || !showAddressProgress) {
       return;
     }
     const tickTimer = window.setInterval(() => {
@@ -1393,7 +1393,11 @@ export function ExplorerView({
   }, [refreshTrashCount]);
 
   useEffect(() => {
-    const handleExternalTrashChange = () => {
+    const handleExternalTrashChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ source?: string }>).detail;
+      if (detail?.source === 'explorer-load') {
+        return;
+      }
       if (section === 'trash') {
         void loadSectionData('trash');
       } else {

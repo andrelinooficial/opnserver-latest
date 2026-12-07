@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { ActiveDirectoryView } from './active-directory/ActiveDirectoryView';
 import { DnsManagerView } from './dns/DnsManagerView';
 import { ExplorerView, type ExplorerSection } from './explorer/ExplorerView';
+import { GroupPolicyView } from './group-policy/GroupPolicyView';
 import { TaskManagerView } from './monitoring/TaskManagerView';
 import { NetworkView } from './network/NetworkView';
 import { NotepadView } from './notepad/NotepadView';
@@ -42,6 +43,8 @@ export function renderModuleContent({
     // Módulos principais V1
     case 'active-directory':
       return <ActiveDirectoryView />;
+    case 'group-policy':
+      return <GroupPolicyView />;
     case 'dns':
       return <DnsManagerView />;
     case 'network':

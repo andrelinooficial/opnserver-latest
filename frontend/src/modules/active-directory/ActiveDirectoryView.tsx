@@ -17,15 +17,8 @@ import {
   MessageBar,
   MessageBarBody,
   Spinner,
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
   Text,
   makeStyles,
-  tokens,
 } from '@fluentui/react-components';
 import {
   ArrowClockwise20Regular,
@@ -35,17 +28,14 @@ import {
   ChevronDown16Regular,
   ChevronRight16Regular,
   Delete20Regular,
-  Desktop16Filled,
   Document20Regular,
   Filter20Regular,
-  Folder16Filled,
   FolderAdd20Regular,
-  Globe16Filled,
   KeyReset20Regular,
-  People16Filled,
+  PanelLeft20Regular,
   PeopleAdd20Regular,
-  Person16Filled,
   PersonAdd20Regular,
+  QuestionCircle20Regular,
   Search20Regular,
 } from '@fluentui/react-icons';
 import {
@@ -79,33 +69,44 @@ const useStyles = makeStyles({
     flexDirection: 'column',
     height: '100%',
     minHeight: 0,
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
   },
   menuBar: {
-    height: '28px',
+    height: '24px',
     display: 'flex',
     alignItems: 'center',
     gap: '2px',
-    padding: '0 8px',
-    backgroundColor: '#f6f6f6',
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    padding: '0 6px',
+    backgroundColor: '#FFFFFF',
+    borderBottom: '1px solid #E5E7EB',
     flexShrink: 0,
   },
   menuBarBtn: {
     minWidth: 'auto',
-    height: '24px',
+    height: '20px',
     padding: '0 8px',
     fontSize: '12px',
+    fontWeight: 400,
+    color: '#111827',
+    borderRadius: '2px',
   },
   toolbar: {
-    height: '34px',
+    height: '30px',
     display: 'flex',
     alignItems: 'center',
-    gap: '4px',
-    padding: '0 8px',
-    backgroundColor: '#fafafa',
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
+    gap: '2px',
+    padding: '0 6px',
+    backgroundColor: '#F5F6F7',
+    borderBottom: '1px solid #D1D5DB',
     flexShrink: 0,
+  },
+  toolbarBtn: {
+    minWidth: '24px',
+    width: '24px',
+    height: '24px',
+    padding: 0,
+    borderRadius: '2px',
   },
   body: {
     flex: 1,
@@ -117,49 +118,54 @@ const useStyles = makeStyles({
     width: '250px',
     display: 'flex',
     flexDirection: 'column',
-    padding: '6px 4px',
-    backgroundColor: '#ffffff',
+    padding: '4px 2px',
+    backgroundColor: '#FFFFFF',
     overflowY: 'auto',
+    overflowX: 'auto',
     flexShrink: 0,
   },
   resizeHandle: {
     width: '4px',
     cursor: 'col-resize',
-    borderLeft: `1px solid ${tokens.colorNeutralStroke2}`,
-    backgroundColor: 'transparent',
+    borderLeft: '1px solid #D1D5DB',
+    backgroundColor: '#F3F4F6',
     flexShrink: 0,
     touchAction: 'none',
     ':hover': {
-      backgroundColor: tokens.colorBrandStroke2,
+      backgroundColor: '#93C5FD',
     },
   },
   treeRow: {
     display: 'flex',
     alignItems: 'center',
-    gap: '5px',
-    padding: '3px 6px',
-    borderRadius: '3px',
-    border: 'none',
+    gap: '4px',
+    height: '21px',
+    padding: '0 6px',
+    borderRadius: '2px',
+    border: '1px solid transparent',
     backgroundColor: 'transparent',
     cursor: 'pointer',
     textAlign: 'left',
     width: '100%',
     whiteSpace: 'nowrap',
+    fontSize: '12px',
+    color: '#111827',
     ':hover': {
-      backgroundColor: '#eef4fb',
+      backgroundColor: '#E5F3FF',
     },
   },
   treeRowSelected: {
-    backgroundColor: '#cce4f7',
+    backgroundColor: '#CCE8FF',
+    border: '1px solid #99D1FF',
     ':hover': {
-      backgroundColor: '#cce4f7',
+      backgroundColor: '#CCE8FF',
     },
   },
   treeChildRow: {
-    paddingLeft: '22px',
+    paddingLeft: '18px',
   },
   treeSubChildRow: {
-    paddingLeft: '40px',
+    paddingLeft: '36px',
   },
   listPane: {
     flex: 1,
@@ -167,56 +173,179 @@ const useStyles = makeStyles({
     flexDirection: 'column',
     minWidth: 0,
     overflow: 'hidden',
-    backgroundColor: '#ffffff',
+    backgroundColor: '#FFFFFF',
   },
   filterBar: {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: '8px',
-    padding: '6px 10px',
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
-    backgroundColor: '#fcfcfc',
+    padding: '4px 10px',
+    borderBottom: '1px solid #E5E7EB',
+    backgroundColor: '#F9FAFB',
   },
   tableWrap: {
     flex: 1,
     overflowY: 'auto',
+    backgroundColor: '#FFFFFF',
+  },
+  mmcTable: {
+    width: '100%',
+    borderCollapse: 'collapse',
+    fontSize: '12px',
+    color: '#111827',
+    tableLayout: 'fixed',
+  },
+  mmcTh: {
+    textAlign: 'left',
+    fontWeight: 400,
+    fontSize: '12px',
+    color: '#4B5563',
+    padding: '4px 8px',
+    borderBottom: '1px solid #E5E7EB',
+    borderRight: '1px solid #E5E7EB',
+    backgroundColor: '#FFFFFF',
+    userSelect: 'none',
+    position: 'sticky',
+    top: 0,
+    zIndex: 1,
+  },
+  mmcTr: {
+    height: '22px',
+    cursor: 'default',
+    ':hover': {
+      backgroundColor: '#E5F3FF',
+    },
+  },
+  mmcTrSelected: {
+    backgroundColor: '#CCE8FF',
+    ':hover': {
+      backgroundColor: '#CCE8FF',
+    },
+  },
+  mmcTd: {
+    padding: '2px 8px',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    verticalAlign: 'middle',
   },
   statusBar: {
-    height: '24px',
+    height: '22px',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: '0 10px',
-    backgroundColor: '#f6f6f6',
-    borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
-    color: tokens.colorNeutralForeground3,
+    padding: '0 8px',
+    backgroundColor: '#F5F6F7',
+    borderTop: '1px solid #D1D5DB',
+    color: '#4B5563',
+    fontSize: '11px',
     flexShrink: 0,
   },
 });
 
+function MmcRootIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <path d="M1.5 3.5h5l1.2 1.5H14.5v8.5h-13z" fill="#F8D787" stroke="#C59B38" strokeWidth="1" />
+      <rect x="8.5" y="7" width="6" height="6.5" rx="0.8" fill="#FFFFFF" stroke="#1D4ED8" strokeWidth="1" />
+      <circle cx="11.5" cy="9.2" r="1.1" fill="#2563EB" />
+      <path d="M9.6 12.4c.3-1 3.5-1 3.8 0" stroke="#2563EB" strokeWidth="1" fill="none" />
+    </svg>
+  );
+}
+
+function MmcSavedQueriesIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <path d="M1.5 3.5h5l1.2 1.5H14.5v8.5h-13z" fill="#F8D787" stroke="#C59B38" strokeWidth="1" />
+      <circle cx="11" cy="10" r="2.2" fill="#FFFFFF" stroke="#374151" strokeWidth="1" />
+      <line x1="12.6" y1="11.6" x2="14.5" y2="13.5" stroke="#374151" strokeWidth="1.2" />
+    </svg>
+  );
+}
+
+function MmcDomainIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <polygon points="8,2 14,12.5 2,12.5" fill="#DBEAFE" stroke="#1D4ED8" strokeWidth="1.1" />
+      <circle cx="8" cy="2.5" r="1.5" fill="#2563EB" />
+      <circle cx="3" cy="12" r="1.5" fill="#16A34A" />
+      <circle cx="13" cy="12" r="1.5" fill="#2563EB" />
+    </svg>
+  );
+}
+
+function MmcFolderIcon({ isOu = false }: { isOu?: boolean }) {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <path d="M1.5 3.5h4.8l1.2 1.5H14.5v8h-13z" fill="#F8D787" stroke="#C59B38" strokeWidth="1" />
+      <path d="M1.5 5.2h13v7.8h-13z" fill="#F8D787" stroke="#C59B38" strokeWidth="1" />
+      {isOu && (
+        <>
+          <rect x="8.5" y="7.5" width="6" height="5.8" rx="0.6" fill="#FFFFFF" stroke="#1E40AF" strokeWidth="0.9" />
+          <line x1="9.8" y1="9.4" x2="13.2" y2="9.4" stroke="#2563EB" strokeWidth="0.9" />
+          <line x1="9.8" y1="11.2" x2="13.2" y2="11.2" stroke="#2563EB" strokeWidth="0.9" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+function MmcComputerIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <rect x="1.5" y="2.5" width="9.5" height="7" rx="0.8" fill="#E5E7EB" stroke="#374151" strokeWidth="1" />
+      <rect x="2.8" y="3.8" width="6.9" height="4.4" fill="#2563EB" />
+      <rect x="4.5" y="9.5" width="3.5" height="1.8" fill="#6B7280" />
+      <rect x="3" y="11.3" width="6.5" height="1.2" fill="#4B5563" />
+      <rect x="11.5" y="4.5" width="3.2" height="8" rx="0.5" fill="#D1D5DB" stroke="#374151" strokeWidth="0.9" />
+      <circle cx="13.1" cy="6.3" r="0.6" fill="#22C55E" />
+    </svg>
+  );
+}
+
+function MmcUserIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <circle cx="8" cy="5.2" r="2.7" fill="#93C5FD" stroke="#1D4ED8" strokeWidth="1" />
+      <path d="M3 13.5c.4-2.8 2.4-4.2 5-4.2s4.6 1.4 5 4.2z" fill="#60A5FA" stroke="#1D4ED8" strokeWidth="1" />
+    </svg>
+  );
+}
+
+function MmcGroupIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <circle cx="6" cy="5.5" r="2.2" fill="#86EFAC" stroke="#15803D" strokeWidth="0.9" />
+      <path d="M2 13c.3-2.2 1.8-3.4 4-3.4s3.7 1.2 4 3.4z" fill="#4ADE80" stroke="#15803D" strokeWidth="0.9" />
+      <circle cx="10.8" cy="6.2" r="1.9" fill="#93C5FD" stroke="#1D4ED8" strokeWidth="0.9" />
+      <path d="M8.5 13c.3-1.8 1.3-2.8 2.8-2.8 1.6 0 2.5 1 2.7 2.8z" fill="#60A5FA" stroke="#1D4ED8" strokeWidth="0.9" />
+    </svg>
+  );
+}
+
 function renderAdObjectIcon(type: AdObjectType) {
   if (type === 'Usuário') {
-    return <Person16Filled style={{ color: '#0078d4', flexShrink: 0 }} />;
+    return <MmcUserIcon />;
   }
   if (type === 'Grupo de Segurança') {
-    return <People16Filled style={{ color: '#2b7a0b', flexShrink: 0 }} />;
+    return <MmcGroupIcon />;
   }
   if (type === 'Computador') {
-    return <Desktop16Filled style={{ color: '#5c5c5c', flexShrink: 0 }} />;
+    return <MmcComputerIcon />;
   }
-  return <Folder16Filled style={{ color: '#e6a817', flexShrink: 0 }} />;
+  return <MmcFolderIcon isOu={type === 'Unidade Organizacional'} />;
 }
 
 export function ActiveDirectoryView() {
   const styles = useStyles();
-  const [domainName, setDomainName] = useState<string>(
-    'Domínio Samba AD (não conectado)'
-  );
+  const [domainName, setDomainName] = useState<string>('opnserver.local');
   const [containers, setContainers] = useState<AdContainerNode[]>(
     DEFAULT_AD_CONTAINERS
   );
   const [selectedNodeDn, setSelectedNodeDn] = useState<string>('CN=Users');
+  const [treeVisible, setTreeVisible] = useState(true);
   const [domainExpanded, setDomainExpanded] = useState(true);
   const [savestatesExpanded, setSavestatesExpanded] = useState(false);
   const [objects, setObjects] = useState<AdDirectoryObject[]>([]);
@@ -389,11 +518,12 @@ export function ActiveDirectoryView() {
         </Button>
       </div>
 
-      {/* Barra de ferramentas com ícones administrativos do Samba AD */}
+      {/* Barra de ferramentas estilo MMC (Usuários e Computadores do AD) */}
       <div className={styles.toolbar}>
         <Button
           size="small"
           appearance="subtle"
+          className={styles.toolbarBtn}
           icon={<ArrowLeft20Regular />}
           aria-label="Voltar"
           onClick={() => setSelectedNodeDn('CN=Users')}
@@ -401,6 +531,7 @@ export function ActiveDirectoryView() {
         <Button
           size="small"
           appearance="subtle"
+          className={styles.toolbarBtn}
           icon={<ArrowRight20Regular />}
           aria-label="Avançar"
           disabled
@@ -408,36 +539,72 @@ export function ActiveDirectoryView() {
         <Button
           size="small"
           appearance="subtle"
+          className={styles.toolbarBtn}
           icon={<ArrowUp20Regular />}
           aria-label="Um nível acima"
           onClick={() => setSelectedNodeDn('domain-root')}
         />
+        <Button
+          size="small"
+          appearance="subtle"
+          className={styles.toolbarBtn}
+          icon={<PanelLeft20Regular style={{ color: '#2563EB' }} />}
+          title="Mostrar/Ocultar árvore do console"
+          aria-label="Mostrar/Ocultar árvore"
+          onClick={() => setTreeVisible((prev) => !prev)}
+        />
 
-        <Divider vertical style={{ height: '20px', margin: '0 2px' }} />
+        <Divider vertical style={{ height: '18px', margin: '0 3px' }} />
 
         <Button
           size="small"
           appearance="subtle"
-          icon={loading ? <Spinner size="tiny" /> : <ArrowClockwise20Regular />}
-          title="Atualizar"
-          aria-label="Atualizar"
-          onClick={() => void loadNodeObjects(selectedNodeDn)}
+          className={styles.toolbarBtn}
+          icon={<Delete20Regular style={{ color: '#DC2626' }} />}
+          title="Excluir objeto selecionado"
+          aria-label="Excluir"
+          disabled={!selectedObjectDn}
         />
         <Button
           size="small"
           appearance="subtle"
-          icon={<Document20Regular />}
+          className={styles.toolbarBtn}
+          icon={<Document20Regular style={{ color: '#2563EB' }} />}
           title="Propriedades"
           aria-label="Propriedades"
           disabled={!selectedObjectDn}
         />
+        <Button
+          size="small"
+          appearance="subtle"
+          className={styles.toolbarBtn}
+          icon={
+            loading ? (
+              <Spinner size="tiny" />
+            ) : (
+              <ArrowClockwise20Regular style={{ color: '#16A34A' }} />
+            )
+          }
+          title="Atualizar"
+          aria-label="Atualizar"
+          onClick={() => void loadNodeObjects(selectedNodeDn)}
+        />
 
-        <Divider vertical style={{ height: '20px', margin: '0 2px' }} />
+        <Divider vertical style={{ height: '18px', margin: '0 3px' }} />
 
         <Button
           size="small"
           appearance="subtle"
-          icon={<PersonAdd20Regular style={{ color: '#0078d4' }} />}
+          className={styles.toolbarBtn}
+          icon={<QuestionCircle20Regular style={{ color: '#2563EB' }} />}
+          title="Ajuda"
+          aria-label="Ajuda"
+        />
+        <Button
+          size="small"
+          appearance="subtle"
+          className={styles.toolbarBtn}
+          icon={<PersonAdd20Regular style={{ color: '#0078D4' }} />}
           title="Criar novo usuário no domínio"
           aria-label="Novo Usuário"
           onClick={() => setCreateDialog('user')}
@@ -445,7 +612,8 @@ export function ActiveDirectoryView() {
         <Button
           size="small"
           appearance="subtle"
-          icon={<PeopleAdd20Regular style={{ color: '#2b7a0b' }} />}
+          className={styles.toolbarBtn}
+          icon={<PeopleAdd20Regular style={{ color: '#15803D' }} />}
           title="Criar novo grupo"
           aria-label="Novo Grupo"
           onClick={() => setCreateDialog('group')}
@@ -453,7 +621,8 @@ export function ActiveDirectoryView() {
         <Button
           size="small"
           appearance="subtle"
-          icon={<FolderAdd20Regular style={{ color: '#ca8a04' }} />}
+          className={styles.toolbarBtn}
+          icon={<FolderAdd20Regular style={{ color: '#CA8A04' }} />}
           title="Criar nova Unidade Organizacional"
           aria-label="Nova OU"
           onClick={() => setCreateDialog('ou')}
@@ -461,15 +630,8 @@ export function ActiveDirectoryView() {
         <Button
           size="small"
           appearance="subtle"
-          icon={<KeyReset20Regular />}
-          title="Redefinir senha"
-          aria-label="Redefinir senha"
-          disabled={!selectedObjectDn}
-        />
-        <Button
-          size="small"
-          appearance="subtle"
-          icon={<Filter20Regular />}
+          className={styles.toolbarBtn}
+          icon={<Filter20Regular style={{ color: '#4B5563' }} />}
           title="Filtrar objetos"
           aria-label="Filtrar"
           onClick={() => setSearchOpen((prev) => !prev)}
@@ -477,95 +639,99 @@ export function ActiveDirectoryView() {
         <Button
           size="small"
           appearance="subtle"
-          icon={<Search20Regular />}
-          title="Localizar no Active Directory"
+          className={styles.toolbarBtn}
+          icon={<Search20Regular style={{ color: '#2563EB' }} />}
+          title="Localizar objetos no Active Directory"
           aria-label="Localizar"
           onClick={() => setSearchOpen(true)}
         />
         <Button
           size="small"
           appearance="subtle"
-          icon={<Delete20Regular />}
-          title="Remover objeto selecionado"
-          aria-label="Remover"
+          className={styles.toolbarBtn}
+          icon={<KeyReset20Regular style={{ color: '#B45309' }} />}
+          title="Redefinir senha"
+          aria-label="Redefinir senha"
           disabled={!selectedObjectDn}
         />
       </div>
 
       {/* Painel dividido: árvore à esquerda e objetos à direita */}
       <div className={styles.body}>
-        <aside className={styles.treePane} style={{ width: `${treeWidth}px` }}>
-          <div className={styles.treeRow}>
-            <Folder16Filled style={{ color: '#e6a817', flexShrink: 0 }} />
-            <Text size={200} weight="semibold">
-              Active Directory Users and Computers
-            </Text>
-          </div>
+        {treeVisible && (
+          <>
+            <aside className={styles.treePane} style={{ width: `${treeWidth}px` }}>
+              <div className={styles.treeRow}>
+                <MmcRootIcon />
+                <span>Usuários e Computadores do Active Directory</span>
+              </div>
 
-          <button
-            type="button"
-            className={`${styles.treeRow} ${styles.treeChildRow} ${
-              selectedNodeDn === 'savestates' ? styles.treeRowSelected : ''
-            }`}
-            onClick={() => {
-              setSavestatesExpanded((prev) => !prev);
-              setSelectedNodeDn('savestates');
-            }}
-          >
-            {savestatesExpanded ? (
-              <ChevronDown16Regular />
-            ) : (
-              <ChevronRight16Regular />
-            )}
-            <Folder16Filled style={{ color: '#e6a817', flexShrink: 0 }} />
-            <Text size={200}>savestates</Text>
-          </button>
-
-          <button
-            type="button"
-            className={`${styles.treeRow} ${styles.treeChildRow} ${
-              selectedNodeDn === 'domain-root' ? styles.treeRowSelected : ''
-            }`}
-            onClick={() => {
-              setDomainExpanded((prev) => !prev);
-              setSelectedNodeDn('domain-root');
-            }}
-          >
-            {domainExpanded ? (
-              <ChevronDown16Regular />
-            ) : (
-              <ChevronRight16Regular />
-            )}
-            <Globe16Filled style={{ color: '#0078d4', flexShrink: 0 }} />
-            <Text size={200}>{domainName}</Text>
-          </button>
-
-          {domainExpanded &&
-            containers.map((node) => (
               <button
-                key={node.dn}
                 type="button"
-                className={`${styles.treeRow} ${styles.treeSubChildRow} ${
-                  selectedNodeDn === node.dn ? styles.treeRowSelected : ''
+                className={`${styles.treeRow} ${styles.treeChildRow} ${
+                  selectedNodeDn === 'savestates' ? styles.treeRowSelected : ''
                 }`}
-                onClick={() => setSelectedNodeDn(node.dn)}
+                onClick={() => {
+                  setSavestatesExpanded((prev) => !prev);
+                  setSelectedNodeDn('savestates');
+                }}
               >
-                <ChevronRight16Regular />
-                <Folder16Filled style={{ color: '#e6a817', flexShrink: 0 }} />
-                <Text size={200}>{node.name}</Text>
+                {savestatesExpanded ? (
+                  <ChevronDown16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
+                ) : (
+                  <ChevronRight16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
+                )}
+                <MmcSavedQueriesIcon />
+                <span>Consultas salvas</span>
               </button>
-            ))}
-        </aside>
 
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          className={styles.resizeHandle}
-          onPointerDown={(event) => {
-            event.preventDefault();
-            setResizing({ startX: event.clientX, startWidth: treeWidth });
-          }}
-        />
+              <button
+                type="button"
+                className={`${styles.treeRow} ${styles.treeChildRow} ${
+                  selectedNodeDn === 'domain-root' ? styles.treeRowSelected : ''
+                }`}
+                onClick={() => {
+                  setDomainExpanded((prev) => !prev);
+                  setSelectedNodeDn('domain-root');
+                }}
+              >
+                {domainExpanded ? (
+                  <ChevronDown16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
+                ) : (
+                  <ChevronRight16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
+                )}
+                <MmcDomainIcon />
+                <span>{domainName}</span>
+              </button>
+
+              {domainExpanded &&
+                containers.map((node) => (
+                  <button
+                    key={node.dn}
+                    type="button"
+                    className={`${styles.treeRow} ${styles.treeSubChildRow} ${
+                      selectedNodeDn === node.dn ? styles.treeRowSelected : ''
+                    }`}
+                    onClick={() => setSelectedNodeDn(node.dn)}
+                  >
+                    <ChevronRight16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
+                    <MmcFolderIcon isOu={node.kind === 'dc' || node.dn.startsWith('OU=')} />
+                    <span>{node.name}</span>
+                  </button>
+                ))}
+            </aside>
+
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              className={styles.resizeHandle}
+              onPointerDown={(event) => {
+                event.preventDefault();
+                setResizing({ startX: event.clientX, startWidth: treeWidth });
+              }}
+            />
+          </>
+        )}
 
         <main className={styles.listPane}>
           {searchOpen && (
@@ -598,25 +764,30 @@ export function ActiveDirectoryView() {
           )}
 
           <div className={styles.tableWrap}>
-            <Table size="small">
-              <TableHeader>
-                <TableRow>
-                  <TableHeaderCell>Nome</TableHeaderCell>
-                  <TableHeaderCell>Tipo</TableHeaderCell>
-                  <TableHeaderCell>Descrição</TableHeaderCell>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+            <table className={styles.mmcTable}>
+              <thead>
+                <tr>
+                  <th className={styles.mmcTh} style={{ width: '32%' }}>
+                    Nome
+                  </th>
+                  <th className={styles.mmcTh} style={{ width: '24%' }}>
+                    Tipo
+                  </th>
+                  <th className={styles.mmcTh} style={{ width: '44%' }}>
+                    Descrição
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
                 {filteredObjects.map((obj) => (
-                  <TableRow
+                  <tr
                     key={obj.dn}
                     onClick={() => setSelectedObjectDn(obj.dn)}
-                    style={{
-                      backgroundColor:
-                        selectedObjectDn === obj.dn ? '#e5f1fb' : undefined,
-                    }}
+                    className={`${styles.mmcTr} ${
+                      selectedObjectDn === obj.dn ? styles.mmcTrSelected : ''
+                    }`}
                   >
-                    <TableCell>
+                    <td className={styles.mmcTd}>
                       <span
                         style={{
                           display: 'inline-flex',
@@ -625,24 +796,31 @@ export function ActiveDirectoryView() {
                         }}
                       >
                         {renderAdObjectIcon(obj.type)}
-                        {obj.name}
+                        <span>{obj.name}</span>
                       </span>
-                    </TableCell>
-                    <TableCell>{obj.type}</TableCell>
-                    <TableCell>{obj.description || '—'}</TableCell>
-                  </TableRow>
+                    </td>
+                    <td className={styles.mmcTd}>{obj.type}</td>
+                    <td className={styles.mmcTd}>{obj.description || ''}</td>
+                  </tr>
                 ))}
                 {filteredObjects.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={3}>
+                  <tr>
+                    <td
+                      colSpan={3}
+                      style={{
+                        padding: '10px 12px',
+                        color: '#6B7280',
+                        fontSize: '12px',
+                      }}
+                    >
                       {selectedNodeDn === 'savestates'
-                        ? 'Pasta savestates reservada para estados salvos futuros.'
-                        : 'Nenhum objeto carregado para este contêiner. Os usuários, grupos e computadores reais serão exibidos após integração com o Samba 4 AD DC.'}
-                    </TableCell>
-                  </TableRow>
+                        ? 'Nenhuma consulta salva configurada.'
+                        : 'Nenhum objeto exibido neste contêiner. Os usuários, grupos, computadores e OUs reais aparecerão após conectar ao Samba 4 AD DC.'}
+                    </td>
+                  </tr>
                 )}
-              </TableBody>
-            </Table>
+              </tbody>
+            </table>
           </div>
         </main>
       </div>
