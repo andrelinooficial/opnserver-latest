@@ -385,8 +385,32 @@ export function DesktopLayout() {
 
   const [startMenuOpen, setStartMenuOpen] = useState(false);
   const [selectedIcons, setSelectedIcons] = useState<OpnModuleId[]>([]);
-  const [openOrder, setOpenOrder] = useState<OpnModuleId[]>([]);
-  const [zOrder, setZOrder] = useState<OpnModuleId[]>([]);
+  const [shouldOpenDashboardOnMount] = useState<boolean>(() => {
+    try {
+      return (
+        window.sessionStorage.getItem('opnserver.open_dashboard_on_login') ===
+        '1'
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [openOrder, setOpenOrder] = useState<OpnModuleId[]>(() =>
+    shouldOpenDashboardOnMount ? ['dashboard'] : []
+  );
+  const [zOrder, setZOrder] = useState<OpnModuleId[]>(() =>
+    shouldOpenDashboardOnMount ? ['dashboard'] : []
+  );
+
+  useEffect(() => {
+    if (shouldOpenDashboardOnMount) {
+      try {
+        window.sessionStorage.removeItem('opnserver.open_dashboard_on_login');
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }, [shouldOpenDashboardOnMount]);
   const [minimizedIds, setMinimizedIds] = useState<OpnModuleId[]>([]);
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [selectionBox, setSelectionBox] = useState<SelectionBoxState | null>(

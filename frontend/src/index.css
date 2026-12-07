@@ -30,6 +30,8 @@ body.opn-cursor-wait #root {
   box-shadow: 2px 4px 10px rgba(0, 0, 0, 0.18) !important;
   padding: 2px 0 !important;
   min-width: 190px !important;
+  width: max-content !important;
+  max-width: 90vw !important;
 }
 
 .opn-mmc-menu-popover .fui-MenuItem {
@@ -41,6 +43,7 @@ body.opn-cursor-wait #root {
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif !important;
   color: #111827 !important;
   background-color: transparent !important;
+  white-space: nowrap !important;
 }
 
 .opn-mmc-menu-popover .fui-MenuItem:hover:not([aria-disabled='true']),

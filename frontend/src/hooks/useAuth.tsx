@@ -81,6 +81,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const enterDesktop = useCallback(async (targetUsername?: string) => {
     setIsEnteringDesktop(true);
+    try {
+      window.sessionStorage.setItem('opnserver.open_dashboard_on_login', '1');
+    } catch {
+      // Ignore storage errors
+    }
     const minDelay = new Promise<void>((resolve) => {
       window.setTimeout(resolve, 2500);
     });

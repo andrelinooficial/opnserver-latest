@@ -39,6 +39,7 @@ import {
   Warning16Filled,
   Wrench20Regular,
 } from '@fluentui/react-icons';
+import { AddRolesWizardWindow } from '../../components/AddRolesWizardWindow';
 import { ServiceStatusBadge } from '../../components/ServiceStatusBadge';
 import type { ServiceHealthState } from '../../services/apiClient';
 import {
@@ -71,7 +72,7 @@ const useStyles = makeStyles({
     alignItems: 'center',
     justifyContent: 'space-between',
     padding: '0 14px',
-    backgroundColor: '#2d2f34',
+    backgroundColor: '#414141',
     color: '#ffffff',
     flexShrink: 0,
   },
@@ -159,9 +160,9 @@ const useStyles = makeStyles({
     display: 'flex',
     alignItems: 'flex-end',
     padding: '8px',
-    fontSize: '10px',
-    fontWeight: 700,
-    letterSpacing: '0.4px',
+    fontFamily: tokens.fontFamilyBase,
+    fontSize: '11px',
+    fontWeight: 400,
   },
   welcomeTab2: {
     flex: 1,
@@ -170,9 +171,9 @@ const useStyles = makeStyles({
     display: 'flex',
     alignItems: 'flex-end',
     padding: '8px',
-    fontSize: '10px',
-    fontWeight: 700,
-    letterSpacing: '0.4px',
+    fontFamily: tokens.fontFamilyBase,
+    fontSize: '11px',
+    fontWeight: 400,
   },
   welcomeTab3: {
     flex: 1,
@@ -181,9 +182,9 @@ const useStyles = makeStyles({
     display: 'flex',
     alignItems: 'flex-end',
     padding: '8px',
-    fontSize: '10px',
-    fontWeight: 700,
-    letterSpacing: '0.4px',
+    fontFamily: tokens.fontFamilyBase,
+    fontSize: '11px',
+    fontWeight: 400,
   },
   welcomeBody: {
     flex: 1,
@@ -347,6 +348,7 @@ export function ServerManagerView({
 }: ServerManagerViewProps) {
   const styles = useStyles();
   const [section, setSection] = useState<ServerManagerSection>(initialSection);
+  const [addRolesOpen, setAddRolesOpen] = useState(false);
   const [hideWelcome, setHideWelcome] = useState(false);
   const [data, setData] = useState<ServerMonitoringOverview | null>(null);
   const [loading, setLoading] = useState(false);
@@ -448,6 +450,53 @@ export function ServerManagerView({
               </div>
             </PopoverSurface>
           </Popover>
+
+          <Menu>
+            <MenuTrigger disableButtonEnhancement>
+              <Button
+                size="small"
+                appearance="subtle"
+                className={styles.topBarBtn}
+              >
+                Gerenciar
+              </Button>
+            </MenuTrigger>
+            <MenuPopover className="opn-mmc-menu-popover">
+              <MenuList>
+                <MenuItem
+                  onClick={() => {
+                    setAddRolesOpen(true);
+                  }}
+                >
+                  Adicionar Funções e Recursos
+                </MenuItem>
+                <MenuItem onClick={() => onOpenModule?.('active-directory')}>
+                  Usuários e Computadores do Active Directory
+                </MenuItem>
+                <MenuItem onClick={() => onOpenModule?.('dns')}>
+                  Gerenciador DNS
+                </MenuItem>
+                <MenuItem onClick={() => onOpenModule?.('group-policy')}>
+                  Política de Grupo
+                </MenuItem>
+                <MenuItem onClick={() => onOpenModule?.('dhcp')}>
+                  Servidor DHCP
+                </MenuItem>
+                <MenuItem onClick={() => onOpenModule?.('explorer')}>
+                  File Server e Explorer
+                </MenuItem>
+                <MenuItem onClick={() => onOpenModule?.('network')}>
+                  Conexões de Rede
+                </MenuItem>
+                <MenuItem onClick={() => onOpenModule?.('services')}>
+                  Serviços
+                </MenuItem>
+                <MenuItem onClick={() => onOpenModule?.('system')}>
+                  Propriedades do Sistema
+                </MenuItem>
+              </MenuList>
+            </MenuPopover>
+          </Menu>
 
           <Menu>
             <MenuTrigger disableButtonEnhancement>
@@ -857,6 +906,12 @@ export function ServerManagerView({
           )}
         </main>
       </div>
+
+      <AddRolesWizardWindow
+        open={addRolesOpen}
+        hostname={data?.hostname ?? 'SRV-OPNSERVER'}
+        onClose={() => setAddRolesOpen(false)}
+      />
     </div>
   );
 }

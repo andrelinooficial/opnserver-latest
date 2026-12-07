@@ -251,8 +251,99 @@ def _open_pty_session(username: str, cols: int, rows: int) -> tuple[dict, int | 
     }, master_fd
 
 
+_HOSTS_MANAGED_TAG = "# OPNSERVER-MANAGED"
+
+
+def _read_current_short_hostname() -> str:
+    """Lê o hostname curto atual do servidor Linux."""
+    raw = ""
+    try:
+        raw = socket.gethostname()
+    except Exception:
+        pass
+    if not raw and Path("/etc/hostname").is_file():
+        raw = Path("/etc/hostname").read_text(encoding="utf-8", errors="ignore").strip()
+    return (raw or "opnserver").strip().split(".")[0]
+
+
+def _read_samba_realm() -> str:
+    """Lê o realm DNS do Samba em /etc/samba/smb.conf, se configurado."""
+    smb_conf = Path("/etc/samba/smb.conf")
+    if not smb_conf.is_file():
+        return ""
+    try:
+        for line in smb_conf.read_text(encoding="utf-8", errors="ignore").splitlines():
+            stripped = line.strip()
+            if stripped.lower().startswith("realm") and "=" in stripped:
+                val = stripped.split("=", 1)[1].strip().lower()
+                if "." in val:
+                    return val
+    except OSError:
+        pass
+    return ""
+
+
+def _read_existing_managed_static_ip() -> str | None:
+    """Retorna o IPv4 estático atualmente registrado na linha gerenciada de /etc/hosts."""
+    hosts_path = Path("/etc/hosts")
+    if not hosts_path.is_file():
+        return None
+    try:
+        for line in hosts_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if _HOSTS_MANAGED_TAG in line:
+                parts = line.strip().split()
+                if parts:
+                    try:
+                        ipaddress.IPv4Address(parts[0])
+                        return parts[0]
+                    except ValueError:
+                        continue
+    except OSError:
+        pass
+    return None
+
+
+def _sync_etc_hosts(hostname: str, static_ip: str | None) -> None:
+    """Sincroniza /etc/hosts mantendo o IP real + FQDN/hostname para requisitos do Samba 4 AD DC."""
+    hosts_path = Path("/etc/hosts")
+    if not hosts_path.exists():
+        return
+
+    short_name = hostname.strip().split(".")[0]
+    realm = _read_samba_realm()
+    fqdn = f"{short_name}.{realm}" if realm else ""
+
+    lines = hosts_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    updated_lines: list[str] = []
+    found_127_0_1_1 = False
+
+    for line in lines:
+        if _HOSTS_MANAGED_TAG in line:
+            continue
+        stripped = line.strip()
+        is_127_0_1_1 = bool(
+            stripped and not stripped.startswith("#") and stripped.split()[0] == "127.0.1.1"
+        )
+        if is_127_0_1_1:
+            if static_ip:
+                # Com IP estático real, evita resolver o próprio hostname para 127.0.1.1 (requisito Samba AD)
+                continue
+            updated_lines.append(f"127.0.1.1\t{short_name}")
+            found_127_0_1_1 = True
+        else:
+            updated_lines.append(line)
+
+    if static_ip:
+        host_tokens = f"{fqdn} {short_name}" if fqdn else short_name
+        updated_lines.append(f"{static_ip}\t{host_tokens}\t{_HOSTS_MANAGED_TAG}")
+    elif not found_127_0_1_1:
+        updated_lines.append(f"127.0.1.1\t{short_name}")
+
+    hosts_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+
+
 def _set_system_hostname(new_hostname: str) -> tuple[bool, str]:
-    """Altera o hostname real do Ubuntu via hostnamectl e atualiza /etc/hosts."""
+    """Altera o hostname real do Ubuntu via hostnamectl e sincroniza /etc/hosts."""
     cleaned = new_hostname.strip()
     if not _HOSTNAME_RE.match(cleaned):
         return False, "Hostname inválido. Use apenas letras, números e hífen (1 a 63 caracteres)."
@@ -272,21 +363,8 @@ def _set_system_hostname(new_hostname: str) -> tuple[bool, str]:
         Path("/etc/hostname").write_text(f"{cleaned}\n", encoding="utf-8")
         subprocess.run(["hostname", cleaned], check=False, timeout=5)
 
-    hosts_path = Path("/etc/hosts")
-    if hosts_path.exists():
-        lines = hosts_path.read_text(encoding="utf-8", errors="replace").splitlines()
-        updated_lines: list[str] = []
-        found_127_0_1_1 = False
-        for line in lines:
-            stripped = line.strip()
-            if stripped and not stripped.startswith("#") and stripped.split()[0] == "127.0.1.1":
-                updated_lines.append(f"127.0.1.1\t{cleaned}")
-                found_127_0_1_1 = True
-            else:
-                updated_lines.append(line)
-        if not found_127_0_1_1:
-            updated_lines.append(f"127.0.1.1\t{cleaned}")
-        hosts_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+    current_static_ip = _read_existing_managed_static_ip()
+    _sync_etc_hosts(cleaned, current_static_ip)
 
     return True, f"Hostname alterado para '{cleaned}'."
 
@@ -337,7 +415,7 @@ def _detect_netplan_renderer() -> str:
 
 
 def _backup_netplan_files() -> Path:
-    """Faz backup dos arquivos YAML atuais de /etc/netplan/ antes da alteração."""
+    """Faz backup dos arquivos YAML atuais de /etc/netplan/ e de /etc/hosts antes da alteração."""
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     backup_dir = NETPLAN_BACKUP_DIR / stamp
     backup_dir.mkdir(parents=True, exist_ok=True)
@@ -347,19 +425,26 @@ def _backup_netplan_files() -> Path:
         for item in NETPLAN_DIR.iterdir():
             if item.is_file() and item.suffix in {".yaml", ".yml"}:
                 shutil.copy2(item, backup_dir / item.name)
+    hosts_path = Path("/etc/hosts")
+    if hosts_path.is_file():
+        shutil.copy2(hosts_path, backup_dir / "hosts.bak")
     return backup_dir
 
 
 def _restore_netplan_files(backup_dir: Path, target_file: Path) -> None:
-    """Restaura os arquivos YAML de backup em caso de falha na validação do Netplan."""
+    """Restaura os arquivos YAML de backup e /etc/hosts em caso de falha ou rollback."""
     if target_file.exists() and not (backup_dir / target_file.name).exists():
         target_file.unlink(missing_ok=True)
     if backup_dir.is_dir():
         for item in backup_dir.iterdir():
-            if item.is_file():
+            if item.is_file() and item.name != "hosts.bak":
                 dest = NETPLAN_DIR / item.name
                 shutil.copy2(item, dest)
                 os.chmod(dest, 0o600)
+        hosts_bak = backup_dir / "hosts.bak"
+        if hosts_bak.is_file():
+            shutil.copy2(hosts_bak, Path("/etc/hosts"))
+            os.chmod("/etc/hosts", 0o644)
 
 
 def _strip_iface_from_other_netplan_files(iface: str, own_file: Path) -> None:
@@ -520,6 +605,9 @@ def _set_network_ipv4(req: dict) -> tuple[bool, str]:
                 timeout=10,
                 check=False,
             )
+
+        current_host = _read_current_short_hostname()
+        _sync_etc_hosts(current_host, ip_addr_str if mode == "static" else None)
     except Exception as exc:
         _restore_netplan_files(backup_dir, target_file)
         return False, f"Erro ao gravar configuração Netplan: {exc}", None
