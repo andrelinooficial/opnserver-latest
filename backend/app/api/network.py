@@ -200,7 +200,7 @@ def _call_authd(req_body: dict[str, Any], timeout: float = 25.0) -> dict[str, An
     except Exception as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Falha ao comunicar com opnserver-authd para gerenciar a rede.",
+            detail=f"Falha ao comunicar com opnserver-authd para gerenciar a rede ({type(exc).__name__}).",
         ) from exc
 
     if not isinstance(resp, dict):

@@ -500,18 +500,7 @@ def _verify_interface_connectivity(
         pass
 
     if mode == "static":
-        addr_proc = subprocess.run(
-            ["ip", "-4", "addr", "show", "dev", iface],
-            text=True,
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
-        if f"inet {expected_ip}/" not in (addr_proc.stdout or ""):
-            return False, f"O endereço {expected_ip} não foi ativado na interface '{iface}'."
-    else:
-        has_dhcp_ip = False
-        for _ in range(5):
+        try:
             addr_proc = subprocess.run(
                 ["ip", "-4", "addr", "show", "dev", iface],
                 text=True,
@@ -519,30 +508,56 @@ def _verify_interface_connectivity(
                 timeout=10,
                 check=False,
             )
-            if "inet " in (addr_proc.stdout or ""):
-                has_dhcp_ip = True
-                break
+            if f"inet {expected_ip}/" not in (addr_proc.stdout or ""):
+                return False, f"O endereço {expected_ip} não foi ativado na interface '{iface}'."
+        except (subprocess.TimeoutExpired, OSError):
+            return False, f"Tempo esgotado ao verificar o endereço IPv4 na interface '{iface}'."
+    else:
+        has_dhcp_ip = False
+        for _ in range(5):
+            try:
+                addr_proc = subprocess.run(
+                    ["ip", "-4", "addr", "show", "dev", iface],
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+                if "inet " in (addr_proc.stdout or ""):
+                    has_dhcp_ip = True
+                    break
+            except (subprocess.TimeoutExpired, OSError):
+                pass
             time.sleep(1.0)
         if not has_dhcp_ip:
             return False, f"Nenhum endereço IPv4 foi obtido via DHCP na interface '{iface}'."
 
     if mode == "static" and gateway:
-        gw_ok = False
-        for attempt in range(2):
-            ping_proc = subprocess.run(
-                ["ping", "-c", "1", "-W", "2", "-I", iface, gateway],
-                text=True,
-                capture_output=True,
-                timeout=5,
-                check=False,
-            )
-            if ping_proc.returncode == 0:
-                gw_ok = True
-                break
-            if attempt == 0:
-                time.sleep(1.0)
-        if not gw_ok:
-            return False, f"Sem conectividade com o gateway padrão ({gateway}) na interface '{iface}'."
+        ping_bin = shutil.which("ping") or (
+            "/usr/bin/ping"
+            if Path("/usr/bin/ping").exists()
+            else ("/bin/ping" if Path("/bin/ping").exists() else None)
+        )
+        if ping_bin:
+            gw_ok = False
+            for attempt in range(2):
+                try:
+                    ping_proc = subprocess.run(
+                        [ping_bin, "-n", "-c", "1", "-W", "2", "-I", iface, gateway],
+                        text=True,
+                        capture_output=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    if ping_proc.returncode == 0:
+                        gw_ok = True
+                        break
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+                if attempt == 0:
+                    time.sleep(1.0)
+            if not gw_ok:
+                return False, f"Sem conectividade com o gateway padrão ({gateway}) na interface '{iface}'."
 
     return True, ""
 
@@ -634,26 +649,39 @@ def _set_network_ipv4(req: dict) -> tuple[bool, str] | tuple[bool, str, str | No
         pass
 
     if mode == "static":
-        addr_proc = subprocess.run(
-            ["ip", "-4", "addr", "show", "dev", iface],
-            text=True,
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
-        already_assigned = f"inet {ip_addr_str}/" in (addr_proc.stdout or "")
-        if not already_assigned:
-            conflict_proc = subprocess.run(
-                ["ping", "-c", "1", "-W", "1", ip_addr_str],
+        try:
+            addr_proc = subprocess.run(
+                ["ip", "-4", "addr", "show", "dev", iface],
                 text=True,
                 capture_output=True,
-                timeout=3,
+                timeout=10,
                 check=False,
             )
-            if conflict_proc.returncode == 0:
-                return False, f"O endereço IP {ip_addr_str} já está em uso por outro dispositivo na rede. Revise as configurações de rede.", None
+            already_assigned = f"inet {ip_addr_str}/" in (addr_proc.stdout or "")
+        except (subprocess.TimeoutExpired, OSError):
+            already_assigned = False
 
-            if gw_str:
+        if not already_assigned:
+            ping_bin = shutil.which("ping") or (
+                "/usr/bin/ping"
+                if Path("/usr/bin/ping").exists()
+                else ("/bin/ping" if Path("/bin/ping").exists() else None)
+            )
+            if ping_bin:
+                try:
+                    conflict_proc = subprocess.run(
+                        [ping_bin, "-n", "-c", "1", "-W", "1", ip_addr_str],
+                        text=True,
+                        capture_output=True,
+                        timeout=3,
+                        check=False,
+                    )
+                    if conflict_proc.returncode == 0:
+                        return False, f"O endereço IP {ip_addr_str} já está em uso por outro dispositivo na rede. Revise as configurações de rede.", None
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+
+            if gw_str and ping_bin:
                 added_temp = False
                 cidr = f"{ip_addr_str}/{prefix_len}"
                 try:
@@ -669,16 +697,19 @@ def _set_network_ipv4(req: dict) -> tuple[bool, str] | tuple[bool, str, str | No
                         time.sleep(0.5)
                         gw_ok = False
                         for attempt in range(2):
-                            ping_proc = subprocess.run(
-                                ["ping", "-c", "1", "-W", "2", "-I", ip_addr_str, gw_str],
-                                text=True,
-                                capture_output=True,
-                                timeout=5,
-                                check=False,
-                            )
-                            if ping_proc.returncode == 0:
-                                gw_ok = True
-                                break
+                            try:
+                                ping_proc = subprocess.run(
+                                    [ping_bin, "-n", "-c", "1", "-W", "2", "-I", ip_addr_str, gw_str],
+                                    text=True,
+                                    capture_output=True,
+                                    timeout=5,
+                                    check=False,
+                                )
+                                if ping_proc.returncode == 0:
+                                    gw_ok = True
+                                    break
+                            except (subprocess.TimeoutExpired, OSError):
+                                pass
                             if attempt == 0:
                                 time.sleep(0.8)
                         if not gw_ok:
@@ -687,13 +718,18 @@ def _set_network_ipv4(req: dict) -> tuple[bool, str] | tuple[bool, str, str | No
                                 f"Sem conectividade com o gateway padrão ({gw_str}) usando {cidr}. Revise as configurações de rede.",
                                 None,
                             )
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
                 finally:
                     if added_temp:
-                        subprocess.run(
-                            ["ip", "addr", "del", cidr, "dev", iface],
-                            timeout=10,
-                            check=False,
-                        )
+                        try:
+                            subprocess.run(
+                                ["ip", "addr", "del", cidr, "dev", iface],
+                                timeout=10,
+                                check=False,
+                            )
+                        except (subprocess.TimeoutExpired, OSError):
+                            pass
 
     NETPLAN_DIR.mkdir(parents=True, exist_ok=True)
     target_file = NETPLAN_DIR / f"90-opnserver-{iface}.yaml"
@@ -974,7 +1010,11 @@ def main() -> int:
                 if b"\n" in chunk:
                     break
             raw = b"".join(chunks).split(b"\n", 1)[0]
-            resp, fd_to_send = _handle_request(raw)
+            try:
+                resp, fd_to_send = _handle_request(raw)
+            except Exception as exc:
+                resp = {"ok": False, "detail": f"Erro interno em opnserver-authd: {exc}"}
+                fd_to_send = None
             payload = (json.dumps(resp) + "\n").encode("utf-8")
             if fd_to_send is not None:
                 try:

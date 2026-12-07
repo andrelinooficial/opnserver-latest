@@ -211,6 +211,7 @@ step_1_install_dependencies() {
         sqlite3
         libsqlite3-0
         bash-completion
+        iputils-ping
     )
 
     local missing_pkgs=()

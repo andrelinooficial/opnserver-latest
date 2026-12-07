@@ -377,6 +377,11 @@ EOF
         DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends bash-completion >/dev/null 2>&1 || true
     fi
 
+    if ! dpkg -s iputils-ping >/dev/null 2>&1; then
+        log "Instalando iputils-ping para validação de conectividade de rede..."
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iputils-ping >/dev/null 2>&1 || true
+    fi
+
     if [[ -f "${REPO_DIR}/system/permissions/opnserver-authd.py" && -f "${REPO_DIR}/system/systemd/opnserver-authd.service" ]]; then
         log "Atualizando daemon de autenticação PAM restrito (opnserver-authd)..."
         if [[ -f "${REPO_DIR}/system/pam/opnserver" ]]; then
@@ -388,6 +393,14 @@ EOF
         systemctl daemon-reload
         systemctl enable opnserver-authd.service
         systemctl restart opnserver-authd.service
+        for _ in 1 2 3 4 5; do
+            [[ -S "/run/opnserver-auth/auth.sock" ]] && break
+            sleep 1
+        done
+        if ! systemctl is-active --quiet opnserver-authd.service; then
+            journalctl -u opnserver-authd.service -n 20 --no-pager >&2 || true
+            return 1
+        fi
     fi
 
     if [[ -f "${SERVICE_FILE}" ]]; then
