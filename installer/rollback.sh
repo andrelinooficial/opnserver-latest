@@ -148,7 +148,11 @@ fi
 echo ""
 log "Iniciando rollback usando: ${SELECTED_BACKUP}"
 
-# 4.0 Validar integridade do SQLite de backup antes de parar serviços
+# 4.0 Validar integridade do backup antes de parar qualquer serviço (Samba nunca é alterado)
+if [[ ! -f "${SELECTED_BACKUP}/html/index.html" || ! -d "${SELECTED_BACKUP}/backend/app" ]]; then
+    fail "O backup '${SELECTED_NAME}' está incompleto (frontend ou backend ausente). Rollback abortado sem alterar o servidor."
+fi
+
 if [[ -f "${SELECTED_BACKUP}/db/opnserver.db" ]]; then
     local_integrity="$(sqlite3 "${SELECTED_BACKUP}/db/opnserver.db" "PRAGMA integrity_check;" 2>/dev/null || echo 'failed')"
     if [[ "${local_integrity}" != "ok" ]]; then
@@ -192,7 +196,7 @@ else
     warn "Backup selecionado não contém html/index.html; frontend atual mantido."
 fi
 
-# 4.3 Restaurar Backend
+# 4.3 Restaurar Backend e Dependências Python (.venv)
 if [[ -d "${SELECTED_BACKUP}/backend/app" ]]; then
     log "Restaurando Backend em ${APP_DIR}..."
     rm -rf "${APP_DIR}/app"
@@ -200,9 +204,28 @@ if [[ -d "${SELECTED_BACKUP}/backend/app" ]]; then
     if [[ -f "${SELECTED_BACKUP}/backend/requirements.txt" ]]; then
         cp -a "${SELECTED_BACKUP}/backend/requirements.txt" "${APP_DIR}/requirements.txt"
     fi
+
+    REQ_RESTORE=""
+    if [[ -f "${SELECTED_BACKUP}/backend/requirements.freeze.txt" ]]; then
+        REQ_RESTORE="${SELECTED_BACKUP}/backend/requirements.freeze.txt"
+    elif [[ -f "${APP_DIR}/requirements.txt" ]]; then
+        REQ_RESTORE="${APP_DIR}/requirements.txt"
+    fi
+
+    if [[ -n "${REQ_RESTORE}" ]]; then
+        if [[ ! -x "${APP_DIR}/.venv/bin/pip" ]]; then
+            log "Recriando virtualenv em ${APP_DIR}/.venv..."
+            python3 -m venv "${APP_DIR}/.venv"
+        fi
+        log "Restaurando dependências Python a partir de $(basename "${REQ_RESTORE}")..."
+        if ! "${APP_DIR}/.venv/bin/pip" install --no-cache-dir -r "${REQ_RESTORE}" --quiet; then
+            warn "Não foi possível reinstalar todas as dependências via pip (verifique conectividade/cache); mantendo pacotes atuais do .venv."
+        fi
+    fi
+
     chown -R root:"${DB_GROUP}" "${APP_DIR}"
     chmod -R o-rwx "${APP_DIR}"
-    log "Backend restaurado com sucesso."
+    log "Backend e dependências restaurados com sucesso."
 else
     warn "Backup selecionado não contém backend/app; backend atual mantido."
 fi
@@ -216,6 +239,7 @@ if [[ -d "${SELECTED_BACKUP}/config" ]]; then
     fi
     if [[ -f "${SELECTED_BACKUP}/config/opnserver" ]]; then
         cp -a "${SELECTED_BACKUP}/config/opnserver" "${NGINX_SITE}"
+        ln -sfn "${NGINX_SITE}" "/etc/nginx/sites-enabled/opnserver"
     fi
     if [[ -f "${SELECTED_BACKUP}/config/${SERVICE_NAME}" ]]; then
         cp -a "${SELECTED_BACKUP}/config/${SERVICE_NAME}" "${SERVICE_FILE}"
@@ -227,7 +251,10 @@ if [[ -d "${SELECTED_BACKUP}/config" ]]; then
     if [[ -f "${SELECTED_BACKUP}/config/opnserver-authd.service" ]]; then
         install -o root -g root -m 0644 "${SELECTED_BACKUP}/config/opnserver-authd.service" "/etc/systemd/system/opnserver-authd.service"
     fi
-    log "Configurações (backend.env / Nginx / systemd / authd) restauradas."
+    if [[ -f "${SELECTED_BACKUP}/config/pam-opnserver" ]]; then
+        install -o root -g root -m 0644 "${SELECTED_BACKUP}/config/pam-opnserver" "/etc/pam.d/opnserver"
+    fi
+    log "Configurações (backend.env / Nginx / systemd / authd / PAM) restauradas."
 fi
 
 # ---------------------------------------------------------------------------

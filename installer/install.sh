@@ -140,6 +140,59 @@ if [[ -r /etc/os-release ]]; then
     fi
 fi
 
+# ---------------------------------------------------------------------------
+# Pré-validação de Timezone e Data/Hora (antes dos STEPs)
+# ---------------------------------------------------------------------------
+ensure_timezone_and_time() {
+    local target_tz="${OPNSERVER_TIMEZONE:-America/Sao_Paulo}"
+    local current_tz=""
+
+    if command -v timedatectl >/dev/null 2>&1; then
+        current_tz="$(timedatectl show -p Timezone --value 2>/dev/null || true)"
+    fi
+    if [[ -z "${current_tz}" && -r /etc/timezone ]]; then
+        current_tz="$(tr -d '[:space:]' < /etc/timezone 2>/dev/null || true)"
+    fi
+
+    if [[ "${current_tz}" == "${target_tz}" ]]; then
+        log "Timezone já configurado corretamente: ${current_tz}."
+    else
+        log "Timezone atual (${current_tz:-não definido}) difere de ${target_tz}. Atualizando..."
+        if command -v timedatectl >/dev/null 2>&1 && timedatectl set-timezone "${target_tz}" 2>/dev/null; then
+            log "Timezone atualizado para ${target_tz}."
+        elif [[ -f "/usr/share/zoneinfo/${target_tz}" ]]; then
+            ln -sfn "/usr/share/zoneinfo/${target_tz}" /etc/localtime
+            printf '%s\n' "${target_tz}" > /etc/timezone
+            log "Timezone atualizado para ${target_tz} (via /etc/localtime)."
+        else
+            warn "Não foi possível definir o timezone para ${target_tz} automaticamente."
+        fi
+    fi
+
+    if command -v timedatectl >/dev/null 2>&1; then
+        timedatectl set-ntp true 2>/dev/null || true
+        local ntp_synced=""
+        ntp_synced="$(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo 'no')"
+        if [[ "${ntp_synced}" != "yes" ]]; then
+            systemctl restart systemd-timesyncd 2>/dev/null || true
+            sleep 2
+            ntp_synced="$(timedatectl show -p NTPSynchronized --value 2>/dev/null || echo 'no')"
+        fi
+
+        local now_str=""
+        now_str="$(date '+%Y-%m-%d %H:%M:%S %Z (%z)')"
+        if [[ "${ntp_synced}" == "yes" ]]; then
+            log "Data/hora e sincronização NTP verificadas: ${now_str}."
+        else
+            warn "Data/hora atual: ${now_str} (NTP ainda não sincronizado; verifique porta UDP 123 se necessário)."
+        fi
+    else
+        log "Data/hora atual do sistema: $(date '+%Y-%m-%d %H:%M:%S %Z (%z)')."
+    fi
+}
+
+ensure_timezone_and_time
+
 # ===========================================================================
 # STEP 1: Instalação de dependências (Git, Nginx, Python e SQLite)
 # ===========================================================================

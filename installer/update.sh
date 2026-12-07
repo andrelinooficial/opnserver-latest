@@ -145,16 +145,20 @@ step_1_backup() {
         if [[ -f "${APP_DIR}/requirements.txt" ]]; then
             cp -a "${APP_DIR}/requirements.txt" "${BACKUP_DIR}/backend/"
         fi
+        if [[ -x "${APP_DIR}/.venv/bin/pip" ]]; then
+            "${APP_DIR}/.venv/bin/pip" freeze > "${BACKUP_DIR}/backend/requirements.freeze.txt" 2>/dev/null || true
+        fi
     else
         warn "Backend atual não encontrado em ${APP_DIR}/app para backup."
     fi
 
-    log "Fazendo backup dos arquivos de configuração (Nginx, env, systemd, authd)..."
+    log "Fazendo backup dos arquivos de configuração (Nginx, env, systemd, authd, PAM)..."
     if [[ -f "${ENV_FILE}" ]]; then cp -a "${ENV_FILE}" "${BACKUP_DIR}/config/"; fi
     if [[ -f "${NGINX_SITE}" ]]; then cp -a "${NGINX_SITE}" "${BACKUP_DIR}/config/"; fi
     if [[ -f "${SERVICE_FILE}" ]]; then cp -a "${SERVICE_FILE}" "${BACKUP_DIR}/config/"; fi
     if [[ -f "/usr/local/libexec/opnserver-authd.py" ]]; then cp -a "/usr/local/libexec/opnserver-authd.py" "${BACKUP_DIR}/config/"; fi
     if [[ -f "/etc/systemd/system/opnserver-authd.service" ]]; then cp -a "/etc/systemd/system/opnserver-authd.service" "${BACKUP_DIR}/config/"; fi
+    if [[ -f "/etc/pam.d/opnserver" ]]; then cp -a "/etc/pam.d/opnserver" "${BACKUP_DIR}/config/pam-opnserver"; fi
 
     cat > "${BACKUP_DIR}/manifest.txt" <<EOF
 timestamp=${TIMESTAMP}
