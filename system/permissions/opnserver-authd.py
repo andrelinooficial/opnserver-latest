@@ -436,6 +436,7 @@ def _set_network_ipv4(req: dict) -> tuple[bool, str]:
             lines.append(f"        addresses: [{', '.join(dns_list)}]")
     else:
         lines.append("      dhcp4: true")
+        lines.append("      dhcp-identifier: mac")
         if not dns_auto and dns_list:
             lines.append("      dhcp4-overrides:")
             lines.append("        use-dns: false")
@@ -475,6 +476,13 @@ def _set_network_ipv4(req: dict) -> tuple[bool, str]:
             _restore_netplan_files(backup_dir, target_file)
             subprocess.run(["netplan", "apply"], timeout=15, check=False)
             return False, f"Falha ao aplicar rede no Ubuntu: {err}"
+
+        if mode == "dhcp" and renderer == "networkd":
+            subprocess.run(
+                ["networkctl", "renew", iface],
+                timeout=10,
+                check=False,
+            )
     except Exception as exc:
         _restore_netplan_files(backup_dir, target_file)
         return False, f"Erro ao gravar configuração Netplan: {exc}"
