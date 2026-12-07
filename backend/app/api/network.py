@@ -2,20 +2,29 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
+import socket
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
+from app.core.database import get_db
 from app.core.linux_telemetry import _run_cmd
 from app.core.security import require_active_session
+from app.models.settings import AuditLog
+from app.services.auth_service import AUTH_SOCKET_PATH
 
 router = APIRouter(
     prefix="/network",
     tags=["network"],
     dependencies=[Depends(require_active_session)],
 )
+
+_ALLOWED_ADMIN_USERS = {"administrator", ".\\administrator"}
+_IFACE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 
 
 def _prefix_to_netmask(prefix_len: int) -> str:
@@ -44,20 +53,35 @@ def _read_default_gateways() -> dict[str, str]:
     return gateways
 
 
-def _read_dns_servers() -> tuple[str, str]:
-    """Lê servidores DNS primário e secundário de /etc/resolv.conf."""
+def _read_dns_servers(iface_name: str | None = None) -> tuple[str, str]:
+    """Lê DNS primário e secundário reais via resolvectl (por interface) ou /etc/resolv.conf."""
     servers: list[str] = []
-    resolv = Path("/etc/resolv.conf")
-    if resolv.is_file():
-        try:
-            for line in resolv.read_text(encoding="utf-8", errors="ignore").splitlines():
-                line = line.strip()
-                if line.startswith("nameserver"):
-                    parts = line.split()
-                    if len(parts) >= 2 and parts[1] not in servers:
-                        servers.append(parts[1])
-        except OSError:
-            pass
+
+    if iface_name:
+        out = _run_cmd(["resolvectl", "dns", iface_name])
+        if out and ":" in out:
+            raw_tokens = out.split(":", 1)[1].strip().split()
+            for token in raw_tokens:
+                try:
+                    ip_obj = ipaddress.ip_address(token)
+                    if ip_obj.version == 4 and token not in servers:
+                        servers.append(token)
+                except ValueError:
+                    continue
+
+    if not servers:
+        resolv = Path("/etc/resolv.conf")
+        if resolv.is_file():
+            try:
+                for line in resolv.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    line = line.strip()
+                    if line.startswith("nameserver"):
+                        parts = line.split()
+                        if len(parts) >= 2 and parts[1] != "127.0.0.53" and parts[1] not in servers:
+                            servers.append(parts[1])
+            except OSError:
+                pass
+
     dns1 = servers[0] if len(servers) > 0 else ""
     dns2 = servers[1] if len(servers) > 1 else ""
     return dns1, dns2
@@ -82,7 +106,6 @@ def list_network_interfaces() -> list[dict[str, Any]]:
         return []
 
     gateways = _read_default_gateways()
-    dns_primary, dns_secondary = _read_dns_servers()
     interfaces: list[dict[str, Any]] = []
 
     try:
@@ -110,6 +133,7 @@ def list_network_interfaces() -> list[dict[str, Any]]:
         subnet_mask = _prefix_to_netmask(prefix_len) if primary_addr else ""
         is_dynamic = bool(primary_addr.get("dynamic", False)) if primary_addr else False
         connected = oper == "UP" or ("UP" in flags and bool(ip_address))
+        dns_primary, dns_secondary = _read_dns_servers(name)
 
         interfaces.append(
             {
@@ -139,15 +163,148 @@ class NetworkIpv4Payload(BaseModel):
     dnsSecondary: str = ""
 
 
+def _ensure_network_admin(session: dict[str, Any]) -> str:
+    sub = str(session.get("sub") or "").strip().lower()
+    if sub not in _ALLOWED_ADMIN_USERS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Alteração de rede restrita ao usuário administrator.",
+        )
+    return str(session.get("sub") or ".\\administrator")
+
+
+def _apply_netplan_ipv4_via_authd(interface_name: str, payload: NetworkIpv4Payload) -> str:
+    """Envia a configuração IPv4 validada para o daemon privilegiado opnserver-authd."""
+    if not AUTH_SOCKET_PATH.exists():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Serviço opnserver-authd indisponível para aplicar a rede no Ubuntu.",
+        )
+
+    req_body = {
+        "action": "set_network_ipv4",
+        "interface": interface_name,
+        "mode": payload.mode,
+        "ipAddress": payload.ipAddress.strip(),
+        "subnetMask": payload.subnetMask.strip(),
+        "gateway": payload.gateway.strip(),
+        "dnsAuto": payload.dnsAuto,
+        "dnsPrimary": payload.dnsPrimary.strip(),
+        "dnsSecondary": payload.dnsSecondary.strip(),
+    }
+    raw_req = (json.dumps(req_body) + "\n").encode("utf-8")
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.settimeout(25.0)
+            client.connect(str(AUTH_SOCKET_PATH))
+            client.sendall(raw_req)
+            chunks: list[bytes] = []
+            while True:
+                data = client.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+                if b"\n" in data:
+                    break
+        raw_resp = b"".join(chunks).split(b"\n", 1)[0]
+        resp = json.loads(raw_resp.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Falha ao comunicar com opnserver-authd para aplicar configuração IPv4.",
+        ) from exc
+
+    if not isinstance(resp, dict) or not resp.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(resp.get("detail") or "Não foi possível aplicar a configuração IPv4."),
+        )
+
+    return str(resp.get("detail") or f"Configuração IPv4 aplicada em '{interface_name}'.")
+
+
 @router.put("/interfaces/{interface_name}/ipv4")
 def update_interface_ipv4(
-    interface_name: str, payload: NetworkIpv4Payload
+    interface_name: str,
+    payload: NetworkIpv4Payload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Endpoint preparado para aplicar configuração IPv4 via Netplan com rollback."""
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail=(
-            f"Configuração IPv4 de '{interface_name}' ({payload.ipAddress or payload.mode}) "
-            "preparada na interface. A aplicação no Netplan aguarda helper privilegiado."
-        ),
+    """Aplica configuração IPv4 persistente na interface Linux via Netplan (opnserver-authd)."""
+    actor = _ensure_network_admin(session)
+    iface = interface_name.strip()
+    if not _IFACE_RE.match(iface) or iface == "lo":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nome de interface inválido.",
+        )
+
+    if payload.mode == "static":
+        try:
+            ipaddress.IPv4Address(payload.ipAddress.strip())
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Endereço IPv4 inválido.",
+            ) from exc
+        try:
+            net = ipaddress.IPv4Network(f"0.0.0.0/{payload.subnetMask.strip()}", strict=False)
+            if str(net.netmask) != payload.subnetMask.strip() or net.prefixlen < 1 or net.prefixlen > 32:
+                raise ValueError("invalid mask")
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Máscara de sub-rede IPv4 inválida.",
+            ) from exc
+        if payload.gateway.strip():
+            try:
+                ipaddress.IPv4Address(payload.gateway.strip())
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Gateway padrão IPv4 inválido.",
+                ) from exc
+
+    if not payload.dnsAuto:
+        for label, dns_val in (
+            ("Servidor DNS preferencial", payload.dnsPrimary.strip()),
+            ("Servidor DNS alternativo", payload.dnsSecondary.strip()),
+        ):
+            if dns_val:
+                try:
+                    ipaddress.IPv4Address(dns_val)
+                except ValueError as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"{label} inválido.",
+                    ) from exc
+
+    detail = _apply_netplan_ipv4_via_authd(iface, payload)
+
+    client_ip = request.headers.get("x-real-ip") or (
+        request.client.host if request.client else None
     )
+    target_summary = (
+        f"{iface}: {payload.ipAddress.strip()}/{payload.subnetMask.strip()}"
+        if payload.mode == "static"
+        else f"{iface}: dhcp"
+    )
+    db.add(
+        AuditLog(
+            username=actor[:128],
+            module="network",
+            operation="set_ipv4",
+            target=target_summary[:255],
+            result="success",
+            source_ip=client_ip,
+        )
+    )
+    db.commit()
+
+    return {
+        "ok": True,
+        "rollbackTimeoutSeconds": 0,
+        "detail": detail,
+    }

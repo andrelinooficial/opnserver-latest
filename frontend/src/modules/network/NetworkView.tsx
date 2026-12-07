@@ -33,6 +33,7 @@ interface ProtocolItem {
   checked: boolean;
   description: string;
   configurable?: boolean;
+  disabled?: boolean;
 }
 
 const DEFAULT_PROTOCOLS: ProtocolItem[] = [
@@ -40,6 +41,7 @@ const DEFAULT_PROTOCOLS: ProtocolItem[] = [
     id: 'nested-virt',
     label: 'Virtualização de Rede Aninhada',
     checked: false,
+    disabled: true,
     description:
       'Permite encaminhamento de pacotes de rede virtualizados entre interfaces virtuais e adaptadores físicos.',
   },
@@ -55,13 +57,15 @@ const DEFAULT_PROTOCOLS: ProtocolItem[] = [
     id: 'ipv6',
     label: 'Protocolo IP Versão 6 (TCP/IPv6)',
     checked: false,
+    disabled: true,
     description:
       'Protocolo de Internet versão 6 que fornece endereçamento estendido e roteamento moderno na rede.',
   },
   {
     id: 'lldp',
     label: 'Driver de Protocolo LLDP',
-    checked: true,
+    checked: false,
+    disabled: true,
     description:
       'Link Layer Discovery Protocol para descoberta de dispositivos e switches conectados na rede local.',
   },
@@ -364,6 +368,11 @@ const useStyles = makeStyles({
   },
   winProtocolRowSelected: {
     backgroundColor: '#E5F1FB',
+  },
+  winProtocolRowDisabled: {
+    opacity: 0.45,
+    color: '#6B7280',
+    cursor: 'not-allowed',
   },
   winFieldset: {
     border: '1px solid #D5D5D5',
@@ -685,6 +694,7 @@ export function NetworkView() {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [ipv4Error, setIpv4Error] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   const loadInterfaces = useCallback(async () => {
@@ -723,9 +733,10 @@ export function NetworkView() {
     setIpAddress(iface.ipAddress);
     setSubnetMask(iface.subnetMask || '255.255.255.0');
     setGateway(iface.gateway);
-    setDnsAuto(iface.mode === 'dhcp' && !iface.dnsPrimary);
+    setDnsAuto(iface.mode === 'dhcp');
     setDnsPrimary(iface.dnsPrimary);
     setDnsSecondary(iface.dnsSecondary);
+    setIpv4Error(null);
     setStatusMessage(null);
   }
 
@@ -733,39 +744,79 @@ export function NetworkView() {
     if (!adapterPropsTarget) {
       return;
     }
+    setIpv4Error(null);
     setIpv4Tab('general');
     setIpv4DialogOpen(true);
     setTopDialog('ipv4');
+  }
+
+  function isValidIpv4(value: string): boolean {
+    const parts = value.trim().split('.');
+    if (parts.length !== 4) return false;
+    return parts.every((p) => {
+      if (!/^\d{1,3}$/.test(p)) return false;
+      const num = Number(p);
+      return num >= 0 && num <= 255;
+    });
   }
 
   async function handleSaveIpv4() {
     if (!adapterPropsTarget) {
       return;
     }
+    setIpv4Error(null);
+
+    if (ipMode === 'static') {
+      if (!isValidIpv4(ipAddress)) {
+        setIpv4Error('Informe um Endereço IPv4 válido (ex.: 192.168.1.10).');
+        return;
+      }
+      if (!isValidIpv4(subnetMask)) {
+        setIpv4Error('Informe uma Máscara de sub-rede válida (ex.: 255.255.255.0).');
+        return;
+      }
+      if (gateway.trim() && !isValidIpv4(gateway)) {
+        setIpv4Error('Informe um Gateway padrão IPv4 válido ou deixe em branco.');
+        return;
+      }
+    }
+
+    if (!dnsAuto) {
+      if (dnsPrimary.trim() && !isValidIpv4(dnsPrimary)) {
+        setIpv4Error('Servidor DNS preferencial inválido.');
+        return;
+      }
+      if (dnsSecondary.trim() && !isValidIpv4(dnsSecondary)) {
+        setIpv4Error('Servidor DNS alternativo inválido.');
+        return;
+      }
+    }
+
     setSaving(true);
     try {
       const res = await applyNetworkIpv4Config(adapterPropsTarget.name, {
         mode: ipMode,
-        ipAddress,
-        subnetMask,
-        gateway,
+        ipAddress: ipAddress.trim(),
+        subnetMask: subnetMask.trim(),
+        gateway: gateway.trim(),
         dnsAuto,
-        dnsPrimary,
-        dnsSecondary,
+        dnsPrimary: dnsPrimary.trim(),
+        dnsSecondary: dnsSecondary.trim(),
       });
       setStatusMessage(
-        `${res.detail} (Rollback automático em ${res.rollbackTimeoutSeconds}s se não confirmado.)`
+        res.rollbackTimeoutSeconds > 0
+          ? `${res.detail} (Rollback automático em ${res.rollbackTimeoutSeconds}s se não confirmado.)`
+          : res.detail
       );
       setIpv4DialogOpen(false);
       setAdapterPropsTarget(null);
       await loadInterfaces();
     } catch (err) {
-      setStatusMessage(
+      setIpv4Error(
         err instanceof Error
           ? err.message
-          : 'Configuração preparada. A aplicação real no Netplan aguarda helper privilegiado.'
+          : 'Não foi possível aplicar a configuração IPv4 na interface.'
       );
-      setIpv4DialogOpen(false);
     } finally {
       setSaving(false);
     }
@@ -964,15 +1015,21 @@ export function NetworkView() {
                 <div className={styles.winProtocolList}>
                   {protocols.map((proto) => {
                     const isSelected = proto.id === selectedProtocolId;
+                    const isDisabled = Boolean(proto.disabled);
                     return (
                       <div
                         key={proto.id}
+                        aria-disabled={isDisabled}
                         className={`${styles.winProtocolRow} ${
                           isSelected ? styles.winProtocolRowSelected : ''
-                        }`}
-                        onClick={() => setSelectedProtocolId(proto.id)}
+                        } ${isDisabled ? styles.winProtocolRowDisabled : ''}`}
+                        onClick={() => {
+                          if (!isDisabled) {
+                            setSelectedProtocolId(proto.id);
+                          }
+                        }}
                         onDoubleClick={() => {
-                          if (proto.configurable) {
+                          if (!isDisabled && proto.configurable) {
                             openIpv4Properties();
                           }
                         }}
@@ -980,8 +1037,10 @@ export function NetworkView() {
                         <input
                           type="checkbox"
                           checked={proto.checked}
+                          disabled={isDisabled}
                           onChange={(e) => {
                             e.stopPropagation();
+                            if (isDisabled) return;
                             setProtocols((prev) =>
                               prev.map((item) =>
                                 item.id === proto.id
@@ -991,7 +1050,7 @@ export function NetworkView() {
                             );
                           }}
                         />
-                        <WinProtocolIcon active={proto.checked} />
+                        <WinProtocolIcon active={proto.checked && !isDisabled} />
                         <span>{proto.label}</span>
                       </div>
                     );
@@ -1036,6 +1095,20 @@ export function NetworkView() {
                 <span className={styles.winLabel}>
                   Gateway: {adapterPropsTarget?.gateway || '—'}
                 </span>
+              </div>
+            )}
+
+            {ipv4Error && (
+              <div
+                style={{
+                  padding: '6px 8px',
+                  backgroundColor: '#FEF2F2',
+                  border: '1px solid #FCA5A5',
+                  color: '#991B1B',
+                  fontSize: '12px',
+                }}
+              >
+                {ipv4Error}
               </div>
             )}
 
@@ -1256,6 +1329,20 @@ export function NetworkView() {
                   mantém rollback automático de segurança na interface{' '}
                   <strong>{adapterPropsTarget?.name}</strong>.
                 </span>
+              </div>
+            )}
+
+            {ipv4Error && (
+              <div
+                style={{
+                  padding: '6px 8px',
+                  backgroundColor: '#FEF2F2',
+                  border: '1px solid #FCA5A5',
+                  color: '#991B1B',
+                  fontSize: '12px',
+                }}
+              >
+                {ipv4Error}
               </div>
             )}
 

@@ -12,17 +12,20 @@ import ctypes
 import ctypes.util
 import fcntl
 import grp
+import ipaddress
 import json
 import os
 import pty
 import pwd
 import re
+import shutil
 import signal
 import socket
 import struct
 import subprocess
 import sys
 import termios
+from datetime import datetime, timezone
 from pathlib import Path
 
 SOCKET_PATH = Path(os.environ.get("OPNSERVER_AUTH_SOCKET", "/run/opnserver-auth/auth.sock"))
@@ -31,6 +34,9 @@ ALLOWED_LOCAL_USER = "administrator"
 ALLOWED_LOCAL_GROUP = "opnadmin"
 DISALLOWED_SHELLS = {"/usr/sbin/nologin", "/sbin/nologin", "/bin/false"}
 _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+_IFACE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
+NETPLAN_DIR = Path("/etc/netplan")
+NETPLAN_BACKUP_DIR = Path("/var/lib/opnserver/netplan-backup")
 
 
 class _PamHandle(ctypes.Structure):
@@ -278,6 +284,206 @@ def _set_system_hostname(new_hostname: str) -> tuple[bool, str]:
     return True, f"Hostname alterado para '{cleaned}'."
 
 
+def _detect_netplan_renderer() -> str:
+    """Detecta se NetworkManager está ativo; caso contrário usa systemd-networkd."""
+    try:
+        proc = subprocess.run(
+            ["systemctl", "is-active", "--quiet", "NetworkManager"],
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return "NetworkManager"
+    except Exception:
+        pass
+    return "networkd"
+
+
+def _backup_netplan_files() -> Path:
+    """Faz backup dos arquivos YAML atuais de /etc/netplan/ antes da alteração."""
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    backup_dir = NETPLAN_BACKUP_DIR / stamp
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(NETPLAN_BACKUP_DIR, 0o700)
+    os.chmod(backup_dir, 0o700)
+    if NETPLAN_DIR.is_dir():
+        for item in NETPLAN_DIR.iterdir():
+            if item.is_file() and item.suffix in {".yaml", ".yml"}:
+                shutil.copy2(item, backup_dir / item.name)
+    return backup_dir
+
+
+def _restore_netplan_files(backup_dir: Path, target_file: Path) -> None:
+    """Restaura os arquivos YAML de backup em caso de falha na validação do Netplan."""
+    if target_file.exists() and not (backup_dir / target_file.name).exists():
+        target_file.unlink(missing_ok=True)
+    if backup_dir.is_dir():
+        for item in backup_dir.iterdir():
+            if item.is_file():
+                dest = NETPLAN_DIR / item.name
+                shutil.copy2(item, dest)
+                os.chmod(dest, 0o600)
+
+
+def _strip_iface_from_other_netplan_files(iface: str, own_file: Path) -> None:
+    """Remove definições antigas da mesma interface em outros YAMLs para evitar conflito de merge."""
+    try:
+        import yaml  # type: ignore
+    except ImportError:
+        return
+
+    if not NETPLAN_DIR.is_dir():
+        return
+
+    for item in sorted(NETPLAN_DIR.iterdir()):
+        if not item.is_file() or item.suffix not in {".yaml", ".yml"} or item == own_file:
+            continue
+        try:
+            data = yaml.safe_load(item.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        network = data.get("network")
+        if not isinstance(network, dict):
+            continue
+        ethernets = network.get("ethernets")
+        if not isinstance(ethernets, dict) or iface not in ethernets:
+            continue
+        del ethernets[iface]
+        if not ethernets:
+            del network["ethernets"]
+        other_sections = [k for k in network.keys() if k not in {"version", "renderer"}]
+        if not other_sections:
+            item.unlink(missing_ok=True)
+        else:
+            item.write_text(
+                yaml.safe_dump(data, sort_keys=False, default_flow_style=False),
+                encoding="utf-8",
+            )
+            os.chmod(item, 0o600)
+
+
+def _set_network_ipv4(req: dict) -> tuple[bool, str]:
+    """Valida e aplica configuração IPv4 persistente no Ubuntu via Netplan."""
+    iface = str(req.get("interface", "")).strip()
+    if not _IFACE_RE.match(iface) or iface == "lo":
+        return False, "Nome de interface inválido."
+    if not Path(f"/sys/class/net/{iface}").exists():
+        return False, f"Interface de rede '{iface}' não encontrada no sistema."
+
+    mode = str(req.get("mode", "")).strip().lower()
+    if mode not in {"dhcp", "static"}:
+        return False, "Modo IPv4 inválido. Use 'dhcp' ou 'static'."
+
+    ip_addr_str = str(req.get("ipAddress", "")).strip()
+    mask_str = str(req.get("subnetMask", "")).strip()
+    gw_str = str(req.get("gateway", "")).strip()
+    dns_auto = bool(req.get("dnsAuto", mode == "dhcp"))
+    dns_primary = str(req.get("dnsPrimary", "")).strip()
+    dns_secondary = str(req.get("dnsSecondary", "")).strip()
+
+    prefix_len = 24
+    if mode == "static":
+        try:
+            ipaddress.IPv4Address(ip_addr_str)
+        except ValueError:
+            return False, "Endereço IP inválido."
+        try:
+            net = ipaddress.IPv4Network(f"0.0.0.0/{mask_str}", strict=False)
+            if str(net.netmask) != mask_str or net.prefixlen < 1 or net.prefixlen > 32:
+                return False, "Máscara de sub-rede inválida."
+            prefix_len = net.prefixlen
+        except ValueError:
+            return False, "Máscara de sub-rede inválida."
+        if gw_str:
+            try:
+                ipaddress.IPv4Address(gw_str)
+            except ValueError:
+                return False, "Gateway padrão inválido."
+
+    dns_list: list[str] = []
+    if not dns_auto:
+        for label, dns_val in (("DNS preferencial", dns_primary), ("DNS alternativo", dns_secondary)):
+            if dns_val:
+                try:
+                    ipaddress.IPv4Address(dns_val)
+                except ValueError:
+                    return False, f"{label} inválido: '{dns_val}'."
+                if dns_val not in dns_list:
+                    dns_list.append(dns_val)
+
+    renderer = _detect_netplan_renderer()
+    lines = [
+        "# Gerenciado pelo OPNServer (alteração persistente IPv4)",
+        "network:",
+        "  version: 2",
+        f"  renderer: {renderer}",
+        "  ethernets:",
+        f"    {iface}:",
+    ]
+
+    if mode == "static":
+        lines.append("      dhcp4: false")
+        lines.append("      addresses:")
+        lines.append(f"        - {ip_addr_str}/{prefix_len}")
+        if gw_str:
+            lines.append("      routes:")
+            lines.append("        - to: default")
+            lines.append(f"          via: {gw_str}")
+        if dns_list:
+            lines.append("      nameservers:")
+            lines.append(f"        addresses: [{', '.join(dns_list)}]")
+    else:
+        lines.append("      dhcp4: true")
+        if not dns_auto and dns_list:
+            lines.append("      dhcp4-overrides:")
+            lines.append("        use-dns: false")
+            lines.append("      nameservers:")
+            lines.append(f"        addresses: [{', '.join(dns_list)}]")
+
+    NETPLAN_DIR.mkdir(parents=True, exist_ok=True)
+    target_file = NETPLAN_DIR / f"90-opnserver-{iface}.yaml"
+    backup_dir = _backup_netplan_files()
+
+    try:
+        _strip_iface_from_other_netplan_files(iface, target_file)
+        target_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.chmod(target_file, 0o600)
+
+        gen = subprocess.run(
+            ["netplan", "generate"],
+            text=True,
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        if gen.returncode != 0:
+            err = (gen.stderr or gen.stdout or "").strip() or "Falha em netplan generate."
+            _restore_netplan_files(backup_dir, target_file)
+            return False, f"Configuração Netplan inválida: {err}"
+
+        app = subprocess.run(
+            ["netplan", "apply"],
+            text=True,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+        if app.returncode != 0:
+            err = (app.stderr or app.stdout or "").strip() or "Falha em netplan apply."
+            _restore_netplan_files(backup_dir, target_file)
+            subprocess.run(["netplan", "apply"], timeout=15, check=False)
+            return False, f"Falha ao aplicar rede no Ubuntu: {err}"
+    except Exception as exc:
+        _restore_netplan_files(backup_dir, target_file)
+        return False, f"Erro ao gravar configuração Netplan: {exc}"
+
+    if mode == "static":
+        return True, f"IPv4 estático ({ip_addr_str}/{prefix_len}) aplicado com persistência em '{iface}'."
+    return True, f"IPv4 em modo DHCP aplicado com persistência em '{iface}'."
+
+
 def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
     try:
         req = json.loads(raw_data.decode("utf-8"))
@@ -309,6 +515,10 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
     if action == "set_hostname":
         new_hostname = str(req.get("hostname", ""))
         ok, msg = _set_system_hostname(new_hostname)
+        return {"ok": ok, "detail": msg}, None
+
+    if action == "set_network_ipv4":
+        ok, msg = _set_network_ipv4(req)
         return {"ok": ok, "detail": msg}, None
 
     return {"ok": False, "error": "Ação não suportada."}, None
