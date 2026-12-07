@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { ActiveDirectoryView } from './active-directory/ActiveDirectoryView';
+import { CalculatorView } from './calculator/CalculatorView';
 import { DnsManagerView } from './dns/DnsManagerView';
 import { ExplorerView, type ExplorerSection } from './explorer/ExplorerView';
 import { GroupPolicyView } from './group-policy/GroupPolicyView';
@@ -61,6 +62,8 @@ export function renderModuleContent({
       );
     case 'notepad':
       return <NotepadView initialFile={notepadLaunchFile} />;
+    case 'calculator':
+      return <CalculatorView />;
 
     // Apoio operacional
     case 'dashboard':
@@ -82,7 +85,6 @@ export function renderModuleContent({
     // Módulos em roadmap (exibem fallback em ModuleWindow até implementação)
     case 'dhcp':
     case 'fileserver':
-    case 'calculator':
     case 'security':
     default:
       return null;

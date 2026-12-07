@@ -114,6 +114,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     title: 'Calculadora',
     description: 'Utilitário rápido de cálculo para apoio operacional no desktop',
     category: 'system-program',
+    iconSrc: '/images/icons/icon-calculator-opnserver.svg',
   },
 
   // Apoio operacional e administração

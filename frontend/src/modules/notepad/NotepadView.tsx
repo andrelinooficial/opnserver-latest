@@ -34,6 +34,8 @@ import {
   Search16Regular,
   Settings16Regular,
 } from '@fluentui/react-icons';
+import { SaveAsExplorerDialog } from '../../components/SaveAsExplorerDialog';
+import { useAuth } from '../../hooks/useAuth';
 import {
   readServerTextFile,
   saveServerTextFile,
@@ -176,8 +178,8 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
   const [showFindBar, setShowFindBar] = useState(false);
   const [findQuery, setFindQuery] = useState('');
 
+  const { session } = useAuth();
   const [serverDialogMode, setServerDialogMode] = useState<'open' | 'save' | null>(null);
-  const [serverPathInput, setServerPathInput] = useState('/var/lib/opnserver/');
   const [serverBusy, setServerBusy] = useState(false);
   const [feedback, setFeedback] = useState<{
     intent: 'info' | 'success' | 'error';
@@ -289,8 +291,8 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
     event.target.value = '';
   };
 
-  const handleServerOpen = async () => {
-    const trimmed = serverPathInput.trim();
+  const handleServerOpen = async (targetPath: string) => {
+    const trimmed = targetPath.trim();
     if (!trimmed) {
       return;
     }
@@ -318,50 +320,51 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
     }
   };
 
-  const handleServerSave = async (targetPath: string) => {
-    const trimmed = targetPath.trim();
-    if (!trimmed) {
-      return;
-    }
-    setServerBusy(true);
-    setFeedback(null);
-    try {
-      const res = await saveServerTextFile({
-        path: trimmed,
-        content,
-        lineEnding,
-      });
-      setServerPath(res.path);
-      setFileName(res.path.split('/').pop() || fileName);
-      setIsDirty(false);
-      setServerDialogMode(null);
-      setFeedback({
-        intent: 'success',
-        text: `Arquivo salvo no servidor: ${res.path}`,
-      });
-    } catch (err) {
-      setFeedback({
-        intent: 'error',
-        text:
-          err instanceof Error
-            ? err.message
-            : 'Falha ao gravar arquivo no servidor Ubuntu.',
-      });
-    } finally {
-      setServerBusy(false);
-    }
-  };
+  const handleServerSave = useCallback(
+    async (targetPath: string) => {
+      const trimmed = targetPath.trim();
+      if (!trimmed) {
+        return;
+      }
+      setServerBusy(true);
+      setFeedback(null);
+      try {
+        const res = await saveServerTextFile({
+          path: trimmed,
+          content,
+          lineEnding,
+        });
+        setServerPath(res.path);
+        setFileName(res.path.split('/').pop() || fileName);
+        setIsDirty(false);
+        setServerDialogMode(null);
+        window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
+        setFeedback({
+          intent: 'success',
+          text: `Arquivo salvo no servidor: ${res.path}`,
+        });
+      } catch (err) {
+        setFeedback({
+          intent: 'error',
+          text:
+            err instanceof Error
+              ? err.message
+              : 'Falha ao gravar arquivo no servidor Ubuntu.',
+        });
+      } finally {
+        setServerBusy(false);
+      }
+    },
+    [content, fileName, lineEnding]
+  );
 
   const handleSave = useCallback(() => {
     if (serverPath) {
       void handleServerSave(serverPath);
       return;
     }
-    setServerPathInput(
-      fileName !== 'Sem título' ? `/var/lib/opnserver/${fileName}` : '/var/lib/opnserver/'
-    );
     setServerDialogMode('save');
-  }, [serverPath, fileName]);
+  }, [serverPath, handleServerSave]);
 
   const handleInsertDateTime = useCallback(() => {
     const el = textareaRef.current;
@@ -509,7 +512,7 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
                     setServerDialogMode('open');
                   }}
                 >
-                  Abrir do servidor (Ubuntu)...
+                  Abrir...
                 </MenuItem>
                 <MenuDivider />
                 <MenuItem icon={<Save16Regular />} onClick={handleSave}>
@@ -522,7 +525,7 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
                     setServerDialogMode('save');
                   }}
                 >
-                  Salvar no servidor como...
+                  Salvar como...
                 </MenuItem>
                 <MenuItem icon={<Save16Regular />} onClick={handleDownloadLocal}>
                   Baixar cópia (.txt)
@@ -739,62 +742,22 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
         </div>
       )}
 
-      {/* Diálogo para Abrir / Salvar arquivo no servidor Ubuntu (futuro equivalente nano) */}
-      <Dialog
+      {/* Mini-Explorer estilo Windows para Abrir / Salvar como */}
+      <SaveAsExplorerDialog
         open={serverDialogMode !== null}
-        onOpenChange={(_e, data) => {
-          if (!data.open) setServerDialogMode(null);
+        mode={serverDialogMode === 'open' ? 'open' : 'save'}
+        username={session?.username}
+        initialFileName={fileName}
+        busy={serverBusy}
+        onClose={() => setServerDialogMode(null)}
+        onConfirm={(selectedPath) => {
+          if (serverDialogMode === 'open') {
+            void handleServerOpen(selectedPath);
+          } else {
+            void handleServerSave(selectedPath);
+          }
         }}
-      >
-        <DialogSurface>
-          <DialogBody>
-            <DialogTitle>
-              {serverDialogMode === 'open'
-                ? 'Abrir arquivo no servidor Ubuntu'
-                : 'Salvar arquivo no servidor Ubuntu'}
-            </DialogTitle>
-            <DialogContent>
-              <Text size={200} block style={{ marginBottom: '8px' }}>
-                Informe o caminho completo do arquivo no servidor (sujeito às permissões
-                de diretórios autorizados do backend):
-              </Text>
-              <Input
-                style={{ width: '100%' }}
-                value={serverPathInput}
-                onChange={(_e, data) => setServerPathInput(data.value)}
-                placeholder="/var/lib/opnserver/exemplo.txt"
-              />
-            </DialogContent>
-            <DialogActions>
-              <Button
-                appearance="secondary"
-                onClick={() => setServerDialogMode(null)}
-                disabled={serverBusy}
-              >
-                Cancelar
-              </Button>
-              {serverDialogMode === 'save' && (
-                <Button appearance="secondary" onClick={handleDownloadLocal}>
-                  Baixar local (.txt)
-                </Button>
-              )}
-              <Button
-                appearance="primary"
-                disabled={serverBusy || !serverPathInput.trim()}
-                onClick={() => {
-                  if (serverDialogMode === 'open') {
-                    void handleServerOpen();
-                  } else {
-                    void handleServerSave(serverPathInput);
-                  }
-                }}
-              >
-                {serverDialogMode === 'open' ? 'Abrir' : 'Salvar'}
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+      />
 
       {/* Confirmação ao descartar alterações não salvas */}
       <Dialog

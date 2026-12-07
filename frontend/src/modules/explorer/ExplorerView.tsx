@@ -40,7 +40,6 @@ import {
   Cut20Regular,
   Delete20Regular,
   Desktop20Regular,
-  Document20Regular,
   Folder20Regular,
   Grid20Regular,
   LayoutRowTwo20Regular,
@@ -85,6 +84,8 @@ import {
   type TrashEntry,
   type UserFolderKey,
 } from '../../services/explorerService';
+import { saveServerTextFile } from '../../services/notepadService';
+import { Win11TextFileIcon } from '../../components/Win11TextFileIcon';
 
 export type ExplorerSection =
   | 'this-pc'
@@ -1057,6 +1058,8 @@ export function ExplorerView({
   const [trashItems, setTrashItems] = useState<TrashEntry[]>([]);
   const [confirmEmptyTrashOpen, setConfirmEmptyTrashOpen] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
+  const [confirmDeleteTrashIds, setConfirmDeleteTrashIds] = useState<string[] | null>(null);
+  const [deletingTrashItems, setDeletingTrashItems] = useState(false);
   const [restoreConflict, setRestoreConflict] = useState<{
     ids: string[];
     message: string;
@@ -1266,9 +1269,18 @@ export function ExplorerView({
       setResolvedDirectoryPath('');
       try {
         if (targetSection === 'desktop') {
-          await refreshDesktopState();
+          const [, desktopRes] = await Promise.all([
+            refreshDesktopState(),
+            fetchUserFolder('desktop', session?.username).catch(() => null),
+          ]);
           if (loadSeqRef.current !== reqId) return;
-          setResolvedDirectoryPath('');
+          if (desktopRes) {
+            setEntries(desktopRes.entries);
+            setResolvedDirectoryPath(desktopRes.currentPath);
+          } else {
+            setEntries([]);
+            setResolvedDirectoryPath('');
+          }
           setError(null);
           return;
         }
@@ -1429,7 +1441,7 @@ export function ExplorerView({
 
   useEffect(() => {
     const handleDesktopFsChanged = () => {
-      if (section === 'directory') {
+      if (section === 'directory' || section === 'desktop') {
         void loadSectionData(section, currentPath);
       }
     };
@@ -1513,6 +1525,35 @@ export function ExplorerView({
     section,
   ]);
 
+  const createNewTextFile = useCallback(async () => {
+    const parent =
+      resolvedDirectoryPath || currentPath || '/home/administrator';
+    const existingNames = new Set(entries.map((e) => e.name.toLowerCase()));
+    let fileName = 'Novo Documento de Texto.txt';
+    let counter = 2;
+    while (existingNames.has(fileName.toLowerCase())) {
+      fileName = `Novo Documento de Texto (${counter}).txt`;
+      counter += 1;
+    }
+    const sep = parent.endsWith('/') ? '' : '/';
+    try {
+      await saveServerTextFile({
+        path: `${parent}${sep}${fileName}`,
+        content: '',
+        lineEnding: 'LF',
+      });
+      setClipboardFeedback(`Arquivo "${fileName}" criado.`);
+      setSelectedItemNames([fileName]);
+      await loadSectionData(section, currentPath);
+      window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Não foi possível criar o arquivo de texto.';
+      setError(msg);
+      setClipboardFeedback(msg);
+    }
+  }, [currentPath, entries, loadSectionData, resolvedDirectoryPath, section]);
+
   const handleMoveToTrash = useCallback(
     async (targets: ExplorerEntry[]) => {
       const movable = targets.filter((e) => !e.protected);
@@ -1573,6 +1614,7 @@ export function ExplorerView({
   const handleDeleteTrashItems = useCallback(
     async (ids: string[]) => {
       if (ids.length === 0) return;
+      setDeletingTrashItems(true);
       try {
         for (const id of ids) {
           await deleteTrashEntry(id);
@@ -1582,6 +1624,7 @@ export function ExplorerView({
             ? 'Item excluído permanentemente.'
             : `${ids.length} itens excluídos permanentemente.`
         );
+        setConfirmDeleteTrashIds(null);
         await loadSectionData('trash');
         window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
       } catch (err) {
@@ -1590,6 +1633,8 @@ export function ExplorerView({
             ? err.message
             : 'Não foi possível excluir permanentemente.'
         );
+      } finally {
+        setDeletingTrashItems(false);
       }
     },
     [loadSectionData]
@@ -1716,7 +1761,7 @@ export function ExplorerView({
     section === 'this-pc'
       ? (showRootDiskCard ? 1 : 0) + otherFilteredDisks.length
       : section === 'desktop'
-        ? filteredDesktopPrograms.length
+        ? filteredDesktopPrograms.length + filteredEntries.length
         : section === 'directory'
           ? filteredEntries.length
           : section === 'trash'
@@ -2168,9 +2213,7 @@ export function ExplorerView({
                       {item.isDirectory ? (
                         <Win11FolderIcon size={48} />
                       ) : (
-                        <Document20Regular
-                          style={{ width: '48px', height: '48px', color: '#475569' }}
-                        />
+                        <Win11TextFileIcon size={48} />
                       )}
                       <span className={styles.largeIconLabel}>{item.name}</span>
                     </button>
@@ -2265,7 +2308,7 @@ export function ExplorerView({
                           {item.isDirectory ? (
                             <Win11FolderIcon size={18} />
                           ) : (
-                            <Document20Regular />
+                            <Win11TextFileIcon size={18} />
                           )}
                           {item.name}
                         </span>
@@ -2507,7 +2550,9 @@ export function ExplorerView({
                 const targetIds = trashItems
                   .filter((item) => selectedItemNames.includes(item.id))
                   .map((item) => item.id);
-                void handleDeleteTrashItems(targetIds);
+                if (targetIds.length > 0) {
+                  setConfirmDeleteTrashIds(targetIds);
+                }
                 return;
               }
               const targets =
@@ -2995,7 +3040,7 @@ export function ExplorerView({
 
           {section === 'desktop' &&
             (viewMode === 'large-icons' ? (
-              filteredDesktopPrograms.length > 0 ? (
+              filteredDesktopPrograms.length > 0 || filteredEntries.length > 0 ? (
                 <div className={styles.largeIconsGrid}>
                   {filteredDesktopPrograms.map((mod) => (
                     <button
@@ -3020,21 +3065,80 @@ export function ExplorerView({
                       <span className={styles.largeIconLabel}>{mod.title}</span>
                     </button>
                   ))}
+                  {filteredEntries.map((entry) => (
+                    <button
+                      key={entry.path}
+                      type="button"
+                      data-explorer-item={entry.name}
+                      className={`${styles.largeIconTile} ${
+                        selectedItemNames.includes(entry.name)
+                          ? styles.largeIconTileSelected
+                          : ''
+                      }`}
+                      onClick={(event) =>
+                        handleSelectSingleOrToggle(
+                          entry.name,
+                          event.ctrlKey || event.metaKey
+                        )
+                      }
+                      onDoubleClick={() => {
+                        if (entry.isDirectory) {
+                          navigateToSection('directory', entry.path);
+                        } else {
+                          onOpenModule?.('notepad', { filePath: entry.path });
+                        }
+                      }}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!selectedItemNames.includes(entry.name)) {
+                          setSelectedItemNames([entry.name]);
+                        }
+                        setExplorerContextMenu({
+                          kind: 'entry',
+                          x: event.clientX,
+                          y: event.clientY,
+                          entry,
+                        });
+                      }}
+                      title={entry.path}
+                    >
+                      {entry.isDirectory ? (
+                        <Win11FolderIcon size={48} />
+                      ) : (
+                        <Win11TextFileIcon size={48} />
+                      )}
+                      <span className={styles.largeIconLabel}>{entry.name}</span>
+                    </button>
+                  ))}
                 </div>
               ) : (
                 <div className={styles.emptyState}>
                   <Text size={200}>
-                    Nenhum programa encontrado na Área de Trabalho.
+                    Nenhum item encontrado na Área de Trabalho.
                   </Text>
                 </div>
               )
             ) : (
-              <Table size="small" aria-label="Programas da Área de Trabalho">
+              <Table
+                size="small"
+                className={styles.detailsTable}
+                aria-label="Itens da Área de Trabalho"
+              >
                 <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell>Nome</TableHeaderCell>
-                    <TableHeaderCell>Tipo</TableHeaderCell>
-                    <TableHeaderCell>Descrição</TableHeaderCell>
+                  <TableRow className={styles.detailsHeaderRow}>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Nome
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Data
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Tipo
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell}>
+                      Tamanho
+                    </TableHeaderCell>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -3042,11 +3146,11 @@ export function ExplorerView({
                     <TableRow
                       key={mod.id}
                       data-explorer-item={mod.title}
+                      className={styles.detailsRow}
                       style={{
                         backgroundColor: selectedItemNames.includes(mod.title)
                           ? '#E5F1FB'
                           : undefined,
-                        cursor: 'default',
                       }}
                       onClick={(event) =>
                         handleSelectSingleOrToggle(
@@ -3056,26 +3160,93 @@ export function ExplorerView({
                       }
                       onDoubleClick={() => onOpenModule?.(mod.id)}
                     >
-                      <TableCell>
+                      <TableCell className={styles.detailsCell}>
                         <span
                           style={{
                             display: 'inline-flex',
                             alignItems: 'center',
-                            gap: '8px',
+                            gap: '6px',
                           }}
                         >
-                          <ModuleIcon module={mod} size={20} />
+                          <ModuleIcon module={mod} size={18} />
                           <span>{mod.title}</span>
                         </span>
                       </TableCell>
-                      <TableCell>Atalho de aplicativo</TableCell>
-                      <TableCell>{mod.description}</TableCell>
+                      <TableCell className={styles.detailsCellMuted} />
+                      <TableCell className={styles.detailsCellMuted}>
+                        Atalho de aplicativo
+                      </TableCell>
+                      <TableCell className={styles.detailsCellSize} />
                     </TableRow>
                   ))}
-                  {filteredDesktopPrograms.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={3}>
-                        Nenhum programa encontrado na Área de Trabalho.
+                  {filteredEntries.map((entry) => (
+                    <TableRow
+                      key={entry.path}
+                      data-explorer-item={entry.name}
+                      className={styles.detailsRow}
+                      style={{
+                        backgroundColor: selectedItemNames.includes(entry.name)
+                          ? '#E5F1FB'
+                          : undefined,
+                      }}
+                      onClick={(event) =>
+                        handleSelectSingleOrToggle(
+                          entry.name,
+                          event.ctrlKey || event.metaKey
+                        )
+                      }
+                      onDoubleClick={() => {
+                        if (entry.isDirectory) {
+                          navigateToSection('directory', entry.path);
+                        } else {
+                          onOpenModule?.('notepad', { filePath: entry.path });
+                        }
+                      }}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!selectedItemNames.includes(entry.name)) {
+                          setSelectedItemNames([entry.name]);
+                        }
+                        setExplorerContextMenu({
+                          kind: 'entry',
+                          x: event.clientX,
+                          y: event.clientY,
+                          entry,
+                        });
+                      }}
+                    >
+                      <TableCell className={styles.detailsCell}>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                          }}
+                        >
+                          {entry.isDirectory ? (
+                            <Win11FolderIcon size={18} />
+                          ) : (
+                            <Win11TextFileIcon size={18} />
+                          )}
+                          <span>{entry.name}</span>
+                        </span>
+                      </TableCell>
+                      <TableCell className={styles.detailsCellMuted}>
+                        {formatModifiedDate(entry.modifiedAt)}
+                      </TableCell>
+                      <TableCell className={styles.detailsCellMuted}>
+                        {getEntryTypeLabel(entry)}
+                      </TableCell>
+                      <TableCell className={styles.detailsCellSize}>
+                        {entry.isDirectory ? '' : formatBytes(entry.sizeBytes)}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                  {filteredDesktopPrograms.length === 0 && filteredEntries.length === 0 && (
+                    <TableRow className={styles.detailsRow}>
+                      <TableCell colSpan={4} className={styles.detailsCellMuted}>
+                        Nenhum item encontrado na Área de Trabalho.
                       </TableCell>
                     </TableRow>
                   )}
@@ -3173,9 +3344,7 @@ export function ExplorerView({
                       {entry.isDirectory ? (
                         <Win11FolderIcon size={48} />
                       ) : (
-                        <Document20Regular
-                          style={{ width: '48px', height: '48px', color: '#475569' }}
-                        />
+                        <Win11TextFileIcon size={48} />
                       )}
                       {renameTarget?.path === entry.path ? (
                         <textarea
@@ -3347,7 +3516,7 @@ export function ExplorerView({
                           {entry.isDirectory ? (
                             <Win11FolderIcon size={18} />
                           ) : (
-                            <Document20Regular />
+                            <Win11TextFileIcon size={18} />
                           )}
                           {renameTarget?.path === entry.path ? (
                             <input
@@ -3452,9 +3621,7 @@ export function ExplorerView({
                       {item.isDirectory ? (
                         <Win11FolderIcon size={48} />
                       ) : (
-                        <Document20Regular
-                          style={{ width: '48px', height: '48px', color: '#475569' }}
-                        />
+                        <Win11TextFileIcon size={48} />
                       )}
                       <span className={styles.largeIconLabel}>{item.name}</span>
                     </button>
@@ -3549,7 +3716,7 @@ export function ExplorerView({
                           {item.isDirectory ? (
                             <Win11FolderIcon size={18} />
                           ) : (
-                            <Document20Regular />
+                            <Win11TextFileIcon size={18} />
                           )}
                           {item.name}
                         </span>
@@ -3882,7 +4049,7 @@ export function ExplorerView({
                       ? selectedIds
                       : [explorerContextMenu.entry.id];
                   setExplorerContextMenu(null);
-                  void handleDeleteTrashItems(targetIds);
+                  setConfirmDeleteTrashIds(targetIds);
                 }}
               >
                 <Delete20Regular />
@@ -3932,7 +4099,7 @@ export function ExplorerView({
                 <ArrowClockwise20Regular />
                 <span>Atualizar</span>
               </button>
-              {section === 'directory' && (
+              {(section === 'directory' || section === 'desktop') && (
                 <>
                   <button
                     type="button"
@@ -3944,6 +4111,17 @@ export function ExplorerView({
                   >
                     <Win11FolderIcon size={18} />
                     <span>Criar nova pasta</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.contextMenuItem}
+                    onClick={() => {
+                      setExplorerContextMenu(null);
+                      void createNewTextFile();
+                    }}
+                  >
+                    <Win11TextFileIcon size={18} />
+                    <span>Novo documento de texto</span>
                   </button>
                   <button
                     type="button"
@@ -4411,6 +4589,46 @@ export function ExplorerView({
                 {restoringOverwrite
                   ? 'Restaurando...'
                   : 'Restaurar e substituir'}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
+      <Dialog
+        open={confirmDeleteTrashIds !== null}
+        onOpenChange={(_, data) => {
+          if (!data.open && !deletingTrashItems) {
+            setConfirmDeleteTrashIds(null);
+          }
+        }}
+      >
+        <DialogSurface onClick={(event) => event.stopPropagation()}>
+          <DialogBody>
+            <DialogTitle>Excluir permanentemente</DialogTitle>
+            <DialogContent>
+              {confirmDeleteTrashIds && confirmDeleteTrashIds.length > 1
+                ? `Tem certeza que deseja excluir permanentemente estes ${confirmDeleteTrashIds.length} itens da Lixeira? Esta ação não pode ser revertida.`
+                : 'Tem certeza que deseja excluir permanentemente este item da Lixeira? Esta ação não pode ser revertida.'}
+            </DialogContent>
+            <DialogActions>
+              <Button
+                appearance="secondary"
+                disabled={deletingTrashItems}
+                onClick={() => setConfirmDeleteTrashIds(null)}
+              >
+                Cancelar
+              </Button>
+              <Button
+                appearance="primary"
+                disabled={deletingTrashItems}
+                onClick={() => {
+                  if (confirmDeleteTrashIds) {
+                    void handleDeleteTrashItems(confirmDeleteTrashIds);
+                  }
+                }}
+              >
+                {deletingTrashItems ? 'Excluindo...' : 'Excluir permanentemente'}
               </Button>
             </DialogActions>
           </DialogBody>

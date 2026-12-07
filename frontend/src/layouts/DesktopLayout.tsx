@@ -29,7 +29,6 @@ import {
   DataTrending20Regular,
   Delete20Regular,
   Desktop20Regular,
-  Document24Regular,
   FolderAdd20Regular,
   FolderOpen20Regular,
   FullScreenMaximize20Regular,
@@ -45,6 +44,7 @@ import {
 import { ModuleIcon } from '../components/ModuleIcon';
 import { PersonalizationDialog } from '../components/PersonalizationDialog';
 import { Win11FolderIcon } from '../components/Win11FolderIcon';
+import { Win11TextFileIcon } from '../components/Win11TextFileIcon';
 import type { ExplorerSection } from '../modules/explorer/ExplorerView';
 import {
   createExplorerFolder,
@@ -61,6 +61,7 @@ import { OPN_MODULES, type OpnModuleId } from '../modules/registry';
 import { changeAdministratorPasswordApi } from '../services/authService';
 import { fetchNetworkInterfaces } from '../services/networkService';
 import { fetchAppearanceSettings } from '../services/systemService';
+import { saveServerTextFile } from '../services/notepadService';
 import { useAuth } from '../hooks/useAuth';
 import {
   findNearestFreeCell,
@@ -864,11 +865,15 @@ export function DesktopLayout() {
       setDesktopMenuPos(null);
       return;
     }
-    if (moduleId === 'notepad' && launchParams?.filePath) {
-      setNotepadLaunchFile({
-        path: launchParams.filePath,
-        nonce: Date.now(),
-      });
+    if (moduleId === 'notepad') {
+      if (launchParams?.filePath) {
+        setNotepadLaunchFile({
+          path: launchParams.filePath,
+          nonce: Date.now(),
+        });
+      } else if (!openOrder.includes('notepad')) {
+        setNotepadLaunchFile(null);
+      }
     }
     setOpenOrder((prev) => (prev.includes(moduleId) ? prev : [...prev, moduleId]));
     focusWindow(moduleId);
@@ -888,6 +893,8 @@ export function DesktopLayout() {
     nonce: number;
   } | null>(null);
   const [trashHasItems, setTrashHasItems] = useState(false);
+  const [confirmEmptyTrashOpen, setConfirmEmptyTrashOpen] = useState(false);
+  const [emptyingTrash, setEmptyingTrash] = useState(false);
 
   const resolvedEntryPositionsRef = useRef<Record<string, GridPosition>>({});
   const loadDesktopFolderEntries = useCallback(async () => {
@@ -1207,6 +1214,75 @@ export function DesktopLayout() {
     pendingNewFolderInput,
   ]);
 
+  const createDesktopTextFile = useCallback(
+    async (clickX?: number, clickY?: number) => {
+      if (!desktopFolderPath) return;
+      const existingNames = new Set(
+        desktopEntries.map((entry) => entry.name.toLowerCase())
+      );
+      let fileName = 'Novo Documento de Texto.txt';
+      let counter = 2;
+      while (existingNames.has(fileName.toLowerCase())) {
+        fileName = `Novo Documento de Texto (${counter}).txt`;
+        counter += 1;
+      }
+
+      const { maxCol, maxRow } = getGridBounds(
+        workspaceSize.width,
+        workspaceSize.height
+      );
+      const occupied = new Set<string>([
+        ...Object.values(resolvedPositions)
+          .filter((pos): pos is GridPosition => Boolean(pos))
+          .map((pos) => `${pos.col}:${pos.row}`),
+        ...Object.values(resolvedEntryPositions).map(
+          (pos) => `${pos.col}:${pos.row}`
+        ),
+      ]);
+      const rect = workspaceRef.current?.getBoundingClientRect();
+      const desired =
+        typeof clickX === 'number' && typeof clickY === 'number' && rect
+          ? pixelsToGrid(
+              clickX - rect.left,
+              clickY - rect.top,
+              rect.width,
+              rect.height
+            )
+          : { col: 1, row: 0 };
+      const freePos = findNearestFreeCell(desired, occupied, maxCol, maxRow);
+
+      const sep = desktopFolderPath.endsWith('/') ? '' : '/';
+      const targetPath = `${desktopFolderPath}${sep}${fileName}`;
+      try {
+        const res = await saveServerTextFile({
+          path: targetPath,
+          content: '',
+          lineEnding: 'LF',
+        });
+        setDesktopEntryPositions((prev) => ({
+          ...prev,
+          [res.path]: freePos,
+        }));
+        setSelectedIcons([]);
+        setSelectedEntryPaths([res.path]);
+        await loadDesktopFolderEntries();
+        window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
+      } catch {
+        // Ignore errors
+      }
+    },
+    [
+      desktopEntries,
+      desktopFolderPath,
+      loadDesktopFolderEntries,
+      resolvedEntryPositions,
+      resolvedPositions,
+      setDesktopEntryPositions,
+      workspaceSize.height,
+      workspaceSize.width,
+    ]
+  );
+
   useEffect(() => {
     if (!entryDragState) return;
     function handlePointerMove(event: PointerEvent) {
@@ -1364,6 +1440,9 @@ export function DesktopLayout() {
     setOpenOrder((prev) => prev.filter((id) => id !== moduleId));
     setZOrder((prev) => prev.filter((id) => id !== moduleId));
     setMinimizedIds((prev) => prev.filter((id) => id !== moduleId));
+    if (moduleId === 'notepad') {
+      setNotepadLaunchFile(null);
+    }
   }
 
   function handleTaskbarButtonClick(moduleId: OpnModuleId) {
@@ -1527,18 +1606,7 @@ export function DesktopLayout() {
                       <MenuItem
                         icon={<Delete20Regular />}
                         disabled={!trashHasItems}
-                        onClick={() => {
-                          void emptyTrash()
-                            .then(() => {
-                              setTrashHasItems(false);
-                              window.dispatchEvent(
-                                new CustomEvent('opnserver:trash-changed', {
-                                  detail: { count: 0 },
-                                })
-                              );
-                            })
-                            .catch(() => {});
-                        }}
+                        onClick={() => setConfirmEmptyTrashOpen(true)}
                       >
                         Esvaziar Lixeira
                       </MenuItem>
@@ -1694,9 +1762,7 @@ export function DesktopLayout() {
                   {entry.isDirectory ? (
                     <Win11FolderIcon size={38} />
                   ) : (
-                    <Document24Regular
-                      style={{ width: '38px', height: '38px', color: '#E2E8F0' }}
-                    />
+                    <Win11TextFileIcon size={38} />
                   )}
                   {isRenaming ? (
                     <textarea
@@ -1985,6 +2051,17 @@ export function DesktopLayout() {
               Criar nova pasta
             </MenuItem>
             <MenuItem
+              icon={<Win11TextFileIcon size={18} />}
+              onClick={() => {
+                const menuX = desktopMenuPos.x;
+                const menuY = desktopMenuPos.y;
+                setDesktopMenuPos(null);
+                void createDesktopTextFile(menuX, menuY);
+              }}
+            >
+              Novo documento de texto
+            </MenuItem>
+            <MenuItem
               icon={<Settings20Regular />}
               onClick={() => handleOpenModule('system')}
             >
@@ -2134,6 +2211,59 @@ export function DesktopLayout() {
                 onClick={() => void handleSubmitPasswordChange()}
               >
                 {savingPassword ? 'Salvando...' : 'Alterar senha'}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
+      <Dialog
+        open={confirmEmptyTrashOpen}
+        onOpenChange={(_event, data) => {
+          if (!data.open && !emptyingTrash) {
+            setConfirmEmptyTrashOpen(false);
+          }
+        }}
+      >
+        <DialogSurface onClick={(event) => event.stopPropagation()}>
+          <DialogBody>
+            <DialogTitle>Esvaziar Lixeira</DialogTitle>
+            <DialogContent>
+              Tem certeza que deseja esvaziar a Lixeira e excluir permanentemente
+              todos os itens? Esta ação não pode ser revertida.
+            </DialogContent>
+            <DialogActions>
+              <Button
+                appearance="secondary"
+                disabled={emptyingTrash}
+                onClick={() => setConfirmEmptyTrashOpen(false)}
+              >
+                Cancelar
+              </Button>
+              <Button
+                appearance="primary"
+                disabled={emptyingTrash}
+                onClick={() => {
+                  setEmptyingTrash(true);
+                  void emptyTrash()
+                    .then(() => {
+                      setTrashHasItems(false);
+                      setConfirmEmptyTrashOpen(false);
+                      window.dispatchEvent(
+                        new CustomEvent('opnserver:trash-changed', {
+                          detail: { count: 0 },
+                        })
+                      );
+                    })
+                    .catch(() => {
+                      setConfirmEmptyTrashOpen(false);
+                    })
+                    .finally(() => {
+                      setEmptyingTrash(false);
+                    });
+                }}
+              >
+                {emptyingTrash ? 'Esvaziando...' : 'Esvaziar Lixeira'}
               </Button>
             </DialogActions>
           </DialogBody>

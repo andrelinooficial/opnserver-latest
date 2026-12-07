@@ -284,8 +284,16 @@ export function ModuleWindow({
       style={{
         top: isMaximized ? '0px' : `${position.y}px`,
         left: isMaximized ? '0px' : `${position.x}px`,
-        width: isMaximized ? '100%' : undefined,
-        height: isMaximized ? '100%' : undefined,
+        width: isMaximized
+          ? '100%'
+          : module.id === 'calculator'
+            ? '340px'
+            : undefined,
+        height: isMaximized
+          ? '100%'
+          : module.id === 'calculator'
+            ? '530px'
+            : undefined,
         borderRadius: isMaximized ? '0px' : undefined,
         backgroundColor: module.id === 'terminal' ? '#0C0C0C' : undefined,
         borderColor: module.id === 'terminal' ? '#2A2A2A' : undefined,
