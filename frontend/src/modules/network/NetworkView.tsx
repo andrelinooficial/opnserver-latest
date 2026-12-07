@@ -21,6 +21,7 @@ import {
   DismissCircle16Filled,
   Settings20Regular,
 } from '@fluentui/react-icons';
+import { ApiError } from '../../services/apiClient';
 import {
   applyNetworkIpv4Config,
   confirmNetworkIpv4,
@@ -688,6 +689,7 @@ export function NetworkView() {
     interfaceName: string;
     confirmToken: string;
     remainingSeconds: number;
+    connectionLost?: boolean;
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
@@ -744,7 +746,36 @@ export function NetworkView() {
     if (!pendingConfirm) {
       return;
     }
+    let ticks = 0;
     const timer = window.setInterval(() => {
+      ticks += 1;
+      if (ticks % 3 === 0) {
+        void fetchPendingIpv4Rollback()
+          .then((res) => {
+            if (!res.pending) {
+              setPendingConfirm(null);
+              setStatusMessage(
+                `A interface '${pendingConfirm.interfaceName}' retornou à configuração anterior.`
+              );
+              void loadInterfaces();
+              return;
+            }
+            setPendingConfirm((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    confirmToken: res.confirmToken || prev.confirmToken,
+                    remainingSeconds: res.remainingSeconds ?? prev.remainingSeconds,
+                    connectionLost: false,
+                  }
+                : null
+            );
+          })
+          .catch(() => {
+            /* servidor temporariamente inacessível no IP antigo */
+          });
+      }
+
       setPendingConfirm((prev) => {
         if (!prev) return null;
         if (prev.remainingSeconds <= 1) {
@@ -835,9 +866,10 @@ export function NetworkView() {
       }
     }
 
+    const targetIfaceName = adapterPropsTarget.name;
     setSaving(true);
     try {
-      const res = await applyNetworkIpv4Config(adapterPropsTarget.name, {
+      const res = await applyNetworkIpv4Config(targetIfaceName, {
         mode: ipMode,
         ipAddress: ipAddress.trim(),
         subnetMask: subnetMask.trim(),
@@ -846,12 +878,11 @@ export function NetworkView() {
         dnsPrimary: dnsPrimary.trim(),
         dnsSecondary: dnsSecondary.trim(),
       });
-      const ifaceName = adapterPropsTarget.name;
       setIpv4DialogOpen(false);
       setAdapterPropsTarget(null);
       if (res.rollbackTimeoutSeconds > 0 && res.confirmToken) {
         setPendingConfirm({
-          interfaceName: ifaceName,
+          interfaceName: targetIfaceName,
           confirmToken: res.confirmToken,
           remainingSeconds: res.rollbackTimeoutSeconds,
         });
@@ -861,11 +892,23 @@ export function NetworkView() {
       }
       await loadInterfaces();
     } catch (err) {
-      setIpv4Error(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível aplicar a configuração IPv4 na interface.'
-      );
+      const isValidationOrBackendError =
+        err instanceof ApiError && err.status !== 502 && err.status !== 504;
+      if (isValidationOrBackendError) {
+        setIpv4Error(err.message);
+      } else {
+        // Quando o IP da interface em uso muda, a conexão HTTP atual é interrompida
+        // antes da resposta voltar — ainda assim o rollback de 60s já foi iniciado no servidor.
+        setIpv4DialogOpen(false);
+        setAdapterPropsTarget(null);
+        setPendingConfirm({
+          interfaceName: targetIfaceName,
+          confirmToken: '',
+          remainingSeconds: 60,
+          connectionLost: true,
+        });
+        setTopDialog('confirm');
+      }
     } finally {
       setSaving(false);
     }
@@ -1501,6 +1544,13 @@ export function NetworkView() {
                 As alterações foram aplicadas na interface{' '}
                 <strong>{pendingConfirm?.interfaceName}</strong>.
               </span>
+              {pendingConfirm?.connectionLost && (
+                <span className={styles.winLabel} style={{ color: '#92400E' }}>
+                  A conexão com o endereço anterior foi interrompida após a troca de IP.
+                  Se o novo IP estiver acessível, confirme pelo novo endereço; caso contrário,
+                  aguarde o retorno automático.
+                </span>
+              )}
               <span className={styles.winLabel}>
                 Se você perdeu acesso ao servidor ou não confirmar, as configurações
                 anteriores serão restauradas automaticamente em{' '}
