@@ -405,18 +405,6 @@ export function DesktopLayout() {
   );
   const [desktopEntries, setDesktopEntries] = useState<ExplorerEntry[]>([]);
   const [selectedEntryPaths, setSelectedEntryPaths] = useState<string[]>([]);
-  const [desktopEntryPositions, setDesktopEntryPositions] = useState<
-    Record<string, GridPosition>
-  >(() => {
-    try {
-      const raw = window.localStorage.getItem(
-        'opnserver.desktop.entry_positions.v1'
-      );
-      return raw ? (JSON.parse(raw) as Record<string, GridPosition>) : {};
-    } catch {
-      return {};
-    }
-  });
   const [entryRenameTarget, setEntryRenameTarget] =
     useState<ExplorerEntry | null>(null);
   const [entryRenameInput, setEntryRenameInput] = useState('');
@@ -541,10 +529,12 @@ export function DesktopLayout() {
   const {
     desktopShortcutIds,
     positions,
+    entryPositions: desktopEntryPositions,
     pinnedModules,
     wallpaperUrl,
     startMenuStyle,
     updateWallpaper,
+    updateEntryPositions: setDesktopEntryPositions,
     moveIcon,
     addDesktopShortcut,
     removeDesktopShortcuts,
@@ -919,17 +909,6 @@ export function DesktopLayout() {
         handleFsChanged
       );
   }, [loadDesktopFolderEntries]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        'opnserver.desktop.entry_positions.v1',
-        JSON.stringify(desktopEntryPositions)
-      );
-    } catch {
-      // Ignore quota errors
-    }
-  }, [desktopEntryPositions]);
 
   useEffect(() => {
     if (!entryRenameTarget) return;

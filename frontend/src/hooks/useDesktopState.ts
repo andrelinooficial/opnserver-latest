@@ -18,6 +18,7 @@ interface PersistedDesktopLayout {
   shortcuts?: OpnModuleId[];
   positions?: DesktopPositions;
   pinned?: OpnModuleId[];
+  entryPositions?: Record<string, GridPosition>;
   startMenuStyle?: StartMenuStyle;
 }
 
@@ -89,52 +90,6 @@ function buildDefaultPositions(): DesktopPositions {
     defaults[id] = { col: Math.floor(index / 6), row: index % 6 };
   });
   return defaults;
-}
-
-function loadStoredShortcuts(): OpnModuleId[] {
-  try {
-    const raw = window.localStorage.getItem(SHORTCUTS_STORAGE_KEY);
-    if (!raw) {
-      const defaults = buildDefaultShortcuts();
-      window.localStorage.setItem(
-        KNOWN_DEFAULTS_STORAGE_KEY,
-        JSON.stringify(defaults)
-      );
-      return defaults;
-    }
-    const parsed = JSON.parse(raw) as OpnModuleId[];
-    return Array.isArray(parsed)
-      ? mergeNewDefaultShortcuts(parsed)
-      : buildDefaultShortcuts();
-  } catch {
-    return buildDefaultShortcuts();
-  }
-}
-
-function loadStoredPositions(): DesktopPositions {
-  try {
-    const raw = window.localStorage.getItem(POSITIONS_STORAGE_KEY);
-    if (!raw) {
-      return buildDefaultPositions();
-    }
-    const parsed = JSON.parse(raw) as DesktopPositions;
-    return { ...buildDefaultPositions(), ...parsed };
-  } catch {
-    return buildDefaultPositions();
-  }
-}
-
-function loadStoredPinned(): OpnModuleId[] {
-  try {
-    const raw = window.localStorage.getItem(PINNED_STORAGE_KEY);
-    if (!raw) {
-      return [];
-    }
-    const parsed = JSON.parse(raw) as OpnModuleId[];
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
 }
 
 function findNextFreeCell(
@@ -300,30 +255,18 @@ export function useDesktopState() {
   const username = session?.username ?? 'Administrator';
 
   const [desktopShortcutIds, setDesktopShortcutIds] =
-    useState<OpnModuleId[]>(loadStoredShortcuts);
+    useState<OpnModuleId[]>(buildDefaultShortcuts);
   const [positions, setPositions] =
-    useState<DesktopPositions>(loadStoredPositions);
-  const [pinnedModules, setPinnedModules] =
-    useState<OpnModuleId[]>(loadStoredPinned);
-  const [wallpaperUrl, setWallpaperUrl] = useState<string>(() => {
-    try {
-      const stored = window.localStorage.getItem(WALLPAPER_STORAGE_KEY);
-      if (!stored || stored === '/images/background.jpg') {
-        return '/images/wallpapers/bg01.jpg';
-      }
-      return stored;
-    } catch {
-      return '/images/wallpapers/bg01.jpg';
-    }
-  });
-  const [startMenuStyle, setStartMenuStyle] = useState<StartMenuStyle>(() => {
-    try {
-      const stored = window.localStorage.getItem(START_MENU_STYLE_STORAGE_KEY);
-      return stored === 'minimal' ? 'minimal' : 'standard';
-    } catch {
-      return 'standard';
-    }
-  });
+    useState<DesktopPositions>(buildDefaultPositions);
+  const [pinnedModules, setPinnedModules] = useState<OpnModuleId[]>([]);
+  const [entryPositions, setEntryPositions] = useState<
+    Record<string, GridPosition>
+  >({});
+  const [wallpaperUrl, setWallpaperUrl] = useState<string>(
+    '/images/wallpapers/bg01.jpg'
+  );
+  const [startMenuStyle, setStartMenuStyle] =
+    useState<StartMenuStyle>('standard');
 
   const prefsMetaRef = useRef<{
     wallpaper_url: string;
@@ -334,9 +277,19 @@ export function useDesktopState() {
   });
   const hasLocalMutationRef = useRef(false);
 
-  // Carrega o layout salvo no SQLite ao iniciar ou trocar de usuário
+  // Carrega o layout salvo no SQLite ao iniciar ou trocar de usuário (SQLite é a fonte única da verdade)
   const refreshDesktopState = useCallback(async () => {
     try {
+      try {
+        window.localStorage.removeItem(SHORTCUTS_STORAGE_KEY);
+        window.localStorage.removeItem(POSITIONS_STORAGE_KEY);
+        window.localStorage.removeItem(KNOWN_DEFAULTS_STORAGE_KEY);
+        window.localStorage.removeItem(PINNED_STORAGE_KEY);
+        window.localStorage.removeItem('opnserver.desktop.entry_positions.v1');
+      } catch {
+        // Ignore storage errors
+      }
+
       const res = await apiRequest<UserPreferenceApiResponse>(
         `/system/preferences?username=${encodeURIComponent(username)}`
       );
@@ -350,11 +303,6 @@ export function useDesktopState() {
         theme_mode: res.theme_mode === 'dark' ? 'dark' : 'light',
       };
       setWallpaperUrl(nextWallpaper);
-      try {
-        window.localStorage.setItem(WALLPAPER_STORAGE_KEY, nextWallpaper);
-      } catch {
-        // Ignore storage errors
-      }
 
       let resolvedMenuStyle: StartMenuStyle | null = null;
       if (res.desktop_layout_json) {
@@ -362,21 +310,34 @@ export function useDesktopState() {
           res.desktop_layout_json
         ) as PersistedDesktopLayout;
         hasLocalMutationRef.current = false;
-        if (Array.isArray(parsed.shortcuts)) {
-          setDesktopShortcutIds(mergeNewDefaultShortcuts(parsed.shortcuts));
-        }
-        if (parsed.positions && typeof parsed.positions === 'object') {
-          setPositions({ ...buildDefaultPositions(), ...parsed.positions });
-        }
-        if (Array.isArray(parsed.pinned)) {
-          setPinnedModules(parsed.pinned);
-        }
+        setDesktopShortcutIds(
+          Array.isArray(parsed.shortcuts)
+            ? mergeNewDefaultShortcuts(parsed.shortcuts)
+            : buildDefaultShortcuts()
+        );
+        setPositions(
+          parsed.positions && typeof parsed.positions === 'object'
+            ? { ...buildDefaultPositions(), ...parsed.positions }
+            : buildDefaultPositions()
+        );
+        setPinnedModules(Array.isArray(parsed.pinned) ? parsed.pinned : []);
+        setEntryPositions(
+          parsed.entryPositions && typeof parsed.entryPositions === 'object'
+            ? parsed.entryPositions
+            : {}
+        );
         if (
           parsed.startMenuStyle === 'standard' ||
           parsed.startMenuStyle === 'minimal'
         ) {
           resolvedMenuStyle = parsed.startMenuStyle;
         }
+      } else {
+        hasLocalMutationRef.current = false;
+        setDesktopShortcutIds(buildDefaultShortcuts());
+        setPositions(buildDefaultPositions());
+        setPinnedModules([]);
+        setEntryPositions({});
       }
 
       if (!resolvedMenuStyle) {
@@ -470,6 +431,7 @@ export function useDesktopState() {
           shortcuts: desktopShortcutIds,
           positions,
           pinned: pinnedModules,
+          entryPositions,
           startMenuStyle,
         }),
       };
@@ -481,45 +443,19 @@ export function useDesktopState() {
           body: JSON.stringify(payload),
         }
       ).catch(() => {
-        // Mantém fallback local caso o servidor esteja temporariamente inacessível
+        // Mantém estado atual caso o servidor esteja temporariamente inacessível
       });
     }, 400);
 
     return () => window.clearTimeout(timer);
-  }, [desktopShortcutIds, positions, pinnedModules, startMenuStyle, username]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        SHORTCUTS_STORAGE_KEY,
-        JSON.stringify(desktopShortcutIds)
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [desktopShortcutIds]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        POSITIONS_STORAGE_KEY,
-        JSON.stringify(positions)
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [positions]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        PINNED_STORAGE_KEY,
-        JSON.stringify(pinnedModules)
-      );
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [pinnedModules]);
+  }, [
+    desktopShortcutIds,
+    entryPositions,
+    positions,
+    pinnedModules,
+    startMenuStyle,
+    username,
+  ]);
 
   const moveIcon = useCallback(
     (
@@ -611,13 +547,27 @@ export function useDesktopState() {
     }
   }, []);
 
+  const updateEntryPositions = useCallback(
+    (
+      updater: (
+        prev: Record<string, GridPosition>
+      ) => Record<string, GridPosition>
+    ) => {
+      hasLocalMutationRef.current = true;
+      setEntryPositions((prev) => updater(prev));
+    },
+    []
+  );
+
   return {
     desktopShortcutIds,
     positions,
+    entryPositions,
     pinnedModules,
     wallpaperUrl,
     startMenuStyle,
     updateWallpaper,
+    updateEntryPositions,
     moveIcon,
     addDesktopShortcut,
     removeDesktopShortcut,
