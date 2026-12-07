@@ -285,17 +285,47 @@ def _set_system_hostname(new_hostname: str) -> tuple[bool, str]:
 
 
 def _detect_netplan_renderer() -> str:
-    """Detecta se NetworkManager está ativo; caso contrário usa systemd-networkd."""
+    """Preserva o renderer existente em /etc/netplan ou prefere systemd-networkd no Ubuntu Server."""
+    if NETPLAN_DIR.is_dir():
+        for item in sorted(NETPLAN_DIR.iterdir()):
+            if (
+                not item.is_file()
+                or item.suffix not in {".yaml", ".yml"}
+                or item.name.startswith("90-opnserver-")
+            ):
+                continue
+            try:
+                for line in item.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("renderer:"):
+                        val = stripped.split(":", 1)[1].strip()
+                        if val in {"networkd", "NetworkManager"}:
+                            return val
+            except OSError:
+                continue
+
     try:
-        proc = subprocess.run(
+        proc_nd = subprocess.run(
+            ["systemctl", "is-active", "--quiet", "systemd-networkd"],
+            timeout=5,
+            check=False,
+        )
+        if proc_nd.returncode == 0:
+            return "networkd"
+    except Exception:
+        pass
+
+    try:
+        proc_nm = subprocess.run(
             ["systemctl", "is-active", "--quiet", "NetworkManager"],
             timeout=5,
             check=False,
         )
-        if proc.returncode == 0:
+        if proc_nm.returncode == 0:
             return "NetworkManager"
     except Exception:
         pass
+
     return "networkd"
 
 
