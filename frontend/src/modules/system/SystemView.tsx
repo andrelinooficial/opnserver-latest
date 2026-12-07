@@ -351,6 +351,7 @@ export function SystemView() {
         onClose={() => setPropertiesOpen(false)}
         onSaveWatermark={handleSaveWatermark}
         onOpenPersonalization={() => setPersonalizationOpen(true)}
+        onSystemInfoChanged={loadSystemInfo}
       />
       <PersonalizationDialog
         open={personalizationOpen}

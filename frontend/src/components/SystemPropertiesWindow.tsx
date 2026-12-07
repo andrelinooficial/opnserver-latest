@@ -9,6 +9,7 @@ import {
 } from '@fluentui/react-components';
 import { Dismiss16Regular } from '@fluentui/react-icons';
 import {
+  updateComputerDescription,
   updateSystemIdentity,
   type SystemInfoResponse,
 } from '../services/systemService';
@@ -21,6 +22,7 @@ interface SystemPropertiesWindowProps {
   onClose: () => void;
   onSaveWatermark: (nextValue: boolean) => Promise<void>;
   onOpenPersonalization: () => void;
+  onSystemInfoChanged?: () => Promise<void> | void;
 }
 
 const useStyles = makeStyles({
@@ -203,11 +205,16 @@ export function SystemPropertiesWindow({
   onClose,
   onSaveWatermark,
   onOpenPersonalization,
+  onSystemInfoChanged,
 }: SystemPropertiesWindowProps) {
   const styles = useStyles();
   const [tab, setTab] = useState<
     'computer' | 'hardware' | 'advanced' | 'protection' | 'remote'
   >('computer');
+  const [descriptionInput, setDescriptionInput] = useState(
+    info?.computerDescription ?? ''
+  );
+  const [computerFeedback, setComputerFeedback] = useState<string | null>(null);
   const [newHostname, setNewHostname] = useState(info?.hostname ?? '');
   const [membershipType, setMembershipType] = useState<'domain' | 'workgroup'>(
     'workgroup'
@@ -238,6 +245,8 @@ export function SystemPropertiesWindow({
   useEffect(() => {
     if (open) {
       setDraftWatermark(showWatermark);
+      setDescriptionInput(info?.computerDescription ?? '');
+      setComputerFeedback(null);
       setNewHostname(info?.hostname ?? '');
       const currentDomain = info?.domainName ?? 'WORKGROUP';
       if (currentDomain.toUpperCase() === 'WORKGROUP') {
@@ -257,7 +266,13 @@ export function SystemPropertiesWindow({
       setPos({ x: baseX, y: baseY });
       setIdentityPos({ x: baseX + 36, y: baseY + 30 });
     }
-  }, [open, showWatermark, info?.hostname, info?.domainName]);
+  }, [
+    open,
+    showWatermark,
+    info?.hostname,
+    info?.domainName,
+    info?.computerDescription,
+  ]);
 
   useEffect(() => {
     if (!identityDrag) {
@@ -321,7 +336,7 @@ export function SystemPropertiesWindow({
     setIdentityBusy(true);
     setIdentityFeedback(null);
     try {
-      await updateSystemIdentity({
+      const res = await updateSystemIdentity({
         hostname: newHostname.trim(),
         membershipType,
         domainName:
@@ -331,6 +346,11 @@ export function SystemPropertiesWindow({
             ? workgroupInput.trim() || 'WORKGROUP'
             : undefined,
       });
+      await onSystemInfoChanged?.();
+      setComputerFeedback(
+        res.message ??
+          `Nome do computador alterado para "${res.hostname}" no Ubuntu.`
+      );
       setChangeIdentityOpen(false);
     } catch (err) {
       setIdentityFeedback(
@@ -343,10 +363,27 @@ export function SystemPropertiesWindow({
     }
   }
 
+  const hasDescriptionChanged =
+    descriptionInput.trim() !== (info?.computerDescription ?? '').trim();
+
   async function handleApply() {
     setSaving(true);
+    setComputerFeedback(null);
     try {
-      await onSaveWatermark(draftWatermark);
+      if (draftWatermark !== showWatermark) {
+        await onSaveWatermark(draftWatermark);
+      }
+      if (hasDescriptionChanged) {
+        await updateComputerDescription(descriptionInput.trim());
+        await onSystemInfoChanged?.();
+        setComputerFeedback('Descrição do computador atualizada.');
+      }
+    } catch (err) {
+      setComputerFeedback(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível salvar a descrição do computador.'
+      );
     } finally {
       setSaving(false);
     }
@@ -421,11 +458,23 @@ export function SystemPropertiesWindow({
                 style={{
                   display: 'grid',
                   gridTemplateColumns: '155px 1fr',
+                  alignItems: 'center',
                   rowGap: '8px',
                   columnGap: '10px',
                   padding: '6px 0',
                 }}
               >
+                <span className={styles.fieldsetDesc}>
+                  Descrição do computador:
+                </span>
+                <Input
+                  size="small"
+                  value={descriptionInput}
+                  maxLength={255}
+                  placeholder="Ex.: Servidor principal OPNServer"
+                  onChange={(_, data) => setDescriptionInput(data.value)}
+                />
+
                 <span className={styles.fieldsetDesc}>
                   Nome completo do computador:
                 </span>
@@ -440,6 +489,12 @@ export function SystemPropertiesWindow({
                 </span>
                 <Text size={200}>{info?.domainName ?? 'WORKGROUP'}</Text>
               </div>
+
+              {computerFeedback && (
+                <MessageBar intent="success" style={{ marginTop: '6px' }}>
+                  <MessageBarBody>{computerFeedback}</MessageBarBody>
+                </MessageBar>
+              )}
 
               <div
                 style={{
@@ -590,7 +645,7 @@ export function SystemPropertiesWindow({
           <button
             type="button"
             className={styles.footerBtn}
-            disabled={saving || draftWatermark === showWatermark}
+            disabled={saving || (draftWatermark === showWatermark && !hasDescriptionChanged)}
             onClick={() => void handleApply()}
           >
             Aplicar

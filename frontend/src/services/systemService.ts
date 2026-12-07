@@ -10,6 +10,7 @@ export interface SystemInfoResponse {
   hostname: string;
   fqdn: string;
   domainName: string;
+  computerDescription?: string;
   timezone: string;
   ntpEnabled: boolean;
   wallpaperUrl: string;
@@ -168,14 +169,23 @@ export interface SystemIdentityUpdatePayload {
   workgroupName?: string;
 }
 
+export function updateComputerDescription(description: string) {
+  return apiRequest<{ computerDescription: string }>('/system/description', {
+    method: 'PUT',
+    body: JSON.stringify({ description }),
+  });
+}
+
 export function updateSystemIdentity(payload: SystemIdentityUpdatePayload) {
-  return apiRequest<{ hostname: string; domainName: string }>(
-    '/system/identity',
-    {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }
-  );
+  return apiRequest<{
+    hostname: string;
+    fqdn?: string;
+    domainName: string;
+    message?: string;
+  }>('/system/identity', {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
 }
 
 export interface UploadedWallpaperItem {

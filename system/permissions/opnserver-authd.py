@@ -16,6 +16,7 @@ import json
 import os
 import pty
 import pwd
+import re
 import signal
 import socket
 import struct
@@ -29,6 +30,7 @@ SOCKET_GROUP = os.environ.get("OPNSERVER_AUTH_GROUP", "dbopnserver")
 ALLOWED_LOCAL_USER = "administrator"
 ALLOWED_LOCAL_GROUP = "opnadmin"
 DISALLOWED_SHELLS = {"/usr/sbin/nologin", "/sbin/nologin", "/bin/false"}
+_HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
 
 
 class _PamHandle(ctypes.Structure):
@@ -236,6 +238,46 @@ def _open_pty_session(username: str, cols: int, rows: int) -> tuple[dict, int | 
     }, master_fd
 
 
+def _set_system_hostname(new_hostname: str) -> tuple[bool, str]:
+    """Altera o hostname real do Ubuntu via hostnamectl e atualiza /etc/hosts."""
+    cleaned = new_hostname.strip()
+    if not _HOSTNAME_RE.match(cleaned):
+        return False, "Hostname inválido. Use apenas letras, números e hífen (1 a 63 caracteres)."
+
+    if os.path.exists("/usr/bin/hostnamectl") or os.path.exists("/bin/hostnamectl"):
+        proc = subprocess.run(
+            ["hostnamectl", "set-hostname", cleaned],
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()
+            return False, err or "Falha ao executar hostnamectl set-hostname."
+    else:
+        Path("/etc/hostname").write_text(f"{cleaned}\n", encoding="utf-8")
+        subprocess.run(["hostname", cleaned], check=False, timeout=5)
+
+    hosts_path = Path("/etc/hosts")
+    if hosts_path.exists():
+        lines = hosts_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        updated_lines: list[str] = []
+        found_127_0_1_1 = False
+        for line in lines:
+            stripped = line.strip()
+            if stripped and not stripped.startswith("#") and stripped.split()[0] == "127.0.1.1":
+                updated_lines.append(f"127.0.1.1\t{cleaned}")
+                found_127_0_1_1 = True
+            else:
+                updated_lines.append(line)
+        if not found_127_0_1_1:
+            updated_lines.append(f"127.0.1.1\t{cleaned}")
+        hosts_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+
+    return True, f"Hostname alterado para '{cleaned}'."
+
+
 def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
     try:
         req = json.loads(raw_data.decode("utf-8"))
@@ -263,6 +305,11 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
         cols = req.get("cols", 100)
         rows = req.get("rows", 28)
         return _open_pty_session(username, cols, rows)
+
+    if action == "set_hostname":
+        new_hostname = str(req.get("hostname", ""))
+        ok, msg = _set_system_hostname(new_hostname)
+        return {"ok": ok, "detail": msg}, None
 
     return {"ok": False, "error": "Ação não suportada."}, None
 

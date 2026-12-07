@@ -152,6 +152,18 @@ def verify_same_origin(request: Request) -> None:
     if not host_name:
         return
 
+    is_dev_bind = os.environ.get("OPNSERVER_HOST", "127.0.0.1").strip() == "0.0.0.0"
+    is_proxied = bool(request.headers.get("x-forwarded-proto"))
+    dev_origins = (
+        {
+            o.strip().lower()
+            for o in os.environ.get("OPNSERVER_DEV_ALLOWED_ORIGINS", "").split(",")
+            if _extract_hostname(o.strip()) in {"localhost", "127.0.0.1"}
+        }
+        if (is_dev_bind and not is_proxied)
+        else set()
+    )
+
     for header_name in ("origin", "referer"):
         raw_value = (request.headers.get(header_name) or "").strip()
         if not raw_value:
@@ -162,6 +174,8 @@ def verify_same_origin(request: Request) -> None:
         if source_netloc == host:
             return
         if source_hostname and source_hostname == host_name:
+            return
+        if dev_origins and (source_netloc in dev_origins or source_hostname in dev_origins):
             return
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
