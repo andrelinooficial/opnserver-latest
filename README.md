@@ -62,10 +62,10 @@ Após concluir, acesse o painel web em:
 ### Atualização e Recuperação
 ```bash
 # Atualizar para a versão mais recente (com backup automático pré-update)
-sudo bash /opt/opnserver-latest/installer/update.sh
+sudo bash /opt/opnserver-latest/scripts/update.sh
 
 # Restaurar um backup anterior em caso de incidente (sem alterar o Samba)
-sudo bash /opt/opnserver-latest/installer/rollback.sh
+sudo bash /opt/opnserver-latest/scripts/rollback.sh
 ```
 
 ---
@@ -84,7 +84,7 @@ opnserver-latest/
 │   ├── OPNSec/         # Segurança e auditoria
 │   └── OPNTools/       # Aplicativos internos do desktop
 ├── frontend/           # Código-fonte React + TypeScript + Fluent UI
-├── installer/          # Scripts oficiais install.sh, update.sh e rollback.sh
+├── scripts/            # Scripts oficiais install.sh, update.sh e rollback.sh
 └── system/             # Units systemd, perfil PAM e daemon opnserver-authd
 ```
 

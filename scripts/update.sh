@@ -613,7 +613,7 @@ if [[ "${HAS_ERROR}" -ne 0 ]]; then
         fi
     done
     echo " Backup prévio: ${BACKUP_DIR}"
-    echo " Para restaurar: sudo bash ${REPO_DIR}/installer/rollback.sh"
+    echo " Para restaurar: sudo bash ${REPO_DIR}/scripts/rollback.sh"
     echo " Log completo : ${LOG_FILE}"
     echo "=========================================================================="
     exit 1
