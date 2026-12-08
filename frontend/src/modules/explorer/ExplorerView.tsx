@@ -50,7 +50,6 @@ import {
   Search20Regular,
   Server20Filled,
   Server20Regular,
-  Settings20Regular,
   Share20Regular,
 } from '@fluentui/react-icons';
 import { ServiceStatusBadge } from '../../components/ServiceStatusBadge';
@@ -94,6 +93,7 @@ import { saveServerTextFile } from '../../services/notepadService';
 import { Win11TextFileIcon } from '../../components/Win11TextFileIcon';
 import { WindowsConfirmWindow } from '../../components/WindowsConfirmWindow';
 import { FileTransferWindow } from '../../components/FileTransferWindow';
+import { EntryPropertiesWindow } from '../../components/EntryPropertiesWindow';
 
 export type ExplorerSection =
   | 'this-pc'
@@ -546,31 +546,38 @@ const useStyles = makeStyles({
   contextMenu: {
     position: 'fixed',
     zIndex: 9999,
-    minWidth: '215px',
-    backgroundColor: '#FFFFFF',
-    border: '1px solid #D1D5DB',
-    borderRadius: '6px',
-    boxShadow: tokens.shadow16,
-    padding: '4px',
+    minWidth: '210px',
+    backgroundColor: '#F9F9F9',
+    border: '1px solid #D4D4D4',
+    borderRadius: '4px',
+    boxShadow: '0 4px 16px rgba(0, 0, 0, 0.14)',
+    padding: '4px 0',
     display: 'flex',
     flexDirection: 'column',
   },
   contextMenuItem: {
     display: 'flex',
     alignItems: 'center',
-    gap: '8px',
-    padding: '6px 10px',
-    borderRadius: '4px',
+    gap: '10px',
+    padding: '5px 16px 5px 28px',
+    margin: '0 4px',
+    borderRadius: '3px',
     border: 'none',
     backgroundColor: 'transparent',
     textAlign: 'left',
-    fontSize: '13px',
-    color: tokens.colorNeutralForeground1,
+    fontSize: '12.5px',
+    color: '#1F1F1F',
     cursor: 'pointer',
-    fontFamily: tokens.fontFamilyBase,
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
     ':hover': {
-      backgroundColor: '#EEF4FA',
+      backgroundColor: '#EAEAEA',
     },
+  },
+  contextMenuItemPrimary: {
+    fontWeight: 600,
+  },
+  contextMenuItemWithIcon: {
+    paddingLeft: '8px',
   },
   winPropsWindow: {
     position: 'fixed',
@@ -1077,6 +1084,7 @@ export function ExplorerView({
   const [deletingTrashItems, setDeletingTrashItems] = useState(false);
   const [transferJob, setTransferJob] = useState<TransferJobStatus | null>(null);
   const [transferWindowVisible, setTransferWindowVisible] = useState(false);
+  const [entryPropertiesPath, setEntryPropertiesPath] = useState<string | null>(null);
   const transferPollRef = useRef<number | null>(null);
   const transferShowTimerRef = useRef<number | null>(null);
   const [restoreConflict, setRestoreConflict] = useState<{
@@ -3340,7 +3348,41 @@ export function ExplorerView({
                       ) : (
                         <Win11TextFileIcon size={48} />
                       )}
-                      <span className={styles.largeIconLabel}>{getDisplayEntryName(entry)}</span>
+                      {renameTarget?.path === entry.path ? (
+                        <textarea
+                          ref={(el) => {
+                            renameInputRef.current = el;
+                          }}
+                          rows={1}
+                          value={renameInput}
+                          disabled={renaming}
+                          className={styles.inlineRenameInputLarge}
+                          onChange={(event) =>
+                            setRenameInput(
+                              event.target.value.replace(/[\r\n]+/g, '')
+                            )
+                          }
+                          onBlur={() => {
+                            void commitInlineRename();
+                          }}
+                          onClick={(event) => event.stopPropagation()}
+                          onDoubleClick={(event) => event.stopPropagation()}
+                          onMouseDown={(event) => event.stopPropagation()}
+                          onContextMenu={(event) => event.stopPropagation()}
+                          onKeyDown={(event) => {
+                            event.stopPropagation();
+                            if (event.key === 'Enter') {
+                              event.preventDefault();
+                              void commitInlineRename();
+                            } else if (event.key === 'Escape') {
+                              event.preventDefault();
+                              cancelInlineRename();
+                            }
+                          }}
+                        />
+                      ) : (
+                        <span className={styles.largeIconLabel}>{getDisplayEntryName(entry)}</span>
+                      )}
                     </button>
                   ))}
                 </div>
@@ -3513,7 +3555,39 @@ export function ExplorerView({
                           ) : (
                             <Win11TextFileIcon size={18} />
                           )}
-                          <span>{getDisplayEntryName(entry)}</span>
+                          {renameTarget?.path === entry.path ? (
+                            <input
+                              ref={(el) => {
+                                renameInputRef.current = el;
+                              }}
+                              type="text"
+                              value={renameInput}
+                              disabled={renaming}
+                              className={styles.inlineRenameInput}
+                              onChange={(event) =>
+                                setRenameInput(event.target.value)
+                              }
+                              onBlur={() => {
+                                void commitInlineRename();
+                              }}
+                              onClick={(event) => event.stopPropagation()}
+                              onDoubleClick={(event) => event.stopPropagation()}
+                              onMouseDown={(event) => event.stopPropagation()}
+                              onContextMenu={(event) => event.stopPropagation()}
+                              onKeyDown={(event) => {
+                                event.stopPropagation();
+                                if (event.key === 'Enter') {
+                                  event.preventDefault();
+                                  void commitInlineRename();
+                                } else if (event.key === 'Escape') {
+                                  event.preventDefault();
+                                  cancelInlineRename();
+                                }
+                              }}
+                            />
+                          ) : (
+                            <span>{getDisplayEntryName(entry)}</span>
+                          )}
                         </span>
                       </TableCell>
                       <TableCell className={styles.detailsCellMuted}>
@@ -4140,14 +4214,13 @@ export function ExplorerView({
             <>
               <button
                 type="button"
-                className={styles.contextMenuItem}
+                className={`${styles.contextMenuItem} ${styles.contextMenuItemPrimary}`}
                 onClick={() => {
                   setExplorerContextMenu(null);
                   setThisPcExpanded(true);
                   navigateToSection('this-pc');
                 }}
               >
-                <WinThisPcIcon />
                 <span>{t('Open', 'Abrir')}</span>
               </button>
               <div className={styles.sidebarDivider} />
@@ -4159,7 +4232,6 @@ export function ExplorerView({
                   onOpenModule?.('system');
                 }}
               >
-                <Settings20Regular style={{ color: '#0078D4' }} />
                 <span>{t('System settings', 'Configurações do sistema')}</span>
               </button>
             </>
@@ -4169,14 +4241,13 @@ export function ExplorerView({
             <>
               <button
                 type="button"
-                className={styles.contextMenuItem}
+                className={`${styles.contextMenuItem} ${styles.contextMenuItemPrimary}`}
                 onClick={() => {
                   const targetMount = explorerContextMenu.mountpoint;
                   setExplorerContextMenu(null);
                   navigateToSection('directory', targetMount);
                 }}
               >
-                <WinDriveIcon />
                 <span>
                   {t(
                     `Open ${explorerContextMenu.label}`,
@@ -4192,7 +4263,6 @@ export function ExplorerView({
                   void loadSectionData(section, currentPath);
                 }}
               >
-                <ArrowClockwise20Regular />
                 <span>{t('Refresh', 'Atualizar')}</span>
               </button>
               <div className={styles.sidebarDivider} />
@@ -4205,7 +4275,6 @@ export function ExplorerView({
                   openDiskProperties(targetMount);
                 }}
               >
-                <Settings20Regular style={{ color: '#0078D4' }} />
                 <span>{t('Properties', 'Propriedades')}</span>
               </button>
             </>
@@ -4217,14 +4286,13 @@ export function ExplorerView({
                 <>
                   <button
                     type="button"
-                    className={styles.contextMenuItem}
+                    className={`${styles.contextMenuItem} ${styles.contextMenuItemPrimary}`}
                     onClick={() => {
                       const targetPath = explorerContextMenu.entry.path;
                       setExplorerContextMenu(null);
                       navigateToSection('directory', targetPath);
                     }}
                   >
-                    <Win11FolderIcon size={18} />
                     <span>{t('Open', 'Abrir')}</span>
                   </button>
                   <div className={styles.sidebarDivider} />
@@ -4242,7 +4310,6 @@ export function ExplorerView({
                   handleCutEntries(targets);
                 }}
               >
-                <Cut20Regular />
                 <span>{t('Cut', 'Recortar')}</span>
               </button>
               <button
@@ -4257,7 +4324,6 @@ export function ExplorerView({
                   handleCopyEntries(targets);
                 }}
               >
-                <Copy20Regular />
                 <span>{t('Copy', 'Copiar')}</span>
               </button>
               {explorerContextMenu.entry.isDirectory && clipboard && (
@@ -4270,7 +4336,6 @@ export function ExplorerView({
                     void handlePaste(targetPath);
                   }}
                 >
-                  <ClipboardPaste20Regular />
                   <span>{t('Paste into folder', 'Colar dentro da pasta')}</span>
                 </button>
               )}
@@ -4285,11 +4350,10 @@ export function ExplorerView({
                     startInlineRename(target);
                   }}
                 >
-                  <Rename20Regular />
                   <span>{t('Rename', 'Renomear')}</span>
                 </button>
               )}
-                <button
+              <button
                 type="button"
                 className={styles.contextMenuItem}
                 onClick={() => {
@@ -4301,7 +4365,6 @@ export function ExplorerView({
                   void handleMoveToTrash(targets);
                 }}
               >
-                <Delete20Regular />
                 <span>
                   {selectedEntries.length > 1
                     ? t(
@@ -4310,6 +4373,18 @@ export function ExplorerView({
                       )
                     : t('Delete', 'Excluir')}
                 </span>
+              </button>
+              <div className={styles.sidebarDivider} />
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  const targetPath = explorerContextMenu.entry.path;
+                  setExplorerContextMenu(null);
+                  setEntryPropertiesPath(targetPath);
+                }}
+              >
+                <span>{t('Properties', 'Propriedades')}</span>
               </button>
             </>
           )}
@@ -4985,6 +5060,11 @@ export function ExplorerView({
             })
             .catch(() => {});
         }}
+      />
+
+      <EntryPropertiesWindow
+        targetPath={entryPropertiesPath}
+        onClose={() => setEntryPropertiesPath(null)}
       />
     </div>
   );

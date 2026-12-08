@@ -218,7 +218,7 @@ export function SystemView() {
         <div className={styles.editionGrid}>
           <div className={styles.editionText}>
             <Text weight="semibold" size={300}>
-              {info?.opnserverVersion ?? 'OPNServer V1'}
+              {info?.opnserverVersion ?? 'OPNServer Ver. 1.0.0'}
             </Text>
             <Text size={200}>
               {info?.osVersion ?? 'Ubuntu Server 26.04'}

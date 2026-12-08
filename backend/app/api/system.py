@@ -79,7 +79,7 @@ def get_system_info(db: Session = Depends(get_db)) -> dict[str, Any]:
     computer_description = desc_row.value if desc_row and desc_row.value else ""
 
     return {
-        "opnserverVersion": "0.2.0-alpha",
+        "opnserverVersion": "OPNServer Ver. 1.0.0",
         "osVersion": os_version,
         "architecture": platform.machine() or "x86_64",
         "processor": cpu["model"],

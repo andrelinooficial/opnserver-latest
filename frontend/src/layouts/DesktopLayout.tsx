@@ -24,26 +24,21 @@ import {
 import {
   ArrowClockwise20Regular,
   ClipboardPaste20Regular,
-  Copy20Regular,
-  Cut20Regular,
   DataTrending20Regular,
-  Delete20Regular,
   Desktop20Regular,
   FolderAdd20Regular,
-  FolderOpen20Regular,
   FullScreenMaximize20Regular,
   FullScreenMinimize20Regular,
   Image20Regular,
   Key20Regular,
-  Pin20Regular,
   PinOff20Regular,
-  Rename20Regular,
   Settings20Regular,
   Warning20Filled,
 } from '@fluentui/react-icons';
 import { ModuleIcon } from '../components/ModuleIcon';
 import { PersonalizationDialog } from '../components/PersonalizationDialog';
 import { WindowsConfirmWindow } from '../components/WindowsConfirmWindow';
+import { EntryPropertiesWindow } from '../components/EntryPropertiesWindow';
 import { Win11FolderIcon } from '../components/Win11FolderIcon';
 import { Win11TextFileIcon } from '../components/Win11TextFileIcon';
 import type { ExplorerSection } from '../modules/explorer/ExplorerView';
@@ -957,6 +952,7 @@ export function DesktopLayout() {
   const [trashHasItems, setTrashHasItems] = useState(false);
   const [confirmEmptyTrashOpen, setConfirmEmptyTrashOpen] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
+  const [entryPropertiesPath, setEntryPropertiesPath] = useState<string | null>(null);
 
   const resolvedEntryPositionsRef = useRef<Record<string, GridPosition>>({});
   const loadDesktopFolderEntries = useCallback(async () => {
@@ -1661,10 +1657,18 @@ export function DesktopLayout() {
                   </span>
                 </button>
               </MenuTrigger>
-              <MenuPopover>
+              <MenuPopover
+                style={{
+                  backgroundColor: '#F9F9F9',
+                  border: '1px solid #D4D4D4',
+                  borderRadius: '4px',
+                  padding: '4px',
+                  minWidth: '195px',
+                }}
+              >
                 <MenuList>
                   <MenuItem
-                    icon={<FolderOpen20Regular />}
+                    style={{ fontWeight: 600, fontSize: '12.5px' }}
                     onClick={() => handleOpenModule(shortcut.id)}
                   >
                     {t('Open', 'Abrir')}
@@ -1673,7 +1677,7 @@ export function DesktopLayout() {
                     <>
                       <MenuDivider />
                       <MenuItem
-                        icon={<Delete20Regular />}
+                        style={{ fontSize: '12.5px' }}
                         disabled={!trashHasItems}
                         onClick={() => setConfirmEmptyTrashOpen(true)}
                       >
@@ -1684,7 +1688,7 @@ export function DesktopLayout() {
                     <>
                       <MenuDivider />
                       <MenuItem
-                        icon={isPinned ? <PinOff20Regular /> : <Pin20Regular />}
+                        style={{ fontSize: '12.5px' }}
                         onClick={() =>
                           isPinned
                             ? unpinFromTaskbar(shortcut.id)
@@ -1697,7 +1701,7 @@ export function DesktopLayout() {
                       </MenuItem>
                       <MenuDivider />
                       <MenuItem
-                        icon={<Cut20Regular />}
+                        style={{ fontSize: '12.5px' }}
                         onClick={() =>
                           setDesktopClipboard({
                             operation: 'cut',
@@ -1709,7 +1713,7 @@ export function DesktopLayout() {
                         {t('Cut', 'Recortar')}
                       </MenuItem>
                       <MenuItem
-                        icon={<Copy20Regular />}
+                        style={{ fontSize: '12.5px' }}
                         onClick={() =>
                           setDesktopClipboard({
                             operation: 'copy',
@@ -1722,7 +1726,7 @@ export function DesktopLayout() {
                       </MenuItem>
                       <MenuDivider />
                       <MenuItem
-                        icon={<Delete20Regular />}
+                        style={{ fontSize: '12.5px' }}
                         onClick={() => {
                           void deleteSelectedDesktopItems(shortcut.id).catch(
                             () => {}
@@ -1876,10 +1880,18 @@ export function DesktopLayout() {
                   )}
                 </button>
               </MenuTrigger>
-              <MenuPopover>
+              <MenuPopover
+                style={{
+                  backgroundColor: '#F9F9F9',
+                  border: '1px solid #D4D4D4',
+                  borderRadius: '4px',
+                  padding: '4px',
+                  minWidth: '195px',
+                }}
+              >
                 <MenuList>
                   <MenuItem
-                    icon={<FolderOpen20Regular />}
+                    style={{ fontWeight: 600, fontSize: '12.5px' }}
                     onClick={openEntry}
                   >
                     {t('Open', 'Abrir')}
@@ -1888,7 +1900,7 @@ export function DesktopLayout() {
                     <>
                       <MenuDivider />
                       <MenuItem
-                        icon={<Rename20Regular />}
+                        style={{ fontSize: '12.5px' }}
                         onClick={() => {
                           entryRenameLockRef.current = false;
                           setEntryRenameTarget(entry);
@@ -1898,7 +1910,7 @@ export function DesktopLayout() {
                         {t('Rename', 'Renomear')}
                       </MenuItem>
                       <MenuItem
-                        icon={<Delete20Regular />}
+                        style={{ fontSize: '12.5px' }}
                         onClick={() => {
                           void deleteSelectedDesktopItems(
                             undefined,
@@ -1923,6 +1935,13 @@ export function DesktopLayout() {
                       </MenuItem>
                     </>
                   )}
+                  <MenuDivider />
+                  <MenuItem
+                    style={{ fontSize: '12.5px' }}
+                    onClick={() => setEntryPropertiesPath(entry.path)}
+                  >
+                    {t('Properties', 'Propriedades')}
+                  </MenuItem>
                 </MenuList>
               </MenuPopover>
             </Menu>
@@ -2033,14 +2052,15 @@ export function DesktopLayout() {
               pointerEvents: 'none',
               userSelect: 'none',
               textAlign: 'right',
-              color: 'rgba(255, 255, 255, 0.42)',
-              textShadow: '0 1px 2px rgba(0, 0, 0, 0.38)',
+              color: 'rgba(255, 255, 255, 0.88)',
+              textShadow:
+                '0 1px 3px rgba(0, 0, 0, 0.75), 0 0 8px rgba(0, 0, 0, 0.35)',
               fontSize: '12px',
               lineHeight: '1.4',
             }}
           >
-            <div style={{ fontWeight: 500 }}>OPNServer V1 (0.2.0-alpha)</div>
-            <div>Desenvolvido por: Andrelino Lima</div>
+            <div style={{ fontWeight: 500 }}>OPNServer Ver. 1.0.0</div>
+            <div>{t('Developed by: Andrelino Lima', 'Desenvolvido por: Andrelino Lima')}</div>
             <div>https://opnserver.com.br</div>
           </div>
         )}
@@ -2348,6 +2368,11 @@ export function DesktopLayout() {
               setEmptyingTrash(false);
             });
         }}
+      />
+
+      <EntryPropertiesWindow
+        targetPath={entryPropertiesPath}
+        onClose={() => setEntryPropertiesPath(null)}
       />
 
       <footer

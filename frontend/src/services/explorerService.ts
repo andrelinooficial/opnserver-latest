@@ -106,6 +106,36 @@ export interface TransferJobStatus {
   error: string | null;
 }
 
+export interface ExplorerEntryPropertiesResponse {
+  name: string;
+  path: string;
+  parentDir: string;
+  isDirectory: boolean;
+  extension: string;
+  mimeType: string;
+  sizeBytes: number;
+  sizeOnDiskBytes: number;
+  containsFiles: number;
+  containsFolders: number;
+  createdAt: string;
+  modifiedAt: string;
+  accessedAt: string;
+  owner: string;
+  group: string;
+  permissionsOctal: string;
+  permissionsString: string;
+  readOnly: boolean;
+  hidden: boolean;
+  protected: boolean;
+}
+
+export function fetchExplorerEntryProperties(path: string) {
+  const query = encodeURIComponent(path);
+  return apiRequest<ExplorerEntryPropertiesResponse>(
+    `/explorer/properties?path=${query}`
+  );
+}
+
 export function pasteExplorerEntries(payload: ExplorerPasteRequest) {
   return apiRequest<ExplorerPasteResponse>('/explorer/paste', {
     method: 'POST',

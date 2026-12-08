@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import grp
+import mimetypes
 import os
 import pwd
 import re
@@ -328,6 +329,90 @@ def list_directory(path: str = Query("/", description="Diretório Linux para lei
         "currentPath": str(target),
         "authorizedRoots": [r for r in _AUTHORIZED_ROOTS if Path(r).exists()],
         "entries": entries,
+    }
+
+
+@router.get("/properties")
+def get_entry_properties(
+    path: str = Query(..., min_length=1, description="Caminho do arquivo ou pasta"),
+) -> dict[str, Any]:
+    """Retorna metadados completos de um arquivo ou diretório para a janela de Propriedades."""
+    try:
+        target = Path(path).resolve()
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Caminho inválido.",
+        ) from exc
+
+    if not target.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Item não encontrado: {path}",
+        )
+
+    try:
+        st = target.stat()
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Sem permissão para ler propriedades de {target}.",
+        ) from exc
+
+    is_dir = target.is_dir()
+    contains_files = 0
+    contains_folders = 0
+    total_bytes = st.st_size
+    total_blocks = getattr(st, "st_blocks", 0)
+
+    if is_dir:
+        total_bytes = 0
+        total_blocks = 0
+        for root, dirs, files in os.walk(target):
+            contains_folders += len(dirs)
+            contains_files += len(files)
+            for fname in files:
+                try:
+                    fst = (Path(root) / fname).stat()
+                    total_bytes += fst.st_size
+                    total_blocks += getattr(fst, "st_blocks", 0)
+                except OSError:
+                    pass
+
+    size_on_disk = total_blocks * 512 if total_blocks > 0 else total_bytes
+    try:
+        owner = pwd.getpwuid(st.st_uid).pw_name
+    except KeyError:
+        owner = str(st.st_uid)
+    try:
+        group = grp.getgrgid(st.st_gid).gr_name
+    except KeyError:
+        group = str(st.st_gid)
+
+    mime_type, _ = mimetypes.guess_type(str(target))
+    created_ts = getattr(st, "st_birthtime", None) or st.st_ctime
+
+    return {
+        "name": target.name or str(target),
+        "path": str(target),
+        "parentDir": str(target.parent),
+        "isDirectory": is_dir,
+        "extension": "" if is_dir else target.suffix.lower(),
+        "mimeType": "inode/directory" if is_dir else (mime_type or "application/octet-stream"),
+        "sizeBytes": total_bytes,
+        "sizeOnDiskBytes": size_on_disk,
+        "containsFiles": contains_files,
+        "containsFolders": contains_folders,
+        "createdAt": datetime.fromtimestamp(created_ts, tz=timezone.utc).isoformat(),
+        "modifiedAt": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+        "accessedAt": datetime.fromtimestamp(st.st_atime, tz=timezone.utc).isoformat(),
+        "owner": owner,
+        "group": group,
+        "permissionsOctal": f"{st.st_mode & 0o777:04o}",
+        "permissionsString": _format_permissions(st.st_mode, is_dir),
+        "readOnly": not os.access(target, os.W_OK),
+        "hidden": target.name.startswith("."),
+        "protected": _is_protected_native_folder(target),
     }
 
 
