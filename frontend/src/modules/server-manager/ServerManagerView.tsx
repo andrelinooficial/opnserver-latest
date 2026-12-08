@@ -40,6 +40,7 @@ import {
   Wrench20Regular,
 } from '@fluentui/react-icons';
 import { AddRolesWizardWindow } from '../../components/AddRolesWizardWindow';
+import { AdPromotionWizardWindow } from '../../components/AdPromotionWizardWindow';
 import { ServiceStatusBadge } from '../../components/ServiceStatusBadge';
 import type { ServiceHealthState } from '../../services/apiClient';
 import {
@@ -353,6 +354,9 @@ export function ServerManagerView({
   const { language, t } = useI18n();
   const [section, setSection] = useState<ServerManagerSection>(initialSection);
   const [addRolesOpen, setAddRolesOpen] = useState(false);
+  const [adPromoteOpen, setAdPromoteOpen] = useState(false);
+  const [adRoleInstalled] = useState(false);
+  const [adPromoted] = useState(false);
   const [hideWelcome, setHideWelcome] = useState(false);
   const [data, setData] = useState<ServerMonitoringOverview | null>(null);
   const [loading, setLoading] = useState(false);
@@ -942,7 +946,19 @@ export function ServerManagerView({
       <AddRolesWizardWindow
         open={addRolesOpen}
         hostname={data?.hostname ?? 'SRV-OPNSERVER'}
+        canPromoteAd={adRoleInstalled && !adPromoted}
+        onOpenAdPromotion={() => {
+          setAddRolesOpen(false);
+          setAdPromoteOpen(true);
+        }}
         onClose={() => setAddRolesOpen(false)}
+      />
+
+      <AdPromotionWizardWindow
+        open={adPromoteOpen}
+        canPromote={adRoleInstalled && !adPromoted}
+        hostname={data?.hostname ?? 'SRV-OPNSERVER'}
+        onClose={() => setAdPromoteOpen(false)}
       />
     </div>
   );

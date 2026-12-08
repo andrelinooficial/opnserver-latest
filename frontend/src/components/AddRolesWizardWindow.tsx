@@ -19,6 +19,8 @@ export interface AddRolesWizardWindowProps {
   open: boolean;
   hostname?: string;
   ipAddress?: string;
+  canPromoteAd?: boolean;
+  onOpenAdPromotion?: () => void;
   onClose: () => void;
 }
 
@@ -81,6 +83,8 @@ export function AddRolesWizardWindow({
   open,
   hostname = 'SRV-OPNSERVER',
   ipAddress = 'Local',
+  canPromoteAd = false,
+  onOpenAdPromotion,
   onClose,
 }: AddRolesWizardWindowProps) {
   const { language, t } = useI18n();
@@ -620,6 +624,46 @@ export function AddRolesWizardWindow({
                 automatizado do Samba 4 AD DC (`samba-tool domain provision`) será conectado nesta
                 etapa na sequência do desenvolvimento.
               </div>
+              {selectedRoles.includes('ad-ds') && canPromoteAd && onOpenAdPromotion && (
+                <div
+                  style={{
+                    marginTop: '6px',
+                    padding: '10px 12px',
+                    border: '1px solid #FCD34D',
+                    backgroundColor: '#FFFBEB',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                  }}
+                >
+                  <span style={{ color: '#92400E', fontWeight: 500 }}>
+                    {t(
+                      'Configuration required for Active Directory Domain Services:',
+                      'Configuração necessária para Serviços de Domínio Active Directory:'
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onOpenAdPromotion}
+                    style={{
+                      border: 'none',
+                      backgroundColor: 'transparent',
+                      color: '#0067C0',
+                      textDecoration: 'underline',
+                      cursor: 'pointer',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      padding: 0,
+                    }}
+                  >
+                    {t(
+                      'Promote this server to a domain controller',
+                      'Promover este servidor a um controlador de domínio'
+                    )}
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>

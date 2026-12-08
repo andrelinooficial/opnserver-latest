@@ -1,6 +1,7 @@
 import {
   DataTrending24Regular,
   DesktopPulse24Regular,
+  Server24Filled,
   Settings24Regular,
   ShieldLock24Regular,
 } from '@fluentui/react-icons';
@@ -52,6 +53,16 @@ export function ModuleIcon({
     flexShrink: 0,
   };
 
+  if (module.id === 'fileserver') {
+    return (
+      <span
+        style={{ ...iconStyle, color: '#038387' }}
+        className={className}
+      >
+        <Server24Filled style={{ width: `${size}px`, height: `${size}px` }} />
+      </span>
+    );
+  }
   if (module.id === 'dashboard') {
     return (
       <span style={iconStyle} className={className}>

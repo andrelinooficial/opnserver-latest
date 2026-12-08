@@ -88,7 +88,6 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Compartilhamentos SMB/CIFS e permissões integradas ao domínio',
     descriptionEn: 'SMB/CIFS shares and domain-integrated permissions',
     category: 'core',
-    iconSrc: '/images/icons/icon-files-opnserver.svg',
   },
   {
     id: 'network',
