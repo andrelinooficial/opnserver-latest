@@ -86,8 +86,25 @@ warn() {
     HAS_WARNING=1
 }
 
+wait_for_apt_locks() {
+    local waited=0
+    local max_wait=300
+    while pgrep -x "unattended-upgr" >/dev/null 2>&1 || fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
+        if [[ "${waited}" -eq 0 ]]; then
+            log "Aguardando atualização automática do Ubuntu (unattended-upgr) liberar /var/lib/dpkg/lock-frontend..."
+        fi
+        if [[ "${waited}" -ge "${max_wait}" ]]; then
+            warn "Tempo limite (${max_wait}s) aguardando unattended-upgr; tentando prosseguir com DPkg::Lock::Timeout."
+            break
+        fi
+        sleep 5
+        waited=$((waited + 5))
+    done
+}
+
 apt_update_once() {
     if [[ "${APT_UPDATED}" -eq 0 ]]; then
+        wait_for_apt_locks
         log "Atualizando índices de pacotes APT..."
         apt-get -o DPkg::Lock::Timeout=120 update -qq
         APT_UPDATED=1
@@ -226,6 +243,7 @@ step_1_install_dependencies() {
     done
 
     if [[ "${#missing_pkgs[@]}" -gt 0 ]]; then
+        wait_for_apt_locks
         log "Instalando dependências: ${missing_pkgs[*]} (aguardando lock APT se necessário)..."
         apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends "${missing_pkgs[@]}"
     else

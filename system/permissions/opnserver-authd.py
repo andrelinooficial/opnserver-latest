@@ -1376,7 +1376,7 @@ def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
     try:
         _append_role_job_log(job_id, "Atualizando índices de pacotes (apt-get update)...", 10, "apt-update")
         upd = subprocess.run(
-            ["apt-get", "update", "-qq"],
+            ["apt-get", "-o", "DPkg::Lock::Timeout=120", "update", "-qq"],
             env=env,
             capture_output=True,
             text=True,
@@ -1412,6 +1412,8 @@ def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
         proc = subprocess.Popen(
             [
                 "apt-get",
+                "-o",
+                "DPkg::Lock::Timeout=120",
                 "install",
                 "-y",
                 "--no-install-recommends",
