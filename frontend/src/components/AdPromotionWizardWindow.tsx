@@ -2,11 +2,19 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckmarkCircle16Filled,
   Dismiss20Regular,
+  ErrorCircle16Filled,
   Info16Filled,
   Square20Regular,
   Subtract20Regular,
 } from '@fluentui/react-icons';
 import { useI18n } from '../i18n/I18nContext';
+import {
+  fetchAdPrereqs,
+  fetchAdPromoteStatus,
+  startAdPromotion,
+  type AdPrereqsResponse,
+  type AdPromoteJobStatus,
+} from '../services/rolesService';
 
 export type AdPromoteStepId =
   | 'deployment'
@@ -23,6 +31,7 @@ export interface AdPromotionWizardWindowProps {
   /** Somente true após a Etapa 1 (instalação dos pacotes Samba AD DC) estar concluída e antes da promoção. */
   canPromote: boolean;
   hostname?: string;
+  onPromoted?: () => void;
   onClose: () => void;
 }
 
@@ -100,6 +109,7 @@ export function AdPromotionWizardWindow({
   open,
   canPromote,
   hostname = 'SRV-OPNSERVER',
+  onPromoted,
   onClose,
 }: AdPromotionWizardWindowProps) {
   const { language, t } = useI18n();
@@ -115,6 +125,13 @@ export function AdPromotionWizardWindow({
   const [dsrmPassword, setDsrmPassword] = useState('');
   const [dsrmConfirm, setDsrmConfirm] = useState('');
   const [showScript, setShowScript] = useState(false);
+  const [prereqs, setPrereqs] = useState<AdPrereqsResponse | null>(null);
+  const [prereqsLoading, setPrereqsLoading] = useState(false);
+  const [prereqsError, setPrereqsError] = useState<string | null>(null);
+  const [promoteJob, setPromoteJob] = useState<AdPromoteJobStatus | null>(null);
+  const [promoteStarting, setPromoteStarting] = useState(false);
+  const [promoteError, setPromoteError] = useState<string | null>(null);
+  const pollRef = useRef<number | null>(null);
 
   const [position, setPosition] = useState({ x: 110, y: 42 });
   const dragRef = useRef<{
@@ -130,12 +147,54 @@ export function AdPromotionWizardWindow({
       setDeploymentMode('new-forest');
       setNetbiosEdited(false);
       setShowScript(false);
+      setPrereqs(null);
+      setPrereqsError(null);
+      setPromoteJob(null);
+      setPromoteError(null);
+      setPromoteStarting(false);
       setPosition({
         x: Math.max(24, Math.round((window.innerWidth - 780) / 2)),
         y: Math.max(24, Math.round((window.innerHeight - 540) / 2)),
       });
+    } else if (pollRef.current !== null) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = null;
     }
   }, [open, canPromote]);
+
+  useEffect(() => {
+    return () => {
+      if (pollRef.current !== null) {
+        window.clearInterval(pollRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open || !canPromote || step !== 'prereq') return;
+    let cancelled = false;
+    setPrereqsLoading(true);
+    setPrereqsError(null);
+    void fetchAdPrereqs()
+      .then((res) => {
+        if (!cancelled) setPrereqs(res);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setPrereqsError(
+            err instanceof Error
+              ? err.message
+              : t('Could not verify prerequisites.', 'Não foi possível verificar os pré-requisitos.')
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setPrereqsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, canPromote, step, t]);
 
   useEffect(() => {
     if (!netbiosEdited) {
@@ -194,6 +253,73 @@ export function AdPromotionWizardWindow({
 
   const currentIdx = PROMOTE_STEPS.findIndex((s) => s.id === step);
   const currentMeta = PROMOTE_STEPS[currentIdx] ?? PROMOTE_STEPS[0];
+
+  async function handleStartPromotion() {
+    if (promoteStarting) return;
+    setPromoteStarting(true);
+    setPromoteError(null);
+    setStep('install');
+    try {
+      const started = await startAdPromotion({
+        realm: normalizedDomain,
+        netbios: netbiosName.trim().toUpperCase(),
+        adminPassword: dsrmPassword,
+        dnsBackend: installDns ? 'SAMBA_INTERNAL' : 'NONE',
+        dnsForwarder: dnsForwarder.trim() || '1.1.1.1',
+      });
+      const firstStatus = await fetchAdPromoteStatus(started.jobId);
+      setPromoteJob(firstStatus);
+
+      if (firstStatus.status === 'completed' || firstStatus.status === 'error') {
+        setPromoteStarting(false);
+        if (firstStatus.status === 'completed') {
+          onPromoted?.();
+        } else if (firstStatus.error) {
+          setPromoteError(firstStatus.error);
+        }
+        return;
+      }
+
+      if (pollRef.current !== null) {
+        window.clearInterval(pollRef.current);
+      }
+      pollRef.current = window.setInterval(() => {
+        void fetchAdPromoteStatus(started.jobId)
+          .then((statusRes) => {
+            setPromoteJob(statusRes);
+            if (statusRes.status === 'completed' || statusRes.status === 'error') {
+              if (pollRef.current !== null) {
+                window.clearInterval(pollRef.current);
+                pollRef.current = null;
+              }
+              setPromoteStarting(false);
+              if (statusRes.status === 'completed') {
+                onPromoted?.();
+              } else if (statusRes.error) {
+                setPromoteError(statusRes.error);
+              }
+            }
+          })
+          .catch((err) => {
+            if (pollRef.current !== null) {
+              window.clearInterval(pollRef.current);
+              pollRef.current = null;
+            }
+            setPromoteStarting(false);
+            setPromoteError(
+              err instanceof Error ? err.message : t('Failed to track AD promotion.', 'Falha ao acompanhar a promoção do AD.')
+            );
+          });
+      }, 900);
+    } catch (err) {
+      setPromoteStarting(false);
+      setPromoteError(
+        err instanceof Error
+          ? err.message
+          : t('Could not start domain controller promotion.', 'Não foi possível iniciar a promoção para controlador de domínio.')
+      );
+    }
+  }
 
   const handleNext = () => {
     if (canAdvanceCurrent && currentIdx < PROMOTE_STEPS.length - 1) {
@@ -777,72 +903,164 @@ export function AdPromotionWizardWindow({
 
           {step === 'prereq' && (
             <>
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '8px 10px',
-                  border: '1px solid #86EFAC',
-                  backgroundColor: '#F0FDF4',
-                  color: '#166534',
-                }}
-              >
-                <CheckmarkCircle16Filled style={{ color: '#16A34A', flexShrink: 0 }} />
-                <span>
-                  {t(
-                    'All prerequisite checks passed successfully. Click "Install" to begin promotion.',
-                    'Todas as verificações de pré-requisitos foram concluídas com sucesso. Clique em "Instalar" para iniciar a promoção.'
-                  )}
-                </span>
-              </div>
+              {prereqsLoading ? (
+                <p style={{ margin: 0 }}>
+                  {t('Checking prerequisites on the server...', 'Verificando pré-requisitos no servidor...')}
+                </p>
+              ) : prereqsError ? (
+                <div
+                  style={{
+                    border: '1px solid #FCA5A5',
+                    backgroundColor: '#FEF2F2',
+                    padding: '8px 10px',
+                    color: '#991B1B',
+                  }}
+                >
+                  {prereqsError}
+                </div>
+              ) : (
+                <>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '8px 10px',
+                      border: `1px solid ${prereqs?.passed ? '#86EFAC' : '#FCA5A5'}`,
+                      backgroundColor: prereqs?.passed ? '#F0FDF4' : '#FEF2F2',
+                      color: prereqs?.passed ? '#166534' : '#991B1B',
+                    }}
+                  >
+                    {prereqs?.passed ? (
+                      <CheckmarkCircle16Filled style={{ color: '#16A34A', flexShrink: 0 }} />
+                    ) : (
+                      <ErrorCircle16Filled style={{ color: '#DC2626', flexShrink: 0 }} />
+                    )}
+                    <span>
+                      {prereqs?.passed
+                        ? t(
+                            'All prerequisite checks passed successfully. Click "Install" to begin promotion.',
+                            'Todas as verificações de pré-requisitos foram concluídas com sucesso. Clique em "Instalar" para iniciar a promoção.'
+                          )
+                        : t(
+                            'One or more prerequisite checks failed. Resolve the issues below before promoting.',
+                            'Uma ou mais verificações de pré-requisitos falharam. Resolva os itens abaixo antes de promover.'
+                          )}
+                    </span>
+                  </div>
 
-              <div
-                style={{
-                  border: '1px solid #D1D5DB',
-                  padding: '10px 12px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '6px',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <CheckmarkCircle16Filled style={{ color: '#16A34A' }} />
-                  <span>{t('Samba 4 AD DC packages installed (Stage 1 completed)', 'Pacotes do Samba 4 AD DC instalados (Etapa 1 concluída)')}</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <CheckmarkCircle16Filled style={{ color: '#16A34A' }} />
-                  <span>{t(`Valid computer hostname: ${hostname}`, `Hostname do servidor válido: ${hostname}`)}</span>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <CheckmarkCircle16Filled style={{ color: '#16A34A' }} />
-                  <span>{t(`Target Realm / NetBIOS: ${normalizedDomain.toUpperCase()} (${netbiosName})`, `Realm / NetBIOS de destino: ${normalizedDomain.toUpperCase()} (${netbiosName})`)}</span>
-                </div>
-              </div>
+                  <div
+                    style={{
+                      border: '1px solid #D1D5DB',
+                      padding: '10px 12px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                    }}
+                  >
+                    {(prereqs?.checks ?? []).map((chk) => (
+                      <div key={chk.id} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        {chk.ok ? (
+                          <CheckmarkCircle16Filled style={{ color: '#16A34A', flexShrink: 0 }} />
+                        ) : (
+                          <ErrorCircle16Filled style={{ color: '#DC2626', flexShrink: 0 }} />
+                        )}
+                        <span>{chk.message}</span>
+                      </div>
+                    ))}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#4B5563', marginTop: '4px' }}>
+                      <Info16Filled style={{ color: '#2563EB', flexShrink: 0 }} />
+                      <span>
+                        {t(
+                          `Target Realm / NetBIOS: ${normalizedDomain.toUpperCase()} (${netbiosName})`,
+                          `Realm / NetBIOS de destino: ${normalizedDomain.toUpperCase()} (${netbiosName})`
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                </>
+              )}
             </>
           )}
 
           {step === 'install' && (
             <>
               <p style={{ margin: 0, fontWeight: 600 }}>
-                {t(
-                  `Promoting ${hostname} to Active Directory Domain Controller (${normalizedDomain})...`,
-                  `Promovendo ${hostname} a Controlador de Domínio Active Directory (${normalizedDomain})...`
-                )}
+                {promoteJob?.status === 'completed'
+                  ? t(
+                      `This server was successfully configured as a domain controller (${normalizedDomain}).`,
+                      `Este servidor foi configurado com sucesso como controlador de domínio (${normalizedDomain}).`
+                    )
+                  : promoteJob?.status === 'error' || promoteError
+                    ? t(
+                        `Domain controller promotion failed (${normalizedDomain}).`,
+                        `Falha na promoção a controlador de domínio (${normalizedDomain}).`
+                      )
+                    : t(
+                        `Promoting ${hostname} to Active Directory Domain Controller (${normalizedDomain})...`,
+                        `Promovendo ${hostname} a Controlador de Domínio Active Directory (${normalizedDomain})...`
+                      )}
               </p>
-              <div
-                style={{
-                  border: '1px solid #93C5FD',
-                  backgroundColor: '#EFF6FF',
-                  padding: '10px 12px',
-                  color: '#1E3A8A',
-                }}
-              >
-                {t(
-                  'The promotion wizard UI is ready. Execution of `samba-tool domain provision` via `opnserver-authd` will be connected in Stage 2 after Stage 1 is completed.',
-                  'A interface do assistente de promoção está pronta. A execução real de `samba-tool domain provision` via `opnserver-authd` será conectada na Etapa 2 após a conclusão da Etapa 1.'
-                )}
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
+                  <span>
+                    {promoteJob?.currentStep === 'completed'
+                      ? t('Active Directory promotion completed', 'Promoção do Active Directory concluída')
+                      : t('Provisioning Samba 4 AD DC via opnserver-authd...', 'Provisionando Samba 4 AD DC via opnserver-authd...')}
+                  </span>
+                  <span>{promoteJob?.percent ?? (promoteStarting ? 5 : 0)}%</span>
+                </div>
+                <div
+                  style={{
+                    width: '100%',
+                    height: '14px',
+                    backgroundColor: '#E5E7EB',
+                    border: '1px solid #BCBCBC',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${promoteJob?.percent ?? (promoteStarting ? 5 : 0)}%`,
+                      height: '100%',
+                      backgroundColor: promoteJob?.status === 'error' || promoteError ? '#DC2626' : '#06B025',
+                      transition: 'width 250ms ease',
+                    }}
+                  />
+                </div>
               </div>
+
+              {promoteError && (
+                <div
+                  style={{
+                    border: '1px solid #FCA5A5',
+                    backgroundColor: '#FEF2F2',
+                    padding: '8px 10px',
+                    color: '#991B1B',
+                  }}
+                >
+                  {promoteError}
+                </div>
+              )}
+
+              {promoteJob && promoteJob.logs.length > 0 && (
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: '8px 10px',
+                    maxHeight: '160px',
+                    overflowY: 'auto',
+                    backgroundColor: '#111827',
+                    color: '#E5E7EB',
+                    fontSize: '11px',
+                    lineHeight: '1.4',
+                    userSelect: 'text',
+                  }}
+                >
+                  {promoteJob.logs.join('\n')}
+                </pre>
+              )}
             </>
           )}
         </div>
@@ -895,13 +1113,13 @@ export function AdPromotionWizardWindow({
         </button>
         <button
           type="button"
-          disabled={step !== 'prereq'}
-          onClick={() => setStep('install')}
+          disabled={step !== 'prereq' || prereqsLoading || (prereqs !== null && !prereqs.passed) || promoteStarting}
+          onClick={() => void handleStartPromotion()}
           style={{
             ...winBtnBase,
-            borderColor: step === 'prereq' ? '#0078D7' : '#ADADAD',
-            opacity: step !== 'prereq' ? 0.55 : 1,
-            cursor: step !== 'prereq' ? 'default' : 'pointer',
+            borderColor: step === 'prereq' && prereqs?.passed ? '#0078D7' : '#ADADAD',
+            opacity: step !== 'prereq' || prereqsLoading || (prereqs !== null && !prereqs.passed) || promoteStarting ? 0.55 : 1,
+            cursor: step !== 'prereq' || prereqsLoading || (prereqs !== null && !prereqs.passed) || promoteStarting ? 'default' : 'pointer',
           }}
         >
           {t('Install', 'Instalar')}

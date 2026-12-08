@@ -1040,6 +1040,10 @@ export function ServerManagerView({
         open={adPromoteOpen}
         canPromote={adRoleInstalled && !adPromoted}
         hostname={data?.hostname ?? 'SRV-OPNSERVER'}
+        onPromoted={() => {
+          void loadRolesState();
+          void loadOverview();
+        }}
         onClose={() => setAdPromoteOpen(false)}
       />
     </div>

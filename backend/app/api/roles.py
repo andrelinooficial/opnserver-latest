@@ -27,6 +27,14 @@ class InstallRolesPayload(BaseModel):
     roles: list[RoleId] = Field(..., min_length=1)
 
 
+class AdPromotePayload(BaseModel):
+    realm: str = Field(..., min_length=3, max_length=253)
+    netbios: str = Field(..., min_length=1, max_length=15)
+    adminPassword: str = Field(..., min_length=8, max_length=128)
+    dnsBackend: Literal["SAMBA_INTERNAL", "NONE"] = "SAMBA_INTERNAL"
+    dnsForwarder: str = Field(default="1.1.1.1", max_length=64)
+
+
 def _call_authd(payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str, Any]:
     """Envia comando estruturado para o daemon privilegiado opnserver-authd via socket Unix."""
     try:
@@ -145,5 +153,89 @@ def get_roles_install_status(job_id: str) -> dict[str, Any]:
         "logs": res.get("logs", []),
         "requiresPromotion": bool(res.get("requiresPromotion", False)),
         "installedRoles": res.get("installedRoles", []),
+        "error": res.get("error"),
+    }
+
+
+@router.get("/ad/prereqs")
+def check_ad_prerequisites() -> dict[str, Any]:
+    """Verifica pré-requisitos do sistema para promoção a Controlador de Domínio."""
+    res = _call_authd({"action": "check_ad_prereqs"})
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(res.get("error") or "Falha ao verificar pré-requisitos."),
+        )
+    return {
+        "passed": bool(res.get("passed", False)),
+        "hostname": str(res.get("hostname") or ""),
+        "primaryIp": str(res.get("primaryIp") or ""),
+        "checks": res.get("checks", []),
+    }
+
+
+@router.post("/ad/promote")
+def start_ad_promotion(
+    payload: AdPromotePayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Inicia a promoção do servidor para Samba 4 AD DC (nova floresta)."""
+    actor = _ensure_admin_user(session)
+    res = _call_authd(
+        {
+            "action": "start_promote_ad",
+            "realm": payload.realm,
+            "netbios": payload.netbios,
+            "adminPassword": payload.adminPassword,
+            "dnsBackend": payload.dnsBackend,
+            "dnsForwarder": payload.dnsForwarder,
+        }
+    )
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(res.get("error") or "Não foi possível iniciar a promoção AD DC."),
+        )
+
+    client_ip = request.headers.get("x-real-ip") or (
+        request.client.host if request.client else None
+    )
+    db.add(
+        AuditLog(
+            username=actor,
+            module="roles",
+            operation="promote_ad_dc",
+            target=payload.realm.strip().upper()[:255],
+            result="started",
+            source_ip=client_ip,
+        )
+    )
+    db.commit()
+
+    return {
+        "jobId": res.get("jobId"),
+        "alreadyRunning": bool(res.get("alreadyRunning", False)),
+    }
+
+
+@router.get("/ad/promote/status/{job_id}")
+def get_ad_promotion_status(job_id: str) -> dict[str, Any]:
+    """Retorna o progresso atual da promoção para Samba 4 AD DC."""
+    res = _call_authd({"action": "get_promote_ad_status", "jobId": job_id})
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(res.get("error") or "Job de promoção não encontrado."),
+        )
+    return {
+        "jobId": res.get("jobId"),
+        "realm": res.get("realm", ""),
+        "netbios": res.get("netbios", ""),
+        "status": res.get("status"),
+        "percent": res.get("percent", 0),
+        "currentStep": res.get("currentStep", ""),
+        "logs": res.get("logs", []),
         "error": res.get("error"),
     }

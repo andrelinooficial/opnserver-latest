@@ -37,3 +37,52 @@ export function fetchRolesInstallStatus(jobId: string) {
     `/roles/install/status/${encodeURIComponent(jobId)}`
   );
 }
+
+export interface AdPrereqCheck {
+  id: string;
+  ok: boolean;
+  message: string;
+}
+
+export interface AdPrereqsResponse {
+  passed: boolean;
+  hostname: string;
+  primaryIp: string;
+  checks: AdPrereqCheck[];
+}
+
+export interface AdPromotePayload {
+  realm: string;
+  netbios: string;
+  adminPassword: string;
+  dnsBackend: 'SAMBA_INTERNAL' | 'NONE';
+  dnsForwarder: string;
+}
+
+export interface AdPromoteJobStatus {
+  jobId: string;
+  realm: string;
+  netbios: string;
+  status: 'running' | 'completed' | 'error';
+  percent: number;
+  currentStep: string;
+  logs: string[];
+  error: string | null;
+}
+
+export function fetchAdPrereqs() {
+  return apiRequest<AdPrereqsResponse>('/roles/ad/prereqs');
+}
+
+export function startAdPromotion(payload: AdPromotePayload) {
+  return apiRequest<{ jobId: string; alreadyRunning?: boolean }>('/roles/ad/promote', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchAdPromoteStatus(jobId: string) {
+  return apiRequest<AdPromoteJobStatus>(
+    `/roles/ad/promote/status/${encodeURIComponent(jobId)}`
+  );
+}

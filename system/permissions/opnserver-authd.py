@@ -1261,6 +1261,10 @@ _ROLE_PACKAGES: dict[str, list[str]] = {
 }
 _ROLE_JOBS_LOCK = threading.Lock()
 _ROLE_JOBS: dict[str, dict[str, object]] = {}
+_AD_PROMOTE_LOCK = threading.Lock()
+_AD_PROMOTE_JOBS: dict[str, dict[str, object]] = {}
+_FQDN_RE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
+_NETBIOS_RE = re.compile(r"^[A-Z0-9-]{1,15}$")
 
 
 def _is_package_installed(pkg: str) -> bool:
@@ -1520,6 +1524,296 @@ def _get_install_roles_status(job_id: str) -> dict[str, object]:
         }
 
 
+def _check_ad_prereqs() -> dict[str, object]:
+    """Verifica pré-requisitos reais do Ubuntu antes de promover a Samba 4 AD DC."""
+    checks: list[dict[str, object]] = []
+    has_samba_tool = bool(shutil.which("samba-tool"))
+    has_ad_pkg = _is_package_installed("samba-ad-dc")
+    checks.append(
+        {
+            "id": "packages",
+            "ok": has_samba_tool and has_ad_pkg,
+            "message": "Samba 4 AD DC binaries installed (samba-tool / samba-ad-dc)"
+            if (has_samba_tool and has_ad_pkg)
+            else "Samba 4 AD DC packages not installed. Complete Stage 1 first.",
+        }
+    )
+
+    already_promoted = Path("/var/lib/samba/private/sam.ldb").exists()
+    checks.append(
+        {
+            "id": "not_promoted",
+            "ok": not already_promoted,
+            "message": "No existing Samba AD DC database found"
+            if not already_promoted
+            else "Server is already promoted (/var/lib/samba/private/sam.ldb exists).",
+        }
+    )
+
+    host = socket.gethostname().strip()
+    host_ok = bool(host and _HOSTNAME_RE.match(host.split(".")[0]))
+    checks.append(
+        {
+            "id": "hostname",
+            "ok": host_ok,
+            "message": f"Valid server hostname: {host}" if host_ok else f"Invalid hostname: {host}",
+        }
+    )
+
+    primary_ip = ""
+    try:
+        ip_res = subprocess.run(
+            ["ip", "-4", "-o", "addr", "show", "scope", "global"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        for line in ip_res.stdout.splitlines():
+            parts = line.split()
+            if "inet" in parts:
+                idx = parts.index("inet")
+                if idx + 1 < len(parts):
+                    primary_ip = parts[idx + 1].split("/")[0]
+                    break
+    except Exception:
+        pass
+    checks.append(
+        {
+            "id": "ipv4",
+            "ok": bool(primary_ip),
+            "message": f"Global IPv4 address detected: {primary_ip}"
+            if primary_ip
+            else "No global IPv4 address detected on network interfaces.",
+        }
+    )
+
+    passed = all(bool(c["ok"]) for c in checks)
+    return {
+        "ok": True,
+        "passed": passed,
+        "hostname": host,
+        "primaryIp": primary_ip,
+        "checks": checks,
+    }
+
+
+def _append_promote_log(
+    job_id: str,
+    line: str,
+    percent: int | None = None,
+    step: str | None = None,
+) -> None:
+    clean = line.strip()
+    with _AD_PROMOTE_LOCK:
+        job = _AD_PROMOTE_JOBS.get(job_id)
+        if not job:
+            return
+        if clean:
+            logs = job["logs"]
+            if isinstance(logs, list):
+                logs.append(clean)
+                if len(logs) > 200:
+                    del logs[:-200]
+        if percent is not None:
+            job["percent"] = percent
+        if step is not None:
+            job["currentStep"] = step
+
+
+def _run_promote_ad_job(
+    job_id: str,
+    realm: str,
+    netbios: str,
+    admin_password: str,
+    dns_backend: str,
+    dns_forwarder: str,
+) -> None:
+    """Executa a promoção real do servidor para Samba 4 AD DC."""
+    try:
+        _append_promote_log(job_id, "Parando serviços Samba legados e preparando smb.conf...", 10, "prepare")
+        for svc in ("smbd", "nmbd", "winbind", "samba-ad-dc"):
+            subprocess.run(["systemctl", "stop", svc], capture_output=True, timeout=15, check=False)
+            if svc != "samba-ad-dc":
+                subprocess.run(["systemctl", "disable", svc], capture_output=True, timeout=15, check=False)
+                subprocess.run(["systemctl", "mask", svc], capture_output=True, timeout=15, check=False)
+
+        smb_conf = Path("/etc/samba/smb.conf")
+        if smb_conf.exists():
+            backup = Path("/etc/samba/smb.conf.pre-ad.bak")
+            shutil.copy2(smb_conf, backup)
+            smb_conf.unlink()
+            _append_promote_log(job_id, f"Backup de smb.conf salvo em {backup}.")
+
+        if dns_backend == "SAMBA_INTERNAL":
+            _append_promote_log(job_id, "Liberando porta 53 (desabilitando DNSStubListener do systemd-resolved)...", 25, "dns-stub")
+            resolved_dir = Path("/etc/systemd/resolved.conf.d")
+            resolved_dir.mkdir(parents=True, exist_ok=True)
+            (resolved_dir / "99-opnserver-ad.conf").write_text(
+                "[Resolve]\nDNSStubListener=no\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["systemctl", "restart", "systemd-resolved"], capture_output=True, timeout=20, check=False)
+
+        _append_promote_log(
+            job_id,
+            f"Provisionando domínio AD DC: realm={realm.upper()}, netbios={netbios}, dns={dns_backend}...",
+            45,
+            "provision",
+        )
+        cmd = [
+            "samba-tool",
+            "domain",
+            "provision",
+            "--use-rfc2307",
+            f"--realm={realm.upper()}",
+            f"--domain={netbios}",
+            "--server-role=dc",
+            f"--dns-backend={dns_backend}",
+            f"--adminpass={admin_password}",
+        ]
+        if dns_backend == "SAMBA_INTERNAL" and dns_forwarder:
+            cmd.append(f"--option=dns forwarder = {dns_forwarder}")
+
+        prov = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        for line in (prov.stdout or "").splitlines():
+            _append_promote_log(job_id, line)
+        if prov.returncode != 0:
+            err_out = (prov.stderr or prov.stdout or "").strip()
+            raise RuntimeError(err_out or f"samba-tool domain provision falhou (código {prov.returncode}).")
+
+        _append_promote_log(job_id, "Configurando /etc/krb5.conf e /etc/resolv.conf...", 75, "krb5-dns")
+        krb5_src = Path("/var/lib/samba/private/krb5.conf")
+        if krb5_src.exists():
+            shutil.copy2(krb5_src, Path("/etc/krb5.conf"))
+            os.chmod("/etc/krb5.conf", 0o644)
+
+        resolv_path = Path("/etc/resolv.conf")
+        if resolv_path.is_symlink() or resolv_path.exists():
+            try:
+                resolv_path.unlink()
+            except OSError:
+                pass
+        resolv_lines = [f"search {realm.lower()}", "nameserver 127.0.0.1"]
+        if dns_forwarder:
+            resolv_lines.append(f"nameserver {dns_forwarder}")
+        resolv_path.write_text("\n".join(resolv_lines) + "\n", encoding="utf-8")
+
+        _append_promote_log(job_id, "Habilitando e iniciando serviço samba-ad-dc...", 88, "start-service")
+        subprocess.run(["systemctl", "unmask", "samba-ad-dc"], capture_output=True, timeout=15, check=False)
+        subprocess.run(["systemctl", "enable", "samba-ad-dc"], capture_output=True, timeout=15, check=False)
+        start_res = subprocess.run(
+            ["systemctl", "start", "samba-ad-dc"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+        if start_res.returncode != 0:
+            raise RuntimeError(start_res.stderr.strip() or "Falha ao iniciar samba-ad-dc.service.")
+
+        _append_promote_log(job_id, "Validando Samba 4 AD DC em execução...", 95, "verify")
+        info_res = subprocess.run(
+            ["samba-tool", "domain", "info", "127.0.0.1"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        for line in (info_res.stdout or "").splitlines():
+            _append_promote_log(job_id, line)
+
+        with _AD_PROMOTE_LOCK:
+            job = _AD_PROMOTE_JOBS.get(job_id)
+            if job:
+                job["status"] = "completed"
+                job["percent"] = 100
+                job["currentStep"] = "completed"
+    except Exception as exc:
+        _append_promote_log(job_id, f"[ERRO] {exc}", None, "error")
+        with _AD_PROMOTE_LOCK:
+            job = _AD_PROMOTE_JOBS.get(job_id)
+            if job:
+                job["status"] = "error"
+                job["error"] = str(exc)
+
+
+def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
+    """Valida parâmetros e inicia a promoção do servidor para Samba 4 AD DC."""
+    realm = str(req.get("realm", "")).strip().lower()
+    netbios = str(req.get("netbios", "")).strip().upper()
+    admin_password = str(req.get("adminPassword", ""))
+    dns_backend = str(req.get("dnsBackend", "SAMBA_INTERNAL")).strip().upper()
+    dns_forwarder = str(req.get("dnsForwarder", "1.1.1.1")).strip()
+
+    if not _FQDN_RE.match(realm):
+        return {"ok": False, "error": "Nome de domínio raiz (FQDN) inválido."}
+    if not _NETBIOS_RE.match(netbios):
+        return {"ok": False, "error": "Nome NetBIOS inválido (1-15 caracteres A-Z, 0-9, -)."}
+    if len(admin_password) < 8:
+        return {"ok": False, "error": "A senha de administrador/DSRM deve ter ao menos 8 caracteres."}
+    if dns_backend not in ("SAMBA_INTERNAL", "NONE"):
+        return {"ok": False, "error": "Backend DNS inválido."}
+    if dns_forwarder:
+        try:
+            ipaddress.IPv4Address(dns_forwarder)
+        except ValueError:
+            return {"ok": False, "error": "IP do encaminhador DNS inválido."}
+
+    if Path("/var/lib/samba/private/sam.ldb").exists():
+        return {"ok": False, "error": "Este servidor já foi promovido a Controlador de Domínio."}
+
+    with _AD_PROMOTE_LOCK:
+        for existing_id, existing_job in _AD_PROMOTE_JOBS.items():
+            if existing_job.get("status") == "running":
+                return {"ok": True, "jobId": existing_id, "alreadyRunning": True}
+
+        job_id = secrets.token_hex(12)
+        _AD_PROMOTE_JOBS[job_id] = {
+            "jobId": job_id,
+            "realm": realm.upper(),
+            "netbios": netbios,
+            "status": "running",
+            "percent": 5,
+            "currentStep": "starting",
+            "logs": [f"Iniciando promoção para Controlador de Domínio ({realm.upper()})..."],
+            "error": None,
+        }
+
+    worker = threading.Thread(
+        target=_run_promote_ad_job,
+        args=(job_id, realm, netbios, admin_password, dns_backend, dns_forwarder),
+        daemon=True,
+    )
+    worker.start()
+    return {"ok": True, "jobId": job_id}
+
+
+def _get_promote_ad_status(job_id: str) -> dict[str, object]:
+    """Retorna o progresso atual da promoção AD DC."""
+    with _AD_PROMOTE_LOCK:
+        job = _AD_PROMOTE_JOBS.get(job_id)
+        if not job:
+            return {"ok": False, "error": "Job de promoção não encontrado."}
+        return {
+            "ok": True,
+            "jobId": job["jobId"],
+            "realm": job["realm"],
+            "netbios": job["netbios"],
+            "status": job["status"],
+            "percent": job["percent"],
+            "currentStep": job["currentStep"],
+            "logs": list(job["logs"]) if isinstance(job["logs"], list) else [],
+            "error": job.get("error"),
+        }
+
+
 def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
     try:
         req = json.loads(raw_data.decode("utf-8"))
@@ -1599,6 +1893,16 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
     if action == "get_install_roles_status":
         job_id = str(req.get("jobId", "")).strip()
         return _get_install_roles_status(job_id), None
+
+    if action == "check_ad_prereqs":
+        return _check_ad_prereqs(), None
+
+    if action == "start_promote_ad":
+        return _start_promote_ad(req), None
+
+    if action == "get_promote_ad_status":
+        job_id = str(req.get("jobId", "")).strip()
+        return _get_promote_ad_status(job_id), None
 
     return {"ok": False, "error": "Ação não suportada."}, None
 
