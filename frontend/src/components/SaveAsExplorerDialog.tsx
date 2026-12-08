@@ -27,6 +27,7 @@ import {
   type LinuxDiskInfo,
   type UserFolderKey,
 } from '../services/explorerService';
+import { useI18n } from '../i18n/I18nContext';
 
 export interface SaveAsExplorerDialogProps {
   open: boolean;
@@ -206,6 +207,7 @@ export function SaveAsExplorerDialog({
   onConfirm,
 }: SaveAsExplorerDialogProps) {
   const styles = useStyles();
+  const { t } = useI18n();
   const [activeQuickKey, setActiveQuickKey] = useState<UserFolderKey | null>('documents');
   const [currentPath, setCurrentPath] = useState<string>('');
   const [entries, setEntries] = useState<ExplorerEntry[]>([]);
@@ -280,7 +282,10 @@ export function SaveAsExplorerDialog({
 
   const handleCreateFolder = async () => {
     if (!currentPath) return;
-    const folderName = window.prompt('Nome da nova pasta:');
+    const folderName = window.prompt(
+      t('New folder name:', 'Nome da nova pasta:'),
+      t('New folder', 'Nova pasta')
+    );
     if (!folderName || !folderName.trim()) return;
     setLoading(true);
     setError(null);
@@ -293,7 +298,7 @@ export function SaveAsExplorerDialog({
       await loadDirectory(currentPath);
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Não foi possível criar a pasta.'
+        err instanceof Error ? err.message : t('Could not create folder.', 'Não foi possível criar a pasta.')
       );
       setLoading(false);
     }
@@ -354,7 +359,7 @@ export function SaveAsExplorerDialog({
                   size="small"
                   appearance="subtle"
                   icon={<FolderAdd20Regular />}
-                  title="Nova pasta"
+                  title={t('New folder', 'Nova pasta')}
                   disabled={!currentPath || loading}
                   onClick={() => void handleCreateFolder()}
                 />

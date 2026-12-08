@@ -47,6 +47,7 @@ import {
   type ServerMonitoringOverview,
 } from '../../services/monitoringService';
 import type { OpnModuleId } from '../registry';
+import { useI18n } from '../../i18n/I18nContext';
 
 export type ServerManagerSection =
   | 'dashboard'
@@ -330,14 +331,16 @@ function renderStatusIcon(status: ServiceHealthState) {
 const CORE_ROLES: {
   id: OpnModuleId;
   title: string;
+  titleEn: string;
   serviceMatch: string;
 }[] = [
-  { id: 'active-directory', title: 'Active Directory', serviceMatch: 'samba' },
-  { id: 'dns', title: 'DNS', serviceMatch: 'dns' },
-  { id: 'dhcp', title: 'DHCP', serviceMatch: 'kea' },
+  { id: 'active-directory', title: 'Active Directory', titleEn: 'AD DS', serviceMatch: 'samba' },
+  { id: 'dns', title: 'DNS', titleEn: 'DNS', serviceMatch: 'dns' },
+  { id: 'dhcp', title: 'DHCP', titleEn: 'DHCP', serviceMatch: 'kea' },
   {
     id: 'explorer',
     title: 'Serviços de Arquivos e Armazenamento',
+    titleEn: 'File and Storage Services',
     serviceMatch: 'smb',
   },
 ];
@@ -347,6 +350,7 @@ export function ServerManagerView({
   onOpenModule,
 }: ServerManagerViewProps) {
   const styles = useStyles();
+  const { language, t } = useI18n();
   const [section, setSection] = useState<ServerManagerSection>(initialSection);
   const [addRolesOpen, setAddRolesOpen] = useState(false);
   const [hideWelcome, setHideWelcome] = useState(false);
@@ -399,16 +403,16 @@ export function ServerManagerView({
             appearance="subtle"
             className={styles.topBarBtn}
             icon={<ArrowLeft20Regular />}
-            aria-label="Voltar ao Painel"
+            aria-label={t('Back to Dashboard', 'Voltar ao Painel')}
             onClick={() => setSection('dashboard')}
           />
           <Text weight="semibold" style={{ color: '#ffffff' }}>
-            Gerenciador do Servidor •{' '}
+            {t('Server Manager', 'Gerenciador do Servidor')} •{' '}
             {section === 'dashboard'
-              ? 'Painel'
+              ? t('Dashboard', 'Painel')
               : section === 'local-server'
-                ? 'Servidor Local'
-                : 'Todos os Serviços'}
+                ? t('Local Server', 'Servidor Local')
+                : t('All Servers / Services', 'Todos os Serviços')}
           </Text>
         </div>
 
@@ -418,7 +422,7 @@ export function ServerManagerView({
             appearance="subtle"
             className={styles.topBarBtn}
             icon={loading ? <Spinner size="tiny" /> : <ArrowClockwise20Regular />}
-            aria-label="Atualizar"
+            aria-label={t('Refresh', 'Atualizar')}
             onClick={() => void loadOverview()}
           />
 
@@ -429,23 +433,26 @@ export function ServerManagerView({
                 appearance="subtle"
                 className={styles.topBarBtn}
                 icon={<Flag20Regular />}
-                aria-label="Notificações"
+                aria-label={t('Notifications', 'Notificações')}
               />
             </PopoverTrigger>
             <PopoverSurface>
               <div style={{ maxWidth: '280px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <Text weight="semibold" size={200}>
-                  Notificações do Servidor
+                  {t('Server Notifications', 'Notificações do Servidor')}
                 </Text>
                 <Text size={200}>
-                  Kea DHCP permanece desabilitado por padrão até a criação e validação de um escopo.
+                  {t(
+                    'Kea DHCP remains disabled by default until a scope is created and validated.',
+                    'Kea DHCP permanece desabilitado por padrão até a criação e validação de um escopo.'
+                  )}
                 </Text>
                 <Button
                   size="small"
                   appearance="primary"
                   onClick={() => onOpenModule?.('dhcp')}
                 >
-                  Configurar DHCP
+                  {t('Configure DHCP', 'Configurar DHCP')}
                 </Button>
               </div>
             </PopoverSurface>
@@ -458,7 +465,7 @@ export function ServerManagerView({
                 appearance="subtle"
                 className={styles.topBarBtn}
               >
-                Gerenciar
+                {t('Manage', 'Gerenciar')}
               </Button>
             </MenuTrigger>
             <MenuPopover className="opn-mmc-menu-popover">
@@ -468,31 +475,31 @@ export function ServerManagerView({
                     setAddRolesOpen(true);
                   }}
                 >
-                  Adicionar Funções e Recursos
+                  {t('Add Roles and Features', 'Adicionar Funções e Recursos')}
                 </MenuItem>
                 <MenuItem onClick={() => onOpenModule?.('active-directory')}>
-                  Usuários e Computadores do Active Directory
+                  {t('Active Directory Users and Computers', 'Usuários e Computadores do Active Directory')}
                 </MenuItem>
                 <MenuItem onClick={() => onOpenModule?.('dns')}>
-                  Gerenciador DNS
+                  {t('DNS Manager', 'Gerenciador DNS')}
                 </MenuItem>
                 <MenuItem onClick={() => onOpenModule?.('group-policy')}>
-                  Política de Grupo
+                  {t('Group Policy Management', 'Política de Grupo')}
                 </MenuItem>
                 <MenuItem onClick={() => onOpenModule?.('dhcp')}>
-                  Servidor DHCP
+                  {t('DHCP Server', 'Servidor DHCP')}
                 </MenuItem>
                 <MenuItem onClick={() => onOpenModule?.('explorer')}>
-                  File Server e Explorer
+                  {t('File Server & Explorer', 'File Server e Explorer')}
                 </MenuItem>
                 <MenuItem onClick={() => onOpenModule?.('network')}>
-                  Conexões de Rede
+                  {t('Network Connections', 'Conexões de Rede')}
                 </MenuItem>
                 <MenuItem onClick={() => onOpenModule?.('services')}>
-                  Serviços
+                  {t('Services', 'Serviços')}
                 </MenuItem>
                 <MenuItem onClick={() => onOpenModule?.('system')}>
-                  Propriedades do Sistema
+                  {t('System Properties', 'Propriedades do Sistema')}
                 </MenuItem>
               </MenuList>
             </MenuPopover>
@@ -505,7 +512,7 @@ export function ServerManagerView({
                 appearance="subtle"
                 className={styles.topBarBtn}
               >
-                Ferramentas
+                {t('Tools', 'Ferramentas')}
               </Button>
             </MenuTrigger>
             <MenuPopover className="opn-mmc-menu-popover">
@@ -514,7 +521,7 @@ export function ServerManagerView({
                   icon={<People20Regular />}
                   onClick={() => onOpenModule?.('active-directory')}
                 >
-                  Usuários e Computadores do AD
+                  {t('Active Directory Users and Computers', 'Usuários e Computadores do AD')}
                 </MenuItem>
                 <MenuItem
                   icon={<Globe20Regular />}
@@ -532,13 +539,13 @@ export function ServerManagerView({
                   icon={<Folder20Regular />}
                   onClick={() => onOpenModule?.('explorer')}
                 >
-                  Explorer e File Server (SMB)
+                  {t('File Explorer & File Server (SMB)', 'Explorer e File Server (SMB)')}
                 </MenuItem>
                 <MenuItem
                   icon={<DesktopPulse20Regular />}
                   onClick={() => onOpenModule?.('task-manager')}
                 >
-                  Gerenciador de Tarefas
+                  {t('Task Manager', 'Gerenciador de Tarefas')}
                 </MenuItem>
               </MenuList>
             </MenuPopover>
@@ -558,7 +565,7 @@ export function ServerManagerView({
           >
             <DesktopPulse20Regular />
             <Text size={200} style={{ color: 'inherit' }}>
-              Painel
+              {t('Dashboard', 'Painel')}
             </Text>
           </button>
 
@@ -571,7 +578,7 @@ export function ServerManagerView({
           >
             <Server20Regular />
             <Text size={200} style={{ color: 'inherit' }}>
-              Servidor Local
+              {t('Local Server', 'Servidor Local')}
             </Text>
           </button>
 
@@ -584,7 +591,7 @@ export function ServerManagerView({
           >
             <Wrench20Regular />
             <Text size={200} style={{ color: 'inherit' }}>
-              Todos os Serviços
+              {t('All Services', 'Todos os Serviços')}
             </Text>
           </button>
 
@@ -594,7 +601,7 @@ export function ServerManagerView({
             onClick={() => onOpenModule?.('active-directory')}
           >
             <People20Regular />
-            <Text size={200}>Active Directory</Text>
+            <Text size={200}>AD DS</Text>
           </button>
 
           <button
@@ -621,7 +628,9 @@ export function ServerManagerView({
             onClick={() => onOpenModule?.('explorer')}
           >
             <Folder20Regular />
-            <Text size={200}>Serviços de Arquivos</Text>
+            <Text size={200}>
+              {t('File and Storage Services', 'Serviços de Arquivos')}
+            </Text>
           </button>
         </aside>
 
@@ -630,7 +639,10 @@ export function ServerManagerView({
           {error && (
             <MessageBar intent="warning">
               <MessageBarBody>
-                Aguardando dados reais do backend FastAPI (`/api/monitoring/overview`):{' '}
+                {t(
+                  'Waiting for FastAPI backend data (/api/monitoring/overview):',
+                  'Aguardando dados reais do backend FastAPI (`/api/monitoring/overview`):'
+                )}{' '}
                 {error}
               </MessageBarBody>
             </MessageBar>
@@ -649,14 +661,14 @@ export function ServerManagerView({
                       display: 'block',
                     }}
                   >
-                    BEM-VINDO AO GERENCIADOR DO SERVIDOR
+                    {t('WELCOME TO SERVER MANAGER', 'BEM-VINDO AO GERENCIADOR DO SERVIDOR')}
                   </Text>
 
                   <div className={styles.welcomeCard}>
                     <div className={styles.welcomeTabs}>
-                      <div className={styles.welcomeTab1}>INÍCIO RÁPIDO</div>
-                      <div className={styles.welcomeTab2}>INFRAESTRUTURA</div>
-                      <div className={styles.welcomeTab3}>SEGURANÇA</div>
+                      <div className={styles.welcomeTab1}>{t('QUICK START', 'INÍCIO RÁPIDO')}</div>
+                      <div className={styles.welcomeTab2}>{t('INFRASTRUCTURE', 'INFRAESTRUTURA')}</div>
+                      <div className={styles.welcomeTab3}>{t('SECURITY', 'SEGURANÇA')}</div>
                     </div>
 
                     <div className={styles.welcomeBody}>
@@ -668,7 +680,7 @@ export function ServerManagerView({
                         >
                           <span className={styles.stepBadgePrimary}>1</span>
                           <Title3 style={{ fontWeight: 400 }}>
-                            Configurar este servidor local
+                            {t('Configure this local server', 'Configurar este servidor local')}
                           </Title3>
                         </button>
 
@@ -678,7 +690,12 @@ export function ServerManagerView({
                           onClick={() => onOpenModule?.('active-directory')}
                         >
                           <span className={styles.stepBadgeMuted}>2</span>
-                          <Text>Administrar domínio Active Directory e DNS</Text>
+                          <Text>
+                            {t(
+                              'Manage Active Directory domain and DNS',
+                              'Administrar domínio Active Directory e DNS'
+                            )}
+                          </Text>
                         </button>
 
                         <button
@@ -687,7 +704,12 @@ export function ServerManagerView({
                           onClick={() => onOpenModule?.('dhcp')}
                         >
                           <span className={styles.stepBadgeMuted}>3</span>
-                          <Text>Configurar escopos e ativar Kea DHCP</Text>
+                          <Text>
+                            {t(
+                              'Configure scopes and enable Kea DHCP',
+                              'Configurar escopos e ativar Kea DHCP'
+                            )}
+                          </Text>
                         </button>
 
                         <button
@@ -696,12 +718,19 @@ export function ServerManagerView({
                           onClick={() => onOpenModule?.('explorer')}
                         >
                           <span className={styles.stepBadgeMuted}>4</span>
-                          <Text>Criar compartilhamentos File Server SMB/CIFS no Explorer</Text>
+                          <Text>
+                            {t(
+                              'Create SMB/CIFS File Server shares in Explorer',
+                              'Criar compartilhamentos File Server SMB/CIFS no Explorer'
+                            )}
+                          </Text>
                         </button>
                       </div>
 
                       <div style={{ textAlign: 'right' }}>
-                        <Link onClick={() => setHideWelcome(true)}>Ocultar</Link>
+                        <Link onClick={() => setHideWelcome(true)}>
+                          {t('Hide', 'Ocultar')}
+                        </Link>
                       </div>
                     </div>
                   </div>
@@ -711,7 +740,7 @@ export function ServerManagerView({
               <div className={styles.rolesSection}>
                 <div>
                   <Text weight="semibold" size={300}>
-                    Funções e grupos de servidores
+                    {t('Roles and Server Groups', 'Funções e grupos de servidores')}
                   </Text>
                   <Text
                     size={100}
@@ -720,8 +749,8 @@ export function ServerManagerView({
                       color: tokens.colorNeutralForeground3,
                     }}
                   >
-                    Serviços ativos monitorados: {activeServicesCount} de{' '}
-                    {servicesList.length}
+                    {t('Monitored active services:', 'Serviços ativos monitorados:')}{' '}
+                    {activeServicesCount} {t('of', 'de')} {servicesList.length}
                   </Text>
                 </div>
 
@@ -742,7 +771,7 @@ export function ServerManagerView({
                           style={{ borderBottom: `3px solid ${accent}` }}
                         >
                           <Text weight="semibold" size={200}>
-                            {role.title}
+                            {language === 'pt-BR' ? role.title : role.titleEn}
                           </Text>
                           <Text weight="semibold" size={300}>
                             1
@@ -752,7 +781,7 @@ export function ServerManagerView({
                         <div className={styles.roleMetricRow}>
                           <span className={styles.roleMetricLeft}>
                             {renderStatusIcon(status)}
-                            <span>Estado</span>
+                            <span>{t('Status', 'Estado')}</span>
                           </span>
                           <ServiceStatusBadge status={status} />
                         </div>
@@ -760,9 +789,9 @@ export function ServerManagerView({
                         <div className={styles.roleMetricRow}>
                           <span className={styles.roleMetricLeft}>
                             {renderStatusIcon(status)}
-                            <span>Gerenciamento</span>
+                            <span>{t('Manageability', 'Gerenciamento')}</span>
                           </span>
-                          <span>Via API REST</span>
+                          <span>{t('Online (REST API)', 'Via API REST')}</span>
                         </div>
                       </button>
                     );
@@ -782,18 +811,18 @@ export function ServerManagerView({
                       }}
                     >
                       <Text weight="semibold" size={200}>
-                        Servidor Local
+                        {t('Local Server', 'Servidor Local')}
                       </Text>
                       <Text weight="semibold" size={300}>
                         1
                       </Text>
                     </div>
                     <div className={styles.roleMetricRow}>
-                      <span>Hostname</span>
+                      <span>{t('Computer name', 'Hostname')}</span>
                       <span>{data?.hostname ?? '—'}</span>
                     </div>
                     <div className={styles.roleMetricRow}>
-                      <span>Sistema</span>
+                      <span>{t('OS', 'Sistema')}</span>
                       <span>{data?.osVersion ?? 'Ubuntu Server 26.04'}</span>
                     </div>
                   </button>
@@ -812,18 +841,18 @@ export function ServerManagerView({
                       }}
                     >
                       <Text weight="semibold" size={200}>
-                        Todos os Serviços
+                        {t('All Services', 'Todos os Serviços')}
                       </Text>
                       <Text weight="semibold" size={300}>
                         {servicesList.length}
                       </Text>
                     </div>
                     <div className={styles.roleMetricRow}>
-                      <span>Ativos</span>
+                      <span>{t('Running', 'Ativos')}</span>
                       <span>{activeServicesCount}</span>
                     </div>
                     <div className={styles.roleMetricRow}>
-                      <span>Monitoramento</span>
+                      <span>{t('Monitoring', 'Monitoramento')}</span>
                       <span>systemd</span>
                     </div>
                   </button>
@@ -834,23 +863,23 @@ export function ServerManagerView({
 
           {section === 'local-server' && (
             <>
-              <Title3>Propriedades — Servidor Local</Title3>
+              <Title3>{t('Properties — Local Server', 'Propriedades — Servidor Local')}</Title3>
               <div className={styles.propsGrid}>
                 <div className={styles.propItem}>
                   <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>
-                    Nome do servidor
+                    {t('Computer name', 'Nome do servidor')}
                   </Text>
                   <Text weight="semibold">{data?.hostname ?? '—'}</Text>
                 </div>
                 <div className={styles.propItem}>
                   <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>
-                    Sistema operacional
+                    {t('Operating system', 'Sistema operacional')}
                   </Text>
                   <Text weight="semibold">{data?.osVersion ?? 'Ubuntu Server 26.04'}</Text>
                 </div>
                 <div className={styles.propItem}>
                   <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>
-                    CPU / Memória
+                    {t('CPU / Memory', 'CPU / Memória')}
                   </Text>
                   <Text weight="semibold">
                     {data
@@ -860,7 +889,7 @@ export function ServerManagerView({
                 </div>
                 <div className={styles.propItem}>
                   <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>
-                    Fuso horário padrão
+                    {t('Time zone', 'Fuso horário padrão')}
                   </Text>
                   <Text weight="semibold">America/Sao_Paulo</Text>
                 </div>
@@ -870,15 +899,15 @@ export function ServerManagerView({
 
           {section === 'all-services' && (
             <>
-              <Title3>Serviços do Servidor (systemd)</Title3>
+              <Title3>{t('Server Services (systemd)', 'Serviços do Servidor (systemd)')}</Title3>
               <div className={styles.servicesCard}>
                 <Table size="small">
                   <TableHeader>
                     <TableRow>
-                      <TableHeaderCell>Serviço</TableHeaderCell>
-                      <TableHeaderCell>Unidade</TableHeaderCell>
+                      <TableHeaderCell>{t('Service', 'Serviço')}</TableHeaderCell>
+                      <TableHeaderCell>{t('Unit', 'Unidade')}</TableHeaderCell>
                       <TableHeaderCell>PID</TableHeaderCell>
-                      <TableHeaderCell>Estado</TableHeaderCell>
+                      <TableHeaderCell>{t('Status', 'Estado')}</TableHeaderCell>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -895,7 +924,10 @@ export function ServerManagerView({
                     {servicesList.length === 0 && (
                       <TableRow>
                         <TableCell colSpan={4}>
-                          Nenhum serviço autorizado carregado. Conecte ao backend FastAPI.
+                          {t(
+                            'No authorized services loaded. Connect to the FastAPI backend.',
+                            'Nenhum serviço autorizado carregado. Conecte ao backend FastAPI.'
+                          )}
                         </TableCell>
                       </TableRow>
                     )}

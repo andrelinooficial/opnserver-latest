@@ -22,6 +22,7 @@ import {
 import { useAuth } from '../hooks/useAuth';
 import { ApiError } from '../services/apiClient';
 import { fetchAppearanceSettings } from '../services/systemService';
+import { useI18n } from '../i18n/I18nContext';
 
 const LOCKOUT_STORAGE_KEY = 'opnserver.auth.lockout_until';
 
@@ -315,6 +316,7 @@ export function LoginPage() {
     isEnteringDesktop,
     session,
   } = useAuth();
+  const { t } = useI18n();
 
   const [otherUserMode, setOtherUserMode] = useState(false);
   const [username, setUsername] = useState('');
@@ -493,9 +495,9 @@ export function LoginPage() {
           {isEnteringDesktop
             ? (session?.username ?? 'opnserver').replace(/^\.\\/, '')
             : mustChangePassword
-            ? 'Alterar senha inicial'
+            ? t('Change initial password', 'Alterar senha inicial')
             : otherUserMode
-            ? 'Outro usuário'
+            ? t('Other user', 'Outro usuário')
             : '.\\opnserver'}
         </Text>
 
@@ -512,10 +514,10 @@ export function LoginPage() {
             <Spinner
               size="large"
               appearance="inverted"
-              aria-label="Iniciando sessão"
+              aria-label={t('Signing in', 'Iniciando sessão')}
             />
             <Text size={300} style={{ color: 'rgba(255, 255, 255, 0.9)' }}>
-              Bem-vindo
+              {t('Welcome', 'Bem-vindo')}
             </Text>
           </div>
         ) : mustChangePassword ? (
@@ -531,19 +533,21 @@ export function LoginPage() {
                 lineHeight: '1.4',
               }}
             >
-              Por segurança, defina uma nova senha forte para{' '}
+              {t(
+                'For security, set a strong new password for',
+                'Por segurança, defina uma nova senha forte para'
+              )}{' '}
               <strong>
                 {(session?.username ?? 'opnserver').replace(/^\.\\/, '')}
               </strong>{' '}
-              antes
-              de acessar o painel.
+              {t('before signing in.', 'antes de acessar o painel.')}
             </Text>
 
             <div className={styles.inputBox}>
               <input
                 type={showNewPassword ? 'text' : 'password'}
                 className={styles.inputField}
-                placeholder="Nova senha (mín. 8 caracteres)"
+                placeholder={t('New password (min. 8 characters)', 'Nova senha (mín. 8 caracteres)')}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
                 autoFocus
@@ -551,7 +555,7 @@ export function LoginPage() {
               <button
                 type="button"
                 className={styles.iconButton}
-                aria-label={showNewPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                aria-label={showNewPassword ? t('Hide password', 'Ocultar senha') : t('Show password', 'Mostrar senha')}
                 onClick={() => setShowNewPassword((prev) => !prev)}
               >
                 {showNewPassword ? <EyeOff20Regular /> : <Eye20Regular />}
@@ -562,14 +566,14 @@ export function LoginPage() {
               <input
                 type={showNewPassword ? 'text' : 'password'}
                 className={styles.inputField}
-                placeholder="Confirmar nova senha"
+                placeholder={t('Confirm password', 'Confirmar nova senha')}
                 value={confirmNewPassword}
                 onChange={(e) => setConfirmNewPassword(e.target.value)}
               />
               <button
                 type="submit"
                 className={styles.iconButton}
-                aria-label="Confirmar nova senha"
+                aria-label={t('Confirm new password', 'Confirmar nova senha')}
                 disabled={submitting}
               >
                 <ArrowRight20Regular />
@@ -583,7 +587,10 @@ export function LoginPage() {
             )}
 
             <Text size={100} className={styles.hintText}>
-              Use letras maiúsculas, minúsculas e números.
+              {t(
+                'Use uppercase letters, lowercase letters, and numbers.',
+                'Use letras maiúsculas, minúsculas e números.'
+              )}
             </Text>
 
             <Button
@@ -597,7 +604,7 @@ export function LoginPage() {
                 logout();
               }}
             >
-              Cancelar e voltar
+              {t('Cancel', 'Cancelar e voltar')}
             </Button>
           </form>
         ) : (
@@ -607,7 +614,7 @@ export function LoginPage() {
                 <input
                   type="text"
                   className={styles.inputField}
-                  placeholder="Ex.: .\\opnserver ou usuario@dominio"
+                  placeholder={t('e.g. .\\opnserver or user@domain', 'Ex.: .\\opnserver ou usuario@dominio')}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   disabled={submitting || lockoutSeconds > 0}
@@ -620,7 +627,7 @@ export function LoginPage() {
               <input
                 type={showPassword ? 'text' : 'password'}
                 className={styles.inputField}
-                placeholder="Senha"
+                placeholder={t('Password', 'Senha')}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 disabled={submitting || lockoutSeconds > 0}
@@ -629,7 +636,7 @@ export function LoginPage() {
               <button
                 type="button"
                 className={styles.iconButton}
-                aria-label={showPassword ? 'Ocultar senha' : 'Mostrar senha'}
+                aria-label={showPassword ? t('Hide password', 'Ocultar senha') : t('Show password', 'Mostrar senha')}
                 disabled={submitting || lockoutSeconds > 0}
                 onClick={() => setShowPassword((prev) => !prev)}
               >
@@ -638,7 +645,7 @@ export function LoginPage() {
               <button
                 type="submit"
                 className={styles.iconButton}
-                aria-label="Entrar"
+                aria-label={t('Sign in', 'Entrar')}
                 disabled={submitting || lockoutSeconds > 0}
               >
                 <ArrowRight20Regular />
@@ -659,9 +666,12 @@ export function LoginPage() {
                   border: '1px solid rgba(255, 180, 180, 0.4)',
                 }}
               >
-                Muitas tentativas incorretas. Acesso bloqueado temporariamente.
+                {t(
+                  'Too many failed attempts. Access temporarily locked.',
+                  'Muitas tentativas incorretas. Acesso bloqueado temporariamente.'
+                )}
                 <br />
-                Tente novamente em <strong>{lockoutSeconds}s</strong>.
+                {t('Try again in', 'Tente novamente em')} <strong>{lockoutSeconds}s</strong>.
               </Text>
             )}
 
@@ -672,7 +682,7 @@ export function LoginPage() {
             )}
 
             <Text size={100} className={styles.hintText}>
-              Conta local: .\opnserver
+              {t('Local account: .\\opnserver', 'Conta local: .\\opnserver')}
             </Text>
           </form>
         )}
@@ -714,7 +724,7 @@ export function LoginPage() {
             <Person20Filled />
           </span>
           <Text size={200} style={{ color: '#ffffff' }}>
-            Trocar usuário
+            {t('Other user', 'Trocar usuário')}
           </Text>
         </button>
       </div>
@@ -723,9 +733,9 @@ export function LoginPage() {
         <button
           type="button"
           className={styles.trayButton}
-          title={isFullscreen ? 'Sair da tela cheia' : 'Maximizar tela cheia'}
+          title={isFullscreen ? t('Exit full screen', 'Sair da tela cheia') : t('Full screen', 'Maximizar tela cheia')}
           aria-label={
-            isFullscreen ? 'Sair da tela cheia' : 'Maximizar tela cheia'
+            isFullscreen ? t('Exit full screen', 'Sair da tela cheia') : t('Full screen', 'Maximizar tela cheia')
           }
           onClick={() => void handleToggleFullscreen()}
         >
@@ -735,10 +745,10 @@ export function LoginPage() {
             <FullScreenMaximize20Regular />
           )}
         </button>
-        <span className={styles.trayIcon} title="Rede">
+        <span className={styles.trayIcon} title={t('Network', 'Rede')}>
           <Desktop20Regular />
         </span>
-        <span className={styles.trayIcon} title="Energia">
+        <span className={styles.trayIcon} title={t('Power', 'Energia')}>
           <Power20Regular />
         </span>
       </div>
@@ -755,14 +765,14 @@ export function LoginPage() {
               <div className={styles.fullscreenTitleLeft}>
                 <FullScreenMaximize20Regular style={{ color: '#0078d4' }} />
                 <Text size={200} weight="semibold">
-                  OPNServer — Modo Tela Cheia
+                  {t('OPNServer — Full Screen Mode', 'OPNServer — Modo Tela Cheia')}
                 </Text>
               </div>
               <button
                 type="button"
                 className={styles.fullscreenCloseButton}
-                aria-label="Fechar aviso"
-                title="Fechar"
+                aria-label={t('Close notice', 'Fechar aviso')}
+                title={t('Close', 'Fechar')}
                 onClick={() => setFullscreenPromptDismissed(true)}
               >
                 <Dismiss20Regular />
@@ -780,7 +790,10 @@ export function LoginPage() {
                   weight="semibold"
                   style={{ color: tokens.colorNeutralForeground1 }}
                 >
-                  Para uma melhor experiência, maximize a tela do sistema
+                  {t(
+                    'For the best experience, switch to full screen',
+                    'Para uma melhor experiência, maximize a tela do sistema'
+                  )}
                 </Text>
                 <Text
                   size={200}
@@ -789,7 +802,10 @@ export function LoginPage() {
                     lineHeight: '1.5',
                   }}
                 >
-                  A área de trabalho administrativa será exibida em tela cheia, sem barras do navegador.
+                  {t(
+                    'The administrative desktop will be displayed in full screen without browser bars.',
+                    'A área de trabalho administrativa será exibida em tela cheia, sem barras do navegador.'
+                  )}
                 </Text>
               </div>
             </div>
@@ -799,14 +815,14 @@ export function LoginPage() {
                 appearance="secondary"
                 onClick={() => setFullscreenPromptDismissed(true)}
               >
-                Agora não
+                {t('Not now', 'Agora não')}
               </Button>
               <Button
                 appearance="primary"
                 icon={<FullScreenMaximize20Regular />}
                 onClick={() => void handleToggleFullscreen()}
               >
-                Maximizar
+                {t('Full screen', 'Maximizar')}
               </Button>
             </div>
           </div>

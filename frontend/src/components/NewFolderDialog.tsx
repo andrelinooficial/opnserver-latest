@@ -14,6 +14,7 @@ import {
 import { Dismiss20Regular } from '@fluentui/react-icons';
 import { Win11FolderIcon } from './Win11FolderIcon';
 import { createExplorerFolder } from '../services/explorerService';
+import { useI18n } from '../i18n/I18nContext';
 
 interface NewFolderDialogProps {
   open: boolean;
@@ -59,26 +60,27 @@ export function NewFolderDialog({
   onCreated,
 }: NewFolderDialogProps) {
   const styles = useStyles();
-  const [folderName, setFolderName] = useState('Nova pasta');
+  const { t } = useI18n();
+  const [folderName, setFolderName] = useState(() => t('New folder', 'Nova pasta'));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (open) {
-      setFolderName('Nova pasta');
+      setFolderName(t('New folder', 'Nova pasta'));
       setError(null);
       setSubmitting(false);
     }
-  }, [open]);
+  }, [open, t]);
 
   async function handleConfirm() {
     const trimmed = folderName.trim();
     if (!trimmed) {
-      setError('Informe o nome da pasta.');
+      setError(t('Enter the folder name.', 'Informe o nome da pasta.'));
       return;
     }
     if (trimmed.includes('/') || trimmed.includes('\\') || trimmed === '..' || trimmed === '.') {
-      setError('Nome de pasta inválido.');
+      setError(t('Invalid folder name.', 'Nome de pasta inválido.'));
       return;
     }
 
@@ -93,7 +95,7 @@ export function NewFolderDialog({
       onClose();
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'Não foi possível criar a pasta.'
+        err instanceof Error ? err.message : t('Could not create folder.', 'Não foi possível criar a pasta.')
       );
     } finally {
       setSubmitting(false);
@@ -118,14 +120,14 @@ export function NewFolderDialog({
             <div className={styles.titleGroup}>
               <Win11FolderIcon size={20} />
               <Text size={300} weight="semibold">
-                Criar nova pasta
+                {t('Create new folder', 'Criar nova pasta')}
               </Text>
             </div>
             <Button
               appearance="subtle"
               size="small"
               icon={<Dismiss20Regular />}
-              aria-label="Fechar"
+              aria-label={t('Close', 'Fechar')}
               disabled={submitting}
               onClick={onClose}
             />
@@ -135,7 +137,7 @@ export function NewFolderDialog({
             <Input
               autoFocus
               value={folderName}
-              placeholder="Nome da pasta"
+              placeholder={t('Folder name', 'Nome da pasta')}
               disabled={submitting}
               onChange={(_e, data) => setFolderName(data.value)}
               onKeyDown={(e) => {

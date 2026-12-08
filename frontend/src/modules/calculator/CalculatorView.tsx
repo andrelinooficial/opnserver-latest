@@ -6,6 +6,7 @@ import {
   Navigation20Regular,
   PictureInPicture20Regular,
 } from '@fluentui/react-icons';
+import { useI18n } from '../../i18n/I18nContext';
 
 type BinaryOp = '+' | '-' | '*' | '/';
 
@@ -243,6 +244,7 @@ export function CalculatorView() {
   const [expression, setExpression] = useState('');
   const [memory, setMemory] = useState<number | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const { t } = useI18n();
   const [history, setHistory] = useState<HistoryEntry[]>([]);
 
   const parseCurrent = useCallback(() => {
@@ -448,14 +450,14 @@ export function CalculatorView() {
       {/* Cabeçalho estilo Windows 11 Calculadora */}
       <div className={styles.topHeader}>
         <div className={styles.topLeft}>
-          <button type="button" className={styles.iconBtn} title="Modo Padrão">
+          <button type="button" className={styles.iconBtn} title={t('Standard mode', 'Modo Padrão')}>
             <Navigation20Regular />
           </button>
-          <span className={styles.modeTitle}>Padrão</span>
+          <span className={styles.modeTitle}>{t('Standard', 'Padrão')}</span>
           <button
             type="button"
             className={styles.iconBtn}
-            title="Manter na parte superior"
+            title={t('Keep on top', 'Manter na parte superior')}
             disabled
           >
             <PictureInPicture20Regular />
@@ -464,7 +466,7 @@ export function CalculatorView() {
         <button
           type="button"
           className={styles.iconBtn}
-          title="Histórico"
+          title={t('History', 'Histórico')}
           onClick={() => setHistoryOpen((prev) => !prev)}
         >
           <History20Regular />

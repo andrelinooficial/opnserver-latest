@@ -14,7 +14,8 @@ import {
 } from '@fluentui/react-icons';
 import { renderModuleContent } from '../modules/moduleRenderer';
 import type { ExplorerSection } from '../modules/explorer/ExplorerView';
-import type { OpnModuleDefinition, OpnModuleId } from '../modules/registry';
+import { getModuleTitle, type OpnModuleDefinition, type OpnModuleId } from '../modules/registry';
+import { useI18n } from '../i18n/I18nContext';
 
 interface ModuleWindowProps {
   module: OpnModuleDefinition;
@@ -199,6 +200,8 @@ export function ModuleWindow({
   explorerLaunchSection,
 }: ModuleWindowProps) {
   const styles = useStyles();
+  const { language, t } = useI18n();
+  const localizedTitle = getModuleTitle(module, language);
   const [terminalStatus, setTerminalStatus] = useState<
     'connected' | 'warning' | 'disconnected'
   >('warning');
@@ -375,7 +378,7 @@ export function ModuleWindow({
     return (
       <div
         role="status"
-        aria-label="Iniciando Gerenciador do Servidor"
+        aria-label={t('Starting Server Manager', 'Iniciando Gerenciador do Servidor')}
         style={{
           position: 'absolute',
           top: '50%',
@@ -397,7 +400,7 @@ export function ModuleWindow({
       >
         <img
           src="/images/icons/icon-gerenciamento-opnserver.svg"
-          alt="Gerenciador do Servidor"
+          alt={localizedTitle}
           style={{ width: '48px', height: '48px', flexShrink: 0 }}
           draggable={false}
         />
@@ -410,7 +413,7 @@ export function ModuleWindow({
             letterSpacing: '-0.2px',
           }}
         >
-          Gerenciador do Servidor
+          {localizedTitle}
         </span>
       </div>
     );
@@ -420,7 +423,7 @@ export function ModuleWindow({
     <Card
       ref={windowRef}
       role="dialog"
-      aria-label={module.title}
+      aria-label={localizedTitle}
       data-terminal-window={module.id === 'terminal' ? 'true' : undefined}
       data-terminal-focused={
         module.id === 'terminal' && isFocused && !isMinimized
@@ -499,7 +502,7 @@ export function ModuleWindow({
           {module.iconSrc && (
             <img
               src={module.iconSrc}
-              alt={module.title}
+              alt={localizedTitle}
               className={styles.titleIcon}
               draggable={false}
             />
@@ -533,7 +536,7 @@ export function ModuleWindow({
               }}
             />
           )}
-          <Text weight="semibold">{module.title}</Text>
+          <Text weight="semibold">{localizedTitle}</Text>
         </div>
         <div
           className={styles.titleActions}
@@ -545,8 +548,8 @@ export function ModuleWindow({
             className={`${styles.captionButton} ${
               module.id === 'terminal' ? styles.captionButtonDark : ''
             }`}
-            aria-label={`Minimizar ${module.title}`}
-            title="Minimizar"
+            aria-label={t(`Minimize ${localizedTitle}`, `Minimizar ${localizedTitle}`)}
+            title={t('Minimize', 'Minimizar')}
             onClick={(event) => {
               event.stopPropagation();
               onMinimize();
@@ -562,10 +565,10 @@ export function ModuleWindow({
             }`}
             aria-label={
               isMaximized
-                ? `Restaurar ${module.title}`
-                : `Maximizar ${module.title}`
+                ? t(`Restore ${localizedTitle}`, `Restaurar ${localizedTitle}`)
+                : t(`Maximize ${localizedTitle}`, `Maximizar ${localizedTitle}`)
             }
-            title={isMaximized ? 'Restaurar' : 'Maximizar'}
+            title={isMaximized ? t('Restore', 'Restaurar') : t('Maximize', 'Maximizar')}
             onClick={(event) => {
               event.stopPropagation();
               setIsMaximized((prev) => !prev);
@@ -579,8 +582,8 @@ export function ModuleWindow({
             className={`${styles.captionButton} ${styles.captionCloseButton} ${
               module.id === 'terminal' ? styles.captionButtonDark : ''
             }`}
-            aria-label={`Fechar ${module.title}`}
-            title="Fechar"
+            aria-label={t(`Close ${localizedTitle}`, `Fechar ${localizedTitle}`)}
+            title={t('Close', 'Fechar')}
             onClick={(event) => {
               event.stopPropagation();
               onClose();
@@ -604,7 +607,7 @@ export function ModuleWindow({
 
         return (
           <div className={styles.content}>
-            <Title3>{module.title}</Title3>
+            <Title3>{localizedTitle}</Title3>
             <Text>{module.description}</Text>
             <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
               Módulo estruturado e pronto para implementação isolada e integração com a API REST.

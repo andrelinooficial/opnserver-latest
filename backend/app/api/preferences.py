@@ -207,12 +207,17 @@ def get_appearance(
     avatar_url = _get_app_setting(db, f"ui.avatar.{avatar_key}", "")
     admin_avatar_url = _get_app_setting(db, "ui.avatar.opnserver", "")
 
+    language = _get_app_setting(db, "ui.language", "en-US")
+    if language not in ("en-US", "pt-BR"):
+        language = "en-US"
+
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
     if verify_session_token(token) is None:
         return {
             "lockWallpaperUrl": lock_wp,
             "avatarUrl": avatar_url,
             "adminAvatarUrl": admin_avatar_url,
+            "language": language,
         }
 
     default_wp = _get_app_setting(
@@ -231,6 +236,7 @@ def get_appearance(
         "startMenuStyle": start_menu_style,
         "avatarUrl": avatar_url,
         "adminAvatarUrl": admin_avatar_url,
+        "language": language,
     }
 
 
@@ -306,6 +312,43 @@ def update_watermark_setting(
     )
     db.commit()
     return {"showWatermark": payload.showWatermark}
+
+
+class LanguageUpdate(BaseModel):
+    language: Literal["en-US", "pt-BR"]
+
+
+@router.put(
+    "/appearance/language",
+    dependencies=[Depends(require_active_session)],
+)
+def update_language_setting(
+    payload: LanguageUpdate,
+    request: Request,
+    username: str = "opnserver",
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
+    """Define o idioma global da interface do OPNServer (en-US padrão ou pt-BR)."""
+    actor = _resolve_actor_username(request, username)
+    _set_app_setting(
+        db,
+        "ui.language",
+        payload.language,
+        "ui",
+        actor,
+    )
+    db.add(
+        AuditLog(
+            username=actor,
+            module="system",
+            operation="update_language",
+            target=f"ui.language={payload.language}",
+            result="success",
+            source_ip=request.client.host if request.client else None,
+        )
+    )
+    db.commit()
+    return {"language": payload.language}
 
 
 class LockWallpaperUpdate(BaseModel):

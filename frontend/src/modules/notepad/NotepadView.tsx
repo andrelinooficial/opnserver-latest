@@ -34,6 +34,7 @@ import {
   Search16Regular,
   Settings16Regular,
 } from '@fluentui/react-icons';
+import { useI18n } from '../../i18n/I18nContext';
 import { SaveAsExplorerDialog } from '../../components/SaveAsExplorerDialog';
 import { useAuth } from '../../hooks/useAuth';
 import {
@@ -161,6 +162,7 @@ export interface NotepadViewProps {
 
 export function NotepadView({ initialFile }: NotepadViewProps) {
   const styles = useStyles();
+  const { t } = useI18n();
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -491,19 +493,19 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
           <Menu>
             <MenuTrigger disableButtonEnhancement>
               <Button appearance="subtle" className={styles.menuButton}>
-                Arquivo
+                {t('File', 'Arquivo')}
               </Button>
             </MenuTrigger>
             <MenuPopover className="opn-mmc-menu-popover">
               <MenuList>
                 <MenuItem icon={<Document16Regular />} onClick={handleNewDocument}>
-                  Novo
+                  {t('New', 'Novo')}
                 </MenuItem>
                 <MenuItem
                   icon={<FolderOpen16Regular />}
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  Abrir arquivo local...
+                  {t('Open local file...', 'Abrir arquivo local...')}
                 </MenuItem>
                 <MenuItem
                   icon={<FolderOpen16Regular />}
@@ -512,11 +514,11 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
                     setServerDialogMode('open');
                   }}
                 >
-                  Abrir...
+                  {t('Open...', 'Abrir...')}
                 </MenuItem>
                 <MenuDivider />
                 <MenuItem icon={<Save16Regular />} onClick={handleSave}>
-                  Salvar
+                  {t('Save', 'Salvar')}
                 </MenuItem>
                 <MenuItem
                   icon={<Save16Regular />}
@@ -525,10 +527,10 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
                     setServerDialogMode('save');
                   }}
                 >
-                  Salvar como...
+                  {t('Save as...', 'Salvar como...')}
                 </MenuItem>
                 <MenuItem icon={<Save16Regular />} onClick={handleDownloadLocal}>
-                  Baixar cópia (.txt)
+                  {t('Download copy (.txt)', 'Baixar cópia (.txt)')}
                 </MenuItem>
               </MenuList>
             </MenuPopover>
@@ -537,7 +539,7 @@ export function NotepadView({ initialFile }: NotepadViewProps) {
           <Menu>
             <MenuTrigger disableButtonEnhancement>
               <Button appearance="subtle" className={styles.menuButton}>
-                Editar
+                {t('Edit', 'Editar')}
               </Button>
             </MenuTrigger>
             <MenuPopover className="opn-mmc-menu-popover">

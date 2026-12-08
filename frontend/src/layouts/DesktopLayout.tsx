@@ -43,6 +43,7 @@ import {
 } from '@fluentui/react-icons';
 import { ModuleIcon } from '../components/ModuleIcon';
 import { PersonalizationDialog } from '../components/PersonalizationDialog';
+import { WindowsConfirmWindow } from '../components/WindowsConfirmWindow';
 import { Win11FolderIcon } from '../components/Win11FolderIcon';
 import { Win11TextFileIcon } from '../components/Win11TextFileIcon';
 import type { ExplorerSection } from '../modules/explorer/ExplorerView';
@@ -57,7 +58,12 @@ import {
 } from '../services/explorerService';
 import { StartMenu } from '../components/StartMenu';
 import { ModuleWindow } from '../components/ModuleWindow';
-import { OPN_MODULES, type OpnModuleId } from '../modules/registry';
+import {
+  OPN_MODULES,
+  getModuleTitle,
+  type OpnModuleId,
+} from '../modules/registry';
+import { useI18n } from '../i18n/I18nContext';
 import { changeAdministratorPasswordApi } from '../services/authService';
 import {
   fetchNetworkInterfaces,
@@ -175,6 +181,12 @@ const useStyles = makeStyles({
     textShadow:
       '-1px 0 1px rgba(0, 0, 0, 0.75), 1px 0 1px rgba(0, 0, 0, 0.75), 0 -1px 1px rgba(0, 0, 0, 0.75), 0 1px 2px rgba(0, 0, 0, 0.95), 1px 2px 3px rgba(0, 0, 0, 0.85)',
     wordBreak: 'break-word',
+    display: '-webkit-box',
+    WebkitLineClamp: 2,
+    WebkitBoxOrient: 'vertical',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    maxWidth: '100%',
     pointerEvents: 'none',
   },
   desktopRenameTextarea: {
@@ -458,9 +470,10 @@ export function DesktopLayout() {
     offsetY: number;
     isDragging: boolean;
   } | null>(null);
+  const { language, t } = useI18n();
   const [now, setNow] = useState(() => new Date());
   const [serverIpSummary, setServerIpSummary] = useState<string>(
-    'Consultando IP do servidor...'
+    t('Checking server IP...', 'Consultando IP do servidor...')
   );
 
   useEffect(() => {
@@ -474,16 +487,18 @@ export function DesktopLayout() {
         const active = list.filter((i) => i.connected && i.ipAddress);
         if (active.length > 0) {
           setServerIpSummary(
-            `IP do servidor: ${active
+            `${t('Server IP', 'IP do servidor')}: ${active
               .map((i) => `${i.ipAddress} (${i.name})`)
               .join(' • ')}`
           );
         } else {
-          setServerIpSummary('Rede desconectada (sem IPv4 ativo)');
+          setServerIpSummary(
+            t('Network disconnected (no active IPv4)', 'Rede desconectada (sem IPv4 ativo)')
+          );
         }
       } catch {
         if (!cancelled) {
-          setServerIpSummary('Configurações de Rede');
+          setServerIpSummary(t('Network Settings', 'Configurações de Rede'));
         }
       }
     }
@@ -1184,10 +1199,11 @@ export function DesktopLayout() {
       const existingNames = new Set(
         desktopEntries.map((entry) => entry.name.toLowerCase())
       );
-      let defaultName = 'Nova pasta';
+      const baseFolderName = t('New folder', 'Nova pasta');
+      let defaultName = baseFolderName;
       let counter = 2;
       while (existingNames.has(defaultName.toLowerCase())) {
-        defaultName = `Nova pasta (${counter})`;
+        defaultName = `${baseFolderName} (${counter})`;
         counter += 1;
       }
 
@@ -1226,6 +1242,7 @@ export function DesktopLayout() {
       desktopFolderPath,
       resolvedEntryPositions,
       resolvedPositions,
+      t,
       workspaceSize.height,
       workspaceSize.width,
     ]
@@ -1267,10 +1284,11 @@ export function DesktopLayout() {
       const existingNames = new Set(
         desktopEntries.map((entry) => entry.name.toLowerCase())
       );
-      let fileName = 'Novo Documento de Texto.txt';
+      const baseFileName = t('New Text Document', 'Novo Documento de Texto');
+      let fileName = `${baseFileName}.txt`;
       let counter = 2;
       while (existingNames.has(fileName.toLowerCase())) {
-        fileName = `Novo Documento de Texto (${counter}).txt`;
+        fileName = `${baseFileName} (${counter}).txt`;
         counter += 1;
       }
 
@@ -1325,6 +1343,7 @@ export function DesktopLayout() {
       resolvedEntryPositions,
       resolvedPositions,
       setDesktopEntryPositions,
+      t,
       workspaceSize.height,
       workspaceSize.width,
     ]
@@ -1572,6 +1591,7 @@ export function DesktopLayout() {
               <MenuTrigger disableButtonEnhancement>
                 <button
                   type="button"
+                  title={getModuleTitle(shortcut, language)}
                   style={{
                     left: `${coords.x}px`,
                     top: `${coords.y}px`,
@@ -1636,7 +1656,9 @@ export function DesktopLayout() {
                       shortcut.id === 'trash' ? trashHasItems : false
                     }
                   />
-                  <span className={styles.shortcutLabel}>{shortcut.title}</span>
+                  <span className={styles.shortcutLabel}>
+                    {getModuleTitle(shortcut, language)}
+                  </span>
                 </button>
               </MenuTrigger>
               <MenuPopover>
@@ -1645,7 +1667,7 @@ export function DesktopLayout() {
                     icon={<FolderOpen20Regular />}
                     onClick={() => handleOpenModule(shortcut.id)}
                   >
-                    Abrir
+                    {t('Open', 'Abrir')}
                   </MenuItem>
                   {shortcut.id === 'trash' ? (
                     <>
@@ -1655,7 +1677,7 @@ export function DesktopLayout() {
                         disabled={!trashHasItems}
                         onClick={() => setConfirmEmptyTrashOpen(true)}
                       >
-                        Esvaziar Lixeira
+                        {t('Empty Recycle Bin', 'Esvaziar Lixeira')}
                       </MenuItem>
                     </>
                   ) : (
@@ -1670,8 +1692,8 @@ export function DesktopLayout() {
                         }
                       >
                         {isPinned
-                          ? 'Desafixar da barra de tarefas'
-                          : 'Fixar na barra de tarefas'}
+                          ? t('Unpin from taskbar', 'Desafixar da barra de tarefas')
+                          : t('Pin to taskbar', 'Fixar na barra de tarefas')}
                       </MenuItem>
                       <MenuDivider />
                       <MenuItem
@@ -1680,11 +1702,11 @@ export function DesktopLayout() {
                           setDesktopClipboard({
                             operation: 'cut',
                             moduleId: shortcut.id,
-                            title: shortcut.title,
+                            title: getModuleTitle(shortcut, language),
                           })
                         }
                       >
-                        Recortar
+                        {t('Cut', 'Recortar')}
                       </MenuItem>
                       <MenuItem
                         icon={<Copy20Regular />}
@@ -1692,11 +1714,11 @@ export function DesktopLayout() {
                           setDesktopClipboard({
                             operation: 'copy',
                             moduleId: shortcut.id,
-                            title: shortcut.title,
+                            title: getModuleTitle(shortcut, language),
                           })
                         }
                       >
-                        Copiar
+                        {t('Copy', 'Copiar')}
                       </MenuItem>
                       <MenuDivider />
                       <MenuItem
@@ -1710,11 +1732,17 @@ export function DesktopLayout() {
                         {selectedIcons.filter((id) => id !== 'trash').length +
                           selectedEntryPaths.length >
                           1 && selectedIcons.includes(shortcut.id)
-                          ? `Excluir selecionados (${
-                              selectedIcons.filter((id) => id !== 'trash')
-                                .length + selectedEntryPaths.length
-                            })`
-                          : 'Remover atalho'}
+                          ? t(
+                              `Delete selected (${
+                                selectedIcons.filter((id) => id !== 'trash')
+                                  .length + selectedEntryPaths.length
+                              })`,
+                              `Excluir selecionados (${
+                                selectedIcons.filter((id) => id !== 'trash')
+                                  .length + selectedEntryPaths.length
+                              })`
+                            )
+                          : t('Remove shortcut', 'Remover atalho')}
                       </MenuItem>
                     </>
                   )}
@@ -1759,6 +1787,7 @@ export function DesktopLayout() {
               <MenuTrigger disableButtonEnhancement>
                 <button
                   type="button"
+                  title={entry.name}
                   style={{
                     left: `${coords.x}px`,
                     top: `${coords.y}px`,
@@ -1853,7 +1882,7 @@ export function DesktopLayout() {
                     icon={<FolderOpen20Regular />}
                     onClick={openEntry}
                   >
-                    Abrir
+                    {t('Open', 'Abrir')}
                   </MenuItem>
                   {!entry.protected && (
                     <>
@@ -1866,7 +1895,7 @@ export function DesktopLayout() {
                           setEntryRenameInput(entry.name);
                         }}
                       >
-                        Renomear
+                        {t('Rename', 'Renomear')}
                       </MenuItem>
                       <MenuItem
                         icon={<Delete20Regular />}
@@ -1880,11 +1909,17 @@ export function DesktopLayout() {
                         {selectedIcons.filter((id) => id !== 'trash').length +
                           selectedEntryPaths.length >
                           1 && selectedEntryPaths.includes(entry.path)
-                          ? `Excluir selecionados (${
-                              selectedIcons.filter((id) => id !== 'trash')
-                                .length + selectedEntryPaths.length
-                            })`
-                          : 'Excluir'}
+                          ? t(
+                              `Delete selected (${
+                                selectedIcons.filter((id) => id !== 'trash')
+                                  .length + selectedEntryPaths.length
+                              })`,
+                              `Excluir selecionados (${
+                                selectedIcons.filter((id) => id !== 'trash')
+                                  .length + selectedEntryPaths.length
+                              })`
+                            )
+                          : t('Delete', 'Excluir')}
                       </MenuItem>
                     </>
                   )}
@@ -2047,7 +2082,7 @@ export function DesktopLayout() {
                 void loadDesktopFolderEntries();
               }}
             >
-              Atualizar
+              {t('Refresh', 'Atualizar')}
             </MenuItem>
             <MenuItem
               icon={<ClipboardPaste20Regular />}
@@ -2073,8 +2108,11 @@ export function DesktopLayout() {
               }}
             >
               {desktopClipboard
-                ? `Colar (${desktopClipboard.title})`
-                : 'Colar'}
+                ? t(
+                    `Paste (${desktopClipboard.title})`,
+                    `Colar (${desktopClipboard.title})`
+                  )
+                : t('Paste', 'Colar')}
             </MenuItem>
             <MenuDivider />
             <MenuItem
@@ -2084,7 +2122,7 @@ export function DesktopLayout() {
                 setDesktopWallpaperDialogOpen(true);
               }}
             >
-              Trocar papel de parede
+              {t('Change wallpaper', 'Trocar papel de parede')}
             </MenuItem>
             <MenuItem
               icon={<FolderAdd20Regular />}
@@ -2095,7 +2133,7 @@ export function DesktopLayout() {
                 startInlineNewFolder(menuX, menuY);
               }}
             >
-              Criar nova pasta
+              {t('New folder', 'Criar nova pasta')}
             </MenuItem>
             <MenuItem
               icon={<Win11TextFileIcon size={18} />}
@@ -2106,13 +2144,13 @@ export function DesktopLayout() {
                 void createDesktopTextFile(menuX, menuY);
               }}
             >
-              Novo documento de texto
+              {t('New text document', 'Novo documento de texto')}
             </MenuItem>
             <MenuItem
               icon={<Settings20Regular />}
               onClick={() => handleOpenModule('system')}
             >
-              Configurações do sistema
+              {t('System settings', 'Configurações do sistema')}
             </MenuItem>
           </MenuList>
         </div>
@@ -2129,19 +2167,19 @@ export function DesktopLayout() {
               icon={<DataTrending20Regular />}
               onClick={() => handleOpenModule('task-manager')}
             >
-              Gerenciador de Tarefas
+              {t('Task Manager', 'Gerenciador de Tarefas')}
             </MenuItem>
             <MenuItem
               icon={<Desktop20Regular />}
               onClick={handleShowDesktop}
             >
-              Mostrar área de trabalho
+              {t('Show desktop', 'Mostrar área de trabalho')}
             </MenuItem>
             <MenuItem
               icon={<Settings20Regular />}
               onClick={() => handleOpenModule('system')}
             >
-              Configurações da barra de tarefas
+              {t('Taskbar settings', 'Configurações da barra de tarefas')}
             </MenuItem>
           </MenuList>
         </div>
@@ -2209,11 +2247,16 @@ export function DesktopLayout() {
       >
         <DialogSurface onClick={(event) => event.stopPropagation()}>
           <DialogBody>
-            <DialogTitle>Alterar senha do usuário opnserver</DialogTitle>
+            <DialogTitle>
+              {t('Change password for user opnserver', 'Alterar senha do usuário opnserver')}
+            </DialogTitle>
             <DialogContent>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '6px' }}>
                 <Text size={200}>
-                  Esta alteração será aplicada diretamente no Samba 4 AD DC assim que o domínio estiver provisionado.
+                  {t(
+                    'This change will be applied directly to Samba 4 AD DC once the domain is provisioned.',
+                    'Esta alteração será aplicada diretamente no Samba 4 AD DC assim que o domínio estiver provisionado.'
+                  )}
                 </Text>
                 {passwordError && (
                   <MessageBar intent="warning">
@@ -2227,19 +2270,22 @@ export function DesktopLayout() {
                 )}
                 <Input
                   type="password"
-                  placeholder="Senha atual"
+                  placeholder={t('Current password', 'Senha atual')}
                   value={currentPassword}
                   onChange={(_, d) => setCurrentPassword(d.value)}
                 />
                 <Input
                   type="password"
-                  placeholder="Nova senha (mín. 8 caracteres, maiúscula, minúscula e número)"
+                  placeholder={t(
+                    'New password (min. 8 chars, upper, lower, and number)',
+                    'Nova senha (mín. 8 caracteres, maiúscula, minúscula e número)'
+                  )}
                   value={newPassword}
                   onChange={(_, d) => setNewPassword(d.value)}
                 />
                 <Input
                   type="password"
-                  placeholder="Confirmar nova senha"
+                  placeholder={t('Confirm new password', 'Confirmar nova senha')}
                   value={confirmNewPassword}
                   onChange={(_, d) => setConfirmNewPassword(d.value)}
                 />
@@ -2250,72 +2296,59 @@ export function DesktopLayout() {
                 appearance="secondary"
                 onClick={() => setChangePasswordOpen(false)}
               >
-                Fechar
+                {t('Close', 'Fechar')}
               </Button>
               <Button
                 appearance="primary"
                 disabled={savingPassword}
                 onClick={() => void handleSubmitPasswordChange()}
               >
-                {savingPassword ? 'Salvando...' : 'Alterar senha'}
+                {savingPassword
+                  ? t('Saving...', 'Salvando...')
+                  : t('Change password', 'Alterar senha')}
               </Button>
             </DialogActions>
           </DialogBody>
         </DialogSurface>
       </Dialog>
 
-      <Dialog
+      <WindowsConfirmWindow
         open={confirmEmptyTrashOpen}
-        onOpenChange={(_event, data) => {
-          if (!data.open && !emptyingTrash) {
-            setConfirmEmptyTrashOpen(false);
-          }
+        title={t('Empty Recycle Bin', 'Esvaziar Lixeira')}
+        message={t(
+          'Are you sure you want to permanently delete all items from the Recycle Bin? This action cannot be undone.',
+          'Tem certeza que deseja esvaziar a Lixeira e excluir permanentemente todos os itens? Esta ação não pode ser revertida.'
+        )}
+        confirmLabel={
+          emptyingTrash
+            ? t('Emptying...', 'Esvaziando...')
+            : t('Yes', 'Sim')
+        }
+        cancelLabel={t('No', 'Não')}
+        busy={emptyingTrash}
+        onCancel={() => {
+          if (!emptyingTrash) setConfirmEmptyTrashOpen(false);
         }}
-      >
-        <DialogSurface onClick={(event) => event.stopPropagation()}>
-          <DialogBody>
-            <DialogTitle>Esvaziar Lixeira</DialogTitle>
-            <DialogContent>
-              Tem certeza que deseja esvaziar a Lixeira e excluir permanentemente
-              todos os itens? Esta ação não pode ser revertida.
-            </DialogContent>
-            <DialogActions>
-              <Button
-                appearance="secondary"
-                disabled={emptyingTrash}
-                onClick={() => setConfirmEmptyTrashOpen(false)}
-              >
-                Cancelar
-              </Button>
-              <Button
-                appearance="primary"
-                disabled={emptyingTrash}
-                onClick={() => {
-                  setEmptyingTrash(true);
-                  void emptyTrash()
-                    .then(() => {
-                      setTrashHasItems(false);
-                      setConfirmEmptyTrashOpen(false);
-                      window.dispatchEvent(
-                        new CustomEvent('opnserver:trash-changed', {
-                          detail: { count: 0 },
-                        })
-                      );
-                    })
-                    .catch(() => {
-                      setConfirmEmptyTrashOpen(false);
-                    })
-                    .finally(() => {
-                      setEmptyingTrash(false);
-                    });
-                }}
-              >
-                {emptyingTrash ? 'Esvaziando...' : 'Esvaziar Lixeira'}
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+        onConfirm={() => {
+          setEmptyingTrash(true);
+          void emptyTrash()
+            .then(() => {
+              setTrashHasItems(false);
+              setConfirmEmptyTrashOpen(false);
+              window.dispatchEvent(
+                new CustomEvent('opnserver:trash-changed', {
+                  detail: { count: 0 },
+                })
+              );
+            })
+            .catch(() => {
+              setConfirmEmptyTrashOpen(false);
+            })
+            .finally(() => {
+              setEmptyingTrash(false);
+            });
+        }}
+      />
 
       <footer
         ref={taskbarRef}
@@ -2341,13 +2374,13 @@ export function DesktopLayout() {
             className={`${styles.startButton} ${
               startMenuOpen ? styles.startButtonActive : ''
             }`}
-            aria-label="Abrir menu iniciar"
+            aria-label={t('Open Start menu', 'Abrir menu iniciar')}
             aria-expanded={startMenuOpen}
             onClick={() => setStartMenuOpen((prev) => !prev)}
           >
             <img
               src="/images/icons/icon-menu-opnserver.png"
-              alt="Iniciar"
+              alt={t('Start', 'Iniciar')}
               className={styles.taskbarIcon}
               draggable={false}
             />
@@ -2357,12 +2390,13 @@ export function DesktopLayout() {
             const isPinned = pinnedModules.includes(mod.id);
             const isOpen = openOrder.includes(mod.id);
             const isFocused = focusedWindowId === mod.id;
+            const modTitle = getModuleTitle(mod, language);
 
             const button = (
               <button
                 key={mod.id}
                 type="button"
-                title={mod.title}
+                title={modTitle}
                 aria-pressed={isFocused}
                 className={`${styles.taskbarAppButton} ${
                   isOpen ? styles.taskbarAppButtonOpen : ''
@@ -2381,7 +2415,7 @@ export function DesktopLayout() {
                 />
                 {isOpen && (
                   <Text size={200} weight={isFocused ? 'semibold' : 'regular'}>
-                    {mod.title}
+                    {modTitle}
                   </Text>
                 )}
               </button>
@@ -2400,7 +2434,7 @@ export function DesktopLayout() {
                       icon={<PinOff20Regular />}
                       onClick={() => unpinFromTaskbar(mod.id)}
                     >
-                      Desafixar da barra de tarefas
+                      {t('Unpin from taskbar', 'Desafixar da barra de tarefas')}
                     </MenuItem>
                   </MenuList>
                 </MenuPopover>
@@ -2410,7 +2444,7 @@ export function DesktopLayout() {
 
           {dragState?.overTaskbar && (
             <Text size={200} weight="semibold" className={styles.taskbarPinHint}>
-              Solte para fixar na barra
+              {t('Drop to pin to taskbar', 'Solte para fixar na barra')}
             </Text>
           )}
         </div>
@@ -2418,7 +2452,9 @@ export function DesktopLayout() {
         <div className={styles.taskbarRight}>
           <Tooltip
             content={
-              isFullscreen ? 'Sair da tela cheia' : 'Maximizar tela cheia'
+              isFullscreen
+                ? t('Exit full screen', 'Sair da tela cheia')
+                : t('Enter full screen', 'Maximizar tela cheia')
             }
             relationship="label"
           >
@@ -2427,7 +2463,9 @@ export function DesktopLayout() {
               className={styles.trayButton}
               style={{ color: '#475569' }}
               aria-label={
-                isFullscreen ? 'Sair da tela cheia' : 'Maximizar tela cheia'
+                isFullscreen
+                  ? t('Exit full screen', 'Sair da tela cheia')
+                  : t('Enter full screen', 'Maximizar tela cheia')
               }
               onClick={handleToggleFullscreen}
             >
@@ -2453,7 +2491,7 @@ export function DesktopLayout() {
                 >
                   <img
                     src="/images/icons/icon-rede-opnserver.svg"
-                    alt="Rede"
+                    alt={t('Network', 'Rede')}
                     className={styles.taskbarIcon}
                     draggable={false}
                   />
@@ -2466,13 +2504,13 @@ export function DesktopLayout() {
                   icon={<Settings20Regular />}
                   onClick={() => handleOpenModule('network')}
                 >
-                  Abrir configurações de rede
+                  {t('Open Network & Internet settings', 'Abrir configurações de rede')}
                 </MenuItem>
               </MenuList>
             </MenuPopover>
           </Menu>
 
-          <div className={styles.clock} aria-label="Data e hora do servidor">
+          <div className={styles.clock} aria-label={t('Server date and time', 'Data e hora do servidor')}>
             <span>{time}</span>
             <span>{day}</span>
           </div>

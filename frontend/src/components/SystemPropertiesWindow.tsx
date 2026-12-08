@@ -12,7 +12,9 @@ import {
   updateComputerDescription,
   updateSystemIdentity,
   type SystemInfoResponse,
+  type UiLanguage,
 } from '../services/systemService';
+import { useI18n } from '../i18n/I18nContext';
 
 interface SystemPropertiesWindowProps {
   open: boolean;
@@ -208,9 +210,11 @@ export function SystemPropertiesWindow({
   onSystemInfoChanged,
 }: SystemPropertiesWindowProps) {
   const styles = useStyles();
+  const { language, saveSystemLanguage, t } = useI18n();
   const [tab, setTab] = useState<
     'computer' | 'hardware' | 'advanced' | 'protection' | 'remote'
   >('computer');
+  const [draftLanguage, setDraftLanguage] = useState<UiLanguage>(language);
   const [descriptionInput, setDescriptionInput] = useState(
     info?.computerDescription ?? ''
   );
@@ -245,6 +249,7 @@ export function SystemPropertiesWindow({
   useEffect(() => {
     if (open) {
       setDraftWatermark(showWatermark);
+      setDraftLanguage(language);
       setDescriptionInput(info?.computerDescription ?? '');
       setComputerFeedback(null);
       setNewHostname(info?.hostname ?? '');
@@ -269,6 +274,7 @@ export function SystemPropertiesWindow({
   }, [
     open,
     showWatermark,
+    language,
     info?.hostname,
     info?.domainName,
     info?.computerDescription,
@@ -366,24 +372,34 @@ export function SystemPropertiesWindow({
   const hasDescriptionChanged =
     descriptionInput.trim() !== (info?.computerDescription ?? '').trim();
 
-  async function handleApply() {
+  async function handleApply(): Promise<boolean> {
     setSaving(true);
     setComputerFeedback(null);
     try {
       if (draftWatermark !== showWatermark) {
         await onSaveWatermark(draftWatermark);
       }
+      if (draftLanguage !== language) {
+        await saveSystemLanguage(username, draftLanguage);
+      }
       if (hasDescriptionChanged) {
         await updateComputerDescription(descriptionInput.trim());
         await onSystemInfoChanged?.();
-        setComputerFeedback('Descrição do computador atualizada.');
+        setComputerFeedback(
+          t('Computer description updated.', 'Descrição do computador atualizada.')
+        );
       }
+      return true;
     } catch (err) {
       setComputerFeedback(
         err instanceof Error
           ? err.message
-          : 'Não foi possível salvar a descrição do computador.'
+          : t(
+              'Unable to save system settings.',
+              'Não foi possível salvar as configurações do sistema.'
+            )
       );
+      return false;
     } finally {
       setSaving(false);
     }
@@ -392,7 +408,7 @@ export function SystemPropertiesWindow({
   return (
     <div
       role="dialog"
-      aria-label="Propriedades do Sistema"
+      aria-label={t('System Properties', 'Propriedades do Sistema')}
       className={styles.window}
       style={{ left: `${pos.x}px`, top: `${pos.y}px` }}
       onPointerDown={(e) => e.stopPropagation()}
@@ -410,11 +426,13 @@ export function SystemPropertiesWindow({
           });
         }}
       >
-        <span className={styles.titleText}>Propriedades do Sistema</span>
+        <span className={styles.titleText}>
+          {t('System Properties', 'Propriedades do Sistema')}
+        </span>
         <button
           type="button"
           className={styles.closeBtn}
-          aria-label="Fechar"
+          aria-label={t('Close', 'Fechar')}
           onPointerDown={(e) => e.stopPropagation()}
           onClick={onClose}
         >
@@ -426,11 +444,11 @@ export function SystemPropertiesWindow({
         <div className={styles.tabStrip}>
           {(
             [
-              ['computer', 'Nome do Computador'],
+              ['computer', t('Computer Name', 'Nome do Computador')],
               ['hardware', 'Hardware'],
-              ['advanced', 'Avançado'],
-              ['protection', 'Proteção do Sistema'],
-              ['remote', 'Remoto'],
+              ['advanced', t('Advanced', 'Avançado')],
+              ['protection', t('System Protection', 'Proteção do Sistema')],
+              ['remote', t('Remote', 'Remoto')],
             ] as const
           ).map(([key, label]) => {
             const active = tab === key;
@@ -451,8 +469,10 @@ export function SystemPropertiesWindow({
           {tab === 'computer' && (
             <>
               <span className={styles.fieldsetDesc}>
-                O OPNServer usa as informações a seguir para identificar este
-                computador na rede.
+                {t(
+                  'OPNServer uses the following information to identify this computer on the network.',
+                  'O OPNServer usa as informações a seguir para identificar este computador na rede.'
+                )}
               </span>
               <div
                 style={{
@@ -465,18 +485,18 @@ export function SystemPropertiesWindow({
                 }}
               >
                 <span className={styles.fieldsetDesc}>
-                  Descrição do computador:
+                  {t('Computer description:', 'Descrição do computador:')}
                 </span>
                 <Input
                   size="small"
                   value={descriptionInput}
                   maxLength={255}
-                  placeholder="Ex.: Servidor principal OPNServer"
+                  placeholder={t('e.g. Primary OPNServer', 'Ex.: Servidor principal OPNServer')}
                   onChange={(_, data) => setDescriptionInput(data.value)}
                 />
 
                 <span className={styles.fieldsetDesc}>
-                  Nome completo do computador:
+                  {t('Full computer name:', 'Nome completo do computador:')}
                 </span>
                 <Text size={200} weight="semibold">
                   {info?.fqdn ?? '—'}
@@ -484,8 +504,8 @@ export function SystemPropertiesWindow({
 
                 <span className={styles.fieldsetDesc}>
                   {(info?.domainName ?? 'WORKGROUP').toUpperCase() === 'WORKGROUP'
-                    ? 'Grupo de trabalho:'
-                    : 'Domínio:'}
+                    ? t('Workgroup:', 'Grupo de trabalho:')
+                    : t('Domain:', 'Domínio:')}
                 </span>
                 <Text size={200}>{info?.domainName ?? 'WORKGROUP'}</Text>
               </div>
@@ -508,8 +528,10 @@ export function SystemPropertiesWindow({
                 }}
               >
                 <span className={styles.fieldsetDesc} style={{ flex: 1 }}>
-                  Para renomear este computador ou alterar seu domínio ou grupo,
-                  clique em Alterar.
+                  {t(
+                    'To rename this computer or change its domain or workgroup, click Change.',
+                    'Para renomear este computador ou alterar seu domínio ou grupo, clique em Alterar.'
+                  )}
                 </span>
                 <button
                   type="button"
@@ -517,7 +539,7 @@ export function SystemPropertiesWindow({
                   style={{ minWidth: '82px' }}
                   onClick={() => setChangeIdentityOpen(true)}
                 >
-                  Alterar...
+                  {t('Change...', 'Alterar...')}
                 </button>
               </div>
             </>
@@ -525,19 +547,21 @@ export function SystemPropertiesWindow({
 
           {tab === 'hardware' && (
             <fieldset className={styles.fieldset}>
-              <legend className={styles.legend}>Recursos do Servidor</legend>
+              <legend className={styles.legend}>
+                {t('Server Hardware', 'Recursos do Servidor')}
+              </legend>
               <Text size={200}>
-                <strong>Processador:</strong> {info?.processor ?? '—'}
+                <strong>{t('Processor:', 'Processador:')}</strong> {info?.processor ?? '—'}
               </Text>
               <Text size={200}>
-                <strong>Memória RAM:</strong>{' '}
+                <strong>{t('Installed memory (RAM):', 'Memória RAM:')}</strong>{' '}
                 {info ? `${info.memoryTotalGb.toFixed(2)} GB` : '—'}
               </Text>
               <Text size={200}>
-                <strong>Armazenamento:</strong> {info?.storageSummary ?? '—'}
+                <strong>{t('Storage:', 'Armazenamento:')}</strong> {info?.storageSummary ?? '—'}
               </Text>
               <Text size={200}>
-                <strong>Arquitetura:</strong> {info?.architecture ?? '—'}
+                <strong>{t('System type:', 'Arquitetura:')}</strong> {info?.architecture ?? '—'}
               </Text>
             </fieldset>
           )}
@@ -545,18 +569,27 @@ export function SystemPropertiesWindow({
           {tab === 'advanced' && (
             <>
               <span className={styles.fieldsetDesc}>
-                Para tirar o máximo proveito destas alterações, é preciso ter
-                feito logon como administrador.
+                {t(
+                  'You must be logged on as an Administrator to make most of these changes.',
+                  'Para tirar o máximo proveito destas alterações, é preciso ter feito logon como administrador.'
+                )}
               </span>
 
               <fieldset className={styles.fieldset}>
-                <legend className={styles.legend}>Informação de Versão</legend>
+                <legend className={styles.legend}>
+                  {t('Version Information', 'Informação de Versão')}
+                </legend>
                 <span className={styles.fieldsetDesc}>
-                  Exibição da marca d&apos;água de build e informações da área de
-                  trabalho
+                  {t(
+                    'Desktop build watermark and system information display',
+                    "Exibição da marca d'água de build e informações da área de trabalho"
+                  )}
                 </span>
                 <Checkbox
-                  label="Exibir marca d'água na área de trabalho"
+                  label={t(
+                    'Show build watermark on desktop',
+                    "Exibir marca d'água na área de trabalho"
+                  )}
                   checked={draftWatermark}
                   onChange={(_e, data) =>
                     setDraftWatermark(Boolean(data.checked))
@@ -566,29 +599,66 @@ export function SystemPropertiesWindow({
 
               <fieldset className={styles.fieldset}>
                 <legend className={styles.legend}>
-                  Personalização do Perfil de Usuário
+                  {t('User Profiles & Display Language', 'Personalização do Perfil e Idioma')}
                 </legend>
                 <span className={styles.fieldsetDesc}>
-                  Configurações da área de trabalho relativas à entrada ({username})
+                  {t(
+                    `Desktop and language settings for ${username} (System timezone remains ${info?.timezone ?? 'America/Sao_Paulo'})`,
+                    `Configurações da área de trabalho e idioma (${username}) — Fuso mantido em ${info?.timezone ?? 'America/Sao_Paulo'}`
+                  )}
                 </span>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    marginTop: '4px',
+                  }}
+                >
+                  <label
+                    htmlFor="opn-system-language"
+                    className={styles.fieldsetDesc}
+                    style={{ minWidth: '110px' }}
+                  >
+                    {t('Display language:', 'Idioma do sistema:')}
+                  </label>
+                  <select
+                    id="opn-system-language"
+                    value={draftLanguage}
+                    onChange={(e) => setDraftLanguage(e.target.value as UiLanguage)}
+                    style={{
+                      flex: 1,
+                      height: '26px',
+                      fontSize: '12px',
+                      padding: '2px 6px',
+                      border: '1px solid #8e8f8f',
+                      borderRadius: '2px',
+                      backgroundColor: '#ffffff',
+                      color: '#111827',
+                    }}
+                  >
+                    <option value="en-US">English (United States)</option>
+                    <option value="pt-BR">Português (Brasil)</option>
+                  </select>
+                </div>
                 <div className={styles.winBtnRow}>
                   <button
                     type="button"
                     className={styles.winBtn}
                     onClick={onOpenPersonalization}
                   >
-                    Configurações...
+                    {t('Settings...', 'Configurações...')}
                   </button>
                 </div>
               </fieldset>
 
               <fieldset className={styles.fieldset}>
                 <legend className={styles.legend}>
-                  Inicialização e Recuperação
+                  {t('Startup and Recovery', 'Inicialização e Recuperação')}
                 </legend>
                 <span className={styles.fieldsetDesc}>
-                  Fuso: {info?.timezone ?? 'America/Sao_Paulo'} | NTP:{' '}
-                  {info?.ntpEnabled ? 'Ativo' : 'Inativo'}
+                  {t('Timezone:', 'Fuso:')} {info?.timezone ?? 'America/Sao_Paulo'} | NTP:{' '}
+                  {info?.ntpEnabled ? t('Enabled', 'Ativo') : t('Disabled', 'Inativo')}
                 </span>
               </fieldset>
             </>
@@ -596,20 +666,28 @@ export function SystemPropertiesWindow({
 
           {tab === 'protection' && (
             <fieldset className={styles.fieldset}>
-              <legend className={styles.legend}>Backups e Rollback</legend>
+              <legend className={styles.legend}>
+                {t('Backups and Rollback', 'Backups e Rollback')}
+              </legend>
               <span className={styles.fieldsetDesc}>
-                Backups automáticos salvos em <code>/var/www/backups/</code> pelo{' '}
-                <code>update.sh</code> e restauráveis via <code>rollback.sh</code>.
+                {t(
+                  'Automatic pre-update backups are saved in /var/www/backups/ by update.sh and can be restored via rollback.sh.',
+                  'Backups automáticos salvos em /var/www/backups/ pelo update.sh e restauráveis via rollback.sh.'
+                )}
               </span>
             </fieldset>
           )}
 
           {tab === 'remote' && (
             <fieldset className={styles.fieldset}>
-              <legend className={styles.legend}>Acesso Remoto Web</legend>
+              <legend className={styles.legend}>
+                {t('Remote Web Access', 'Acesso Remoto Web')}
+              </legend>
               <span className={styles.fieldsetDesc}>
-                Painel HTTPS via Nginx na porta <strong>8001</strong> com API
-                FastAPI isolada em loopback (<code>127.0.0.1:8000</code>).
+                {t(
+                  'HTTPS management panel via Nginx on port 8001 with FastAPI isolated on loopback (127.0.0.1:8000).',
+                  'Painel HTTPS via Nginx na porta 8001 com API FastAPI isolada em loopback (127.0.0.1:8000).'
+                )}
               </span>
             </fieldset>
           )}
@@ -621,8 +699,10 @@ export function SystemPropertiesWindow({
             className={`${styles.footerBtn} ${styles.footerBtnPrimary}`}
             disabled={saving}
             onClick={async () => {
-              await handleApply();
-              onClose();
+              const ok = await handleApply();
+              if (ok) {
+                onClose();
+              }
             }}
           >
             OK
@@ -633,15 +713,20 @@ export function SystemPropertiesWindow({
             disabled={saving}
             onClick={onClose}
           >
-            Cancelar
+            {t('Cancel', 'Cancelar')}
           </button>
           <button
             type="button"
             className={styles.footerBtn}
-            disabled={saving || (draftWatermark === showWatermark && !hasDescriptionChanged)}
+            disabled={
+              saving ||
+              (draftWatermark === showWatermark &&
+                draftLanguage === language &&
+                !hasDescriptionChanged)
+            }
             onClick={() => void handleApply()}
           >
-            Aplicar
+            {t('Apply', 'Aplicar')}
           </button>
         </div>
       </div>
@@ -649,7 +734,7 @@ export function SystemPropertiesWindow({
       {changeIdentityOpen && (
         <div
           role="dialog"
-          aria-label="Alterações de Nome/Domínio do Computador"
+          aria-label={t('Computer Name/Domain Changes', 'Alterações de Nome/Domínio do Computador')}
           className={styles.window}
           style={{
             width: '340px',
@@ -673,12 +758,12 @@ export function SystemPropertiesWindow({
             }}
           >
             <span className={styles.titleText}>
-              Alterações de Nome/Domínio do Computador
+              {t('Computer Name/Domain Changes', 'Alterações de Nome/Domínio do Computador')}
             </span>
             <button
               type="button"
               className={styles.closeBtn}
-              aria-label="Fechar"
+              aria-label={t('Close', 'Fechar')}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={() => setChangeIdentityOpen(false)}
             >
@@ -696,8 +781,10 @@ export function SystemPropertiesWindow({
             }}
           >
             <span className={styles.fieldsetDesc}>
-              Você pode alterar o nome e a associação deste computador. As
-              alterações podem afetar o acesso a recursos de rede.
+              {t(
+                'You can change the name and the membership of this computer. Changes may affect access to network resources.',
+                'Você pode alterar o nome e a associação deste computador. As alterações podem afetar o acesso a recursos de rede.'
+              )}
             </span>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -705,7 +792,7 @@ export function SystemPropertiesWindow({
                 htmlFor="opn-computer-name"
                 className={styles.fieldsetDesc}
               >
-                Nome do computador:
+                {t('Computer name:', 'Nome do computador:')}
               </label>
               <Input
                 id="opn-computer-name"
@@ -717,7 +804,7 @@ export function SystemPropertiesWindow({
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
               <span className={styles.fieldsetDesc}>
-                Nome completo do computador:
+                {t('Full computer name:', 'Nome completo do computador:')}
               </span>
               <span className={styles.fieldsetDesc} style={{ fontWeight: 600 }}>
                 {newHostname.trim() || info?.hostname || 'opnserver'}
@@ -728,7 +815,7 @@ export function SystemPropertiesWindow({
             </div>
 
             <fieldset className={styles.fieldset}>
-              <legend className={styles.legend}>Membro de</legend>
+              <legend className={styles.legend}>{t('Member of', 'Membro de')}</legend>
 
               <label
                 style={{
@@ -745,7 +832,7 @@ export function SystemPropertiesWindow({
                   checked={membershipType === 'domain'}
                   onChange={() => setMembershipType('domain')}
                 />
-                <span>Domínio:</span>
+                <span>{t('Domain:', 'Domínio:')}</span>
               </label>
               <div style={{ paddingLeft: '20px' }}>
                 <Input
@@ -754,7 +841,7 @@ export function SystemPropertiesWindow({
                   disabled={membershipType !== 'domain'}
                   value={domainNameInput}
                   onChange={(_, data) => setDomainNameInput(data.value)}
-                  placeholder="Ex.: empresa.local"
+                  placeholder={t('e.g. corp.local', 'Ex.: empresa.local')}
                 />
               </div>
 
@@ -774,7 +861,7 @@ export function SystemPropertiesWindow({
                   checked={membershipType === 'workgroup'}
                   onChange={() => setMembershipType('workgroup')}
                 />
-                <span>Grupo de trabalho:</span>
+                <span>{t('Workgroup:', 'Grupo de trabalho:')}</span>
               </label>
               <div style={{ paddingLeft: '20px' }}>
                 <Input
@@ -812,7 +899,7 @@ export function SystemPropertiesWindow({
                   setChangeIdentityOpen(false);
                 }}
               >
-                Cancelar
+                {t('Cancel', 'Cancelar')}
               </button>
             </div>
           </div>

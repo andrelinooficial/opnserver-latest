@@ -19,6 +19,7 @@ import {
   QuestionCircle20Regular,
 } from '@fluentui/react-icons';
 import { fetchAdOverview } from '../../services/adService';
+import { useI18n } from '../../i18n/I18nContext';
 
 type GpoNodeId =
   | 'root'
@@ -311,6 +312,7 @@ function GpmPolicyIcon() {
 
 export function GroupPolicyView() {
   const styles = useStyles();
+  const { t } = useI18n();
   const [domainName, setDomainName] = useState('opnserver.local');
   const [selectedNode, setSelectedNode] = useState<GpoNodeId>('root');
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
@@ -368,11 +370,11 @@ export function GroupPolicyView() {
   const getHeadingTitle = () => {
     switch (selectedNode) {
       case 'root':
-        return 'Gerenciamento de Política de Grupo';
+        return t('Group Policy Management', 'Gerenciamento de Política de Grupo');
       case 'forest':
-        return `Floresta: ${domainName}`;
+        return `${t('Forest', 'Floresta')}: ${domainName}`;
       case 'domains':
-        return 'Domínios';
+        return t('Domains', 'Domínios');
       case 'domain':
         return domainName;
       case 'gpo-default-domain':
@@ -382,17 +384,17 @@ export function GroupPolicyView() {
       case 'gpo-default-dc':
         return 'Default Domain Controllers Policy';
       case 'gpos-folder':
-        return 'Objetos de Política de Grupo';
+        return t('Group Policy Objects', 'Objetos de Política de Grupo');
       case 'wmi-filters':
-        return 'Filtros WMI';
+        return t('WMI Filters', 'Filtros WMI');
       case 'starter-gpos':
-        return 'GPOs de Início';
+        return t('Starter GPOs', 'GPOs de Início');
       case 'sites':
         return 'Sites';
       case 'modeling':
-        return 'Modelagem da Política de Grupo';
+        return t('Group Policy Modeling', 'Modelagem da Política de Grupo');
       case 'results':
-        return 'Resultados da Política de Grupo';
+        return t('Group Policy Results', 'Resultados da Política de Grupo');
     }
   };
 
@@ -402,29 +404,69 @@ export function GroupPolicyView() {
         {
           key: 'forest-row',
           icon: <GpmForestIcon />,
-          name: `Floresta: ${domainName}`,
-          extra: 'Floresta do Active Directory',
+          name: `${t('Forest', 'Floresta')}: ${domainName}`,
+          extra: t('Active Directory Forest', 'Floresta do Active Directory'),
         },
       ];
     }
     if (selectedNode === 'forest') {
       return [
-        { key: 'domains', icon: <GpmFolderIcon />, name: 'Domínios', extra: 'Contêiner de domínios' },
-        { key: 'sites', icon: <GpmFolderIcon badge="site" />, name: 'Sites', extra: 'Sites do Active Directory' },
-        { key: 'modeling', icon: <GpmRootIcon />, name: 'Modelagem da Política de Grupo', extra: 'Simulação RSoP' },
-        { key: 'results', icon: <GpmRootIcon />, name: 'Resultados da Política de Grupo', extra: 'Resultados aplicados' },
+        {
+          key: 'domains',
+          icon: <GpmFolderIcon />,
+          name: t('Domains', 'Domínios'),
+          extra: t('Domains container', 'Contêiner de domínios'),
+        },
+        {
+          key: 'sites',
+          icon: <GpmFolderIcon badge="site" />,
+          name: 'Sites',
+          extra: t('Active Directory Sites', 'Sites do Active Directory'),
+        },
+        {
+          key: 'modeling',
+          icon: <GpmRootIcon />,
+          name: t('Group Policy Modeling', 'Modelagem da Política de Grupo'),
+          extra: t('RSoP Simulation', 'Simulação RSoP'),
+        },
+        {
+          key: 'results',
+          icon: <GpmRootIcon />,
+          name: t('Group Policy Results', 'Resultados da Política de Grupo'),
+          extra: t('Applied results', 'Resultados aplicados'),
+        },
       ];
     }
     if (selectedNode === 'domains') {
       return [
-        { key: 'domain', icon: <GpmForestIcon />, name: domainName, extra: 'Domínio Samba 4 AD DC' },
+        {
+          key: 'domain',
+          icon: <GpmForestIcon />,
+          name: domainName,
+          extra: t('Samba 4 AD DC Domain', 'Domínio Samba 4 AD DC'),
+        },
       ];
     }
     if (selectedNode === 'domain') {
       return [
-        { key: 'gpo-ddp', icon: <GpmPolicyIcon />, name: 'Default Domain Policy', extra: 'GPO vinculada (Habilitado)' },
-        { key: 'ou-dc', icon: <GpmFolderIcon badge="ou" />, name: 'Domain Controllers', extra: 'Unidade Organizacional' },
-        { key: 'gpos', icon: <GpmFolderIcon />, name: 'Objetos de Política de Grupo', extra: 'Repositório de GPOs' },
+        {
+          key: 'gpo-ddp',
+          icon: <GpmPolicyIcon />,
+          name: 'Default Domain Policy',
+          extra: t('Linked GPO (Enabled)', 'GPO vinculada (Habilitado)'),
+        },
+        {
+          key: 'ou-dc',
+          icon: <GpmFolderIcon badge="ou" />,
+          name: 'Domain Controllers',
+          extra: t('Organizational Unit', 'Unidade Organizacional'),
+        },
+        {
+          key: 'gpos',
+          icon: <GpmFolderIcon />,
+          name: t('Group Policy Objects', 'Objetos de Política de Grupo'),
+          extra: t('GPOs repository', 'Repositório de GPOs'),
+        },
       ];
     }
     if (selectedNode === 'ou-domain-controllers') {
@@ -433,14 +475,24 @@ export function GroupPolicyView() {
           key: 'gpo-ddcp',
           icon: <GpmPolicyIcon />,
           name: 'Default Domain Controllers Policy',
-          extra: 'GPO vinculada (Habilitado)',
+          extra: t('Linked GPO (Enabled)', 'GPO vinculada (Habilitado)'),
         },
       ];
     }
     if (selectedNode === 'gpos-folder') {
       return [
-        { key: 'gpo-ddp', icon: <GpmPolicyIcon />, name: 'Default Domain Policy', extra: 'Ativo' },
-        { key: 'gpo-ddcp', icon: <GpmPolicyIcon />, name: 'Default Domain Controllers Policy', extra: 'Ativo' },
+        {
+          key: 'gpo-ddp',
+          icon: <GpmPolicyIcon />,
+          name: 'Default Domain Policy',
+          extra: t('Enabled', 'Ativo'),
+        },
+        {
+          key: 'gpo-ddcp',
+          icon: <GpmPolicyIcon />,
+          name: 'Default Domain Controllers Policy',
+          extra: t('Enabled', 'Ativo'),
+        },
       ];
     }
     return [];
@@ -455,25 +507,31 @@ export function GroupPolicyView() {
         <Menu>
           <MenuTrigger disableButtonEnhancement>
             <Button appearance="subtle" className={styles.menuBarBtn}>
-              Arquivo
+              {t('File', 'Arquivo')}
             </Button>
           </MenuTrigger>
           <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
-              <MenuItem onClick={() => selectTreeNode('root')}>Atualizar console</MenuItem>
+              <MenuItem onClick={() => selectTreeNode('root')}>
+                {t('Refresh console', 'Atualizar console')}
+              </MenuItem>
             </MenuList>
           </MenuPopover>
         </Menu>
         <Menu>
           <MenuTrigger disableButtonEnhancement>
             <Button appearance="subtle" className={styles.menuBarBtn}>
-              Ação
+              {t('Action', 'Ação')}
             </Button>
           </MenuTrigger>
           <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
-              <MenuItem disabled>Novo Objeto de Política de Grupo...</MenuItem>
-              <MenuItem disabled>Vincular um GPO Existente...</MenuItem>
+              <MenuItem disabled>
+                {t('New Group Policy Object...', 'Novo Objeto de Política de Grupo...')}
+              </MenuItem>
+              <MenuItem disabled>
+                {t('Link an Existing GPO...', 'Vincular um GPO Existente...')}
+              </MenuItem>
             </MenuList>
           </MenuPopover>
         </Menu>
@@ -482,13 +540,13 @@ export function GroupPolicyView() {
           className={styles.menuBarBtn}
           onClick={() => setTreeVisible((prev) => !prev)}
         >
-          Exibir
+          {t('View', 'Exibir')}
         </Button>
         <Button appearance="subtle" className={styles.menuBarBtn}>
-          Janela
+          {t('Window', 'Janela')}
         </Button>
         <Button appearance="subtle" className={styles.menuBarBtn}>
-          Ajuda
+          {t('Help', 'Ajuda')}
         </Button>
       </div>
 
@@ -499,7 +557,7 @@ export function GroupPolicyView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<ArrowLeft20Regular style={{ color: '#2563EB' }} />}
-          aria-label="Voltar"
+          aria-label={t('Back', 'Voltar')}
           onClick={() => selectTreeNode('root')}
         />
         <Button
@@ -507,7 +565,7 @@ export function GroupPolicyView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<ArrowRight20Regular />}
-          aria-label="Avançar"
+          aria-label={t('Forward', 'Avançar')}
           disabled
         />
         <Divider vertical style={{ height: '18px', margin: '0 3px' }} />
@@ -516,8 +574,8 @@ export function GroupPolicyView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<PanelLeft20Regular style={{ color: '#2563EB' }} />}
-          title="Mostrar/Ocultar árvore do console"
-          aria-label="Mostrar/Ocultar árvore"
+          title={t('Show/Hide console tree', 'Mostrar/Ocultar árvore do console')}
+          aria-label={t('Show/Hide tree', 'Mostrar/Ocultar árvore')}
           onClick={() => setTreeVisible((prev) => !prev)}
         />
         <Button
@@ -525,8 +583,8 @@ export function GroupPolicyView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<ArrowClockwise20Regular style={{ color: '#16A34A' }} />}
-          title="Atualizar"
-          aria-label="Atualizar"
+          title={t('Refresh', 'Atualizar')}
+          aria-label={t('Refresh', 'Atualizar')}
           onClick={() => selectTreeNode(selectedNode)}
         />
         <Divider vertical style={{ height: '18px', margin: '0 3px' }} />
@@ -535,8 +593,8 @@ export function GroupPolicyView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<QuestionCircle20Regular style={{ color: '#2563EB' }} />}
-          title="Ajuda"
-          aria-label="Ajuda"
+          title={t('Help', 'Ajuda')}
+          aria-label={t('Help', 'Ajuda')}
         />
       </div>
 
@@ -553,7 +611,7 @@ export function GroupPolicyView() {
                 onClick={() => selectTreeNode('root')}
               >
                 <GpmRootIcon />
-                <span>Gerenciamento de Política de Grupo</span>
+                <span>{t('Group Policy Management', 'Gerenciamento de Política de Grupo')}</span>
               </button>
 
               {/* Floresta */}
@@ -572,7 +630,7 @@ export function GroupPolicyView() {
                   {forestExpanded ? <ChevronDown16Regular /> : <ChevronRight16Regular />}
                 </span>
                 <GpmForestIcon />
-                <span>Floresta: {domainName}</span>
+                <span>{t('Forest', 'Floresta')}: {domainName}</span>
               </button>
 
               {forestExpanded && (
@@ -593,7 +651,7 @@ export function GroupPolicyView() {
                       {domainsExpanded ? <ChevronDown16Regular /> : <ChevronRight16Regular />}
                     </span>
                     <GpmFolderIcon />
-                    <span>Domínios</span>
+                    <span>{t('Domains', 'Domínios')}</span>
                   </button>
 
                   {domainsExpanded && (
@@ -679,7 +737,7 @@ export function GroupPolicyView() {
                               {gposExpanded ? <ChevronDown16Regular /> : <ChevronRight16Regular />}
                             </span>
                             <GpmFolderIcon />
-                            <span>Objetos de Política de Grupo</span>
+                            <span>{t('Group Policy Objects', 'Objetos de Política de Grupo')}</span>
                           </button>
 
                           {gposExpanded && (
@@ -723,7 +781,7 @@ export function GroupPolicyView() {
                               <ChevronRight16Regular />
                             </span>
                             <GpmFolderIcon badge="wmi" />
-                            <span>Filtros WMI</span>
+                            <span>{t('WMI Filters', 'Filtros WMI')}</span>
                           </button>
 
                           <button
@@ -738,7 +796,7 @@ export function GroupPolicyView() {
                               <ChevronRight16Regular />
                             </span>
                             <GpmFolderIcon badge="starter" />
-                            <span>GPOs de Início</span>
+                            <span>{t('Starter GPOs', 'GPOs de Início')}</span>
                           </button>
                         </>
                       )}
@@ -771,7 +829,7 @@ export function GroupPolicyView() {
                     onClick={() => selectTreeNode('modeling')}
                   >
                     <GpmRootIcon />
-                    <span>Modelagem da Política de Grupo</span>
+                    <span>{t('Group Policy Modeling', 'Modelagem da Política de Grupo')}</span>
                   </button>
 
                   <button
@@ -783,7 +841,7 @@ export function GroupPolicyView() {
                     onClick={() => selectTreeNode('results')}
                   >
                     <GpmRootIcon />
-                    <span>Resultados da Política de Grupo</span>
+                    <span>{t('Group Policy Results', 'Resultados da Política de Grupo')}</span>
                   </button>
                 </>
               )}
@@ -815,7 +873,7 @@ export function GroupPolicyView() {
                   }`}
                   onClick={() => setActiveTab('scope')}
                 >
-                  Escopo
+                  {t('Scope', 'Escopo')}
                 </button>
                 <button
                   type="button"
@@ -824,7 +882,7 @@ export function GroupPolicyView() {
                   }`}
                   onClick={() => setActiveTab('details')}
                 >
-                  Detalhes
+                  {t('Details', 'Detalhes')}
                 </button>
                 <button
                   type="button"
@@ -833,7 +891,7 @@ export function GroupPolicyView() {
                   }`}
                   onClick={() => setActiveTab('settings')}
                 >
-                  Configurações
+                  {t('Settings', 'Configurações')}
                 </button>
                 <button
                   type="button"
@@ -842,7 +900,7 @@ export function GroupPolicyView() {
                   }`}
                   onClick={() => setActiveTab('delegation')}
                 >
-                  Delegação
+                  {t('Delegation', 'Delegação')}
                 </button>
               </>
             ) : (
@@ -850,7 +908,7 @@ export function GroupPolicyView() {
                 type="button"
                 className={`${styles.tabBtn} ${styles.tabBtnActive}`}
               >
-                Conteúdo
+                {t('Contents', 'Conteúdo')}
               </button>
             )}
           </div>
@@ -861,10 +919,10 @@ export function GroupPolicyView() {
                 <thead>
                   <tr>
                     <th className={styles.mmcTh} style={{ width: '48%' }}>
-                      Nome
+                      {t('Name', 'Nome')}
                     </th>
                     <th className={styles.mmcTh} style={{ width: '52%' }}>
-                      Descrição
+                      {t('Description', 'Descrição')}
                     </th>
                   </tr>
                 </thead>
@@ -892,7 +950,10 @@ export function GroupPolicyView() {
                         colSpan={2}
                         style={{ padding: '10px 12px', color: '#6B7280', fontSize: '12px' }}
                       >
-                        Nenhum item exibido neste contêiner. A integração com GPOs do Samba 4 AD DC será conectada nas próximas etapas.
+                        {t(
+                          'No items displayed in this container. Samba 4 AD DC GPO integration will be connected in the next steps.',
+                          'Nenhum item exibido neste contêiner. A integração com GPOs do Samba 4 AD DC será conectada nas próximas etapas.'
+                        )}
                       </td>
                     </tr>
                   )}
@@ -901,19 +962,34 @@ export function GroupPolicyView() {
             ) : (
               <div className={styles.detailsBody}>
                 <strong>{getHeadingTitle()}</strong>
-                <span>Domínio: {domainName}</span>
+                <span>{t('Domain', 'Domínio')}: {domainName}</span>
                 <span>
-                  Aba atual:{' '}
+                  {t('Current tab', 'Aba atual')}:{' '}
                   {activeTab === 'scope'
-                    ? 'Escopo (Links e Filtragem de Segurança)'
+                    ? t(
+                        'Scope (Links and Security Filtering)',
+                        'Escopo (Links e Filtragem de Segurança)'
+                      )
                     : activeTab === 'details'
-                      ? 'Detalhes (Status, Versão e Proprietário)'
+                      ? t(
+                          'Details (Status, Version, and Owner)',
+                          'Detalhes (Status, Versão e Proprietário)'
+                        )
                       : activeTab === 'settings'
-                        ? 'Configurações (Políticas de Computador e Usuário)'
-                        : 'Delegação (Permissões do GPO)'}
+                        ? t(
+                            'Settings (Computer and User Policies)',
+                            'Configurações (Políticas de Computador e Usuário)'
+                          )
+                        : t(
+                            'Delegation (GPO Permissions)',
+                            'Delegação (Permissões do GPO)'
+                          )}
                 </span>
                 <span style={{ color: '#6B7280' }}>
-                  Leitura e edição real de GPOs via <code>samba-tool gpo</code> será integrada na próxima etapa.
+                  {t(
+                    'Reading and editing GPOs via samba-tool gpo will be integrated in the next step.',
+                    'Leitura e edição real de GPOs via samba-tool gpo será integrada na próxima etapa.'
+                  )}
                 </span>
               </div>
             )}
@@ -922,8 +998,14 @@ export function GroupPolicyView() {
       </div>
 
       <div className={styles.statusBar}>
-        <span>{isGpoSelected ? 'GPO selecionado' : `${rows.length} objeto(s)`}</span>
-        <span>Gerenciamento de Política de Grupo • {domainName}</span>
+        <span>
+          {isGpoSelected
+            ? t('GPO selected', 'GPO selecionado')
+            : `${rows.length} ${rows.length === 1 ? t('object', 'objeto') : t('objects', 'objetos')}`}
+        </span>
+        <span>
+          {t('Group Policy Management', 'Gerenciamento de Política de Grupo')} • {domainName}
+        </span>
       </div>
     </div>
   );

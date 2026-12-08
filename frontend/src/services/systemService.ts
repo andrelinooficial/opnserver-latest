@@ -17,6 +17,7 @@ export interface SystemInfoResponse {
 }
 
 export type StartMenuStyle = 'standard' | 'minimal';
+export type UiLanguage = 'en-US' | 'pt-BR';
 
 export interface AppearanceResponse {
   lockWallpaperUrl: string;
@@ -25,6 +26,7 @@ export interface AppearanceResponse {
   startMenuStyle?: StartMenuStyle;
   avatarUrl?: string;
   adminAvatarUrl?: string;
+  language?: UiLanguage;
 }
 
 export interface UserPreferencesResponse {
@@ -94,6 +96,16 @@ export function updateWatermarkSetting(
     {
       method: 'PUT',
       body: JSON.stringify({ showWatermark }),
+    }
+  );
+}
+
+export function updateLanguageSetting(username: string, language: UiLanguage) {
+  return apiRequest<{ language: UiLanguage }>(
+    `/system/appearance/language?username=${encodeURIComponent(username)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ language }),
     }
   );
 }

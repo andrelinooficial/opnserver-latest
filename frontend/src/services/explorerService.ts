@@ -87,11 +87,60 @@ export function fetchUserFolder(folder: UserFolderKey, username?: string) {
   return apiRequest<UserFolderResponse>(`/explorer/user-folder?${params.toString()}`);
 }
 
+export interface TransferJobStatus {
+  jobId: string;
+  operation: ExplorerClipboardOperation;
+  status: 'running' | 'paused' | 'completed' | 'cancelled' | 'error';
+  percent: number;
+  totalBytes: number;
+  copiedBytes: number;
+  totalItems: number;
+  totalFiles: number;
+  completedFiles: number;
+  currentItemName: string;
+  sourceDirName: string;
+  destinationDirName: string;
+  destinationDir: string;
+  speedBytesPerSec: number;
+  etaSeconds: number;
+  error: string | null;
+}
+
 export function pasteExplorerEntries(payload: ExplorerPasteRequest) {
   return apiRequest<ExplorerPasteResponse>('/explorer/paste', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export function startExplorerTransfer(payload: ExplorerPasteRequest) {
+  return apiRequest<{ jobId: string; totalBytes: number; totalItems: number }>(
+    '/explorer/paste/start',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export function fetchTransferStatus(jobId: string) {
+  return apiRequest<TransferJobStatus>(
+    `/explorer/paste/status/${encodeURIComponent(jobId)}`
+  );
+}
+
+export function togglePauseTransfer(jobId: string) {
+  return apiRequest<TransferJobStatus>(
+    `/explorer/paste/pause/${encodeURIComponent(jobId)}`,
+    { method: 'POST' }
+  );
+}
+
+export function cancelTransfer(jobId: string) {
+  return apiRequest<TransferJobStatus>(
+    `/explorer/paste/cancel/${encodeURIComponent(jobId)}`,
+    { method: 'POST' }
+  );
 }
 
 export function fetchFileServerOverview() {

@@ -43,6 +43,7 @@ import {
   type LinuxServiceItem,
   type SystemdServiceAction,
 } from '../../services/systemdService';
+import { useI18n } from '../../i18n/I18nContext';
 
 type ViewTab = 'extended' | 'standard';
 
@@ -288,6 +289,7 @@ const useStyles = makeStyles({
 
 export function ServicesView() {
   const styles = useStyles();
+  const { t } = useI18n();
   const [services, setServices] = useState<LinuxServiceItem[]>([]);
   const [selectedUnit, setSelectedUnit] = useState<string | null>(null);
   const [viewTab, setViewTab] = useState<ViewTab>('extended');
@@ -408,12 +410,12 @@ export function ServicesView() {
       {/* Barra de Menus MMC */}
       <div className={styles.menuBar}>
         <Button appearance="subtle" size="small" className={styles.menuBarBtn}>
-          Arquivo
+          {t('File', 'Arquivo')}
         </Button>
         <Menu>
           <MenuTrigger disableButtonEnhancement>
             <Button appearance="subtle" size="small" className={styles.menuBarBtn}>
-              Ação
+              {t('Action', 'Ação')}
             </Button>
           </MenuTrigger>
           <MenuPopover className="opn-mmc-menu-popover">
@@ -422,57 +424,57 @@ export function ServicesView() {
                 disabled={!selectedService || isRunning || actionBusy}
                 onClick={() => void handleServiceAction('start')}
               >
-                Iniciar
+                {t('Start', 'Iniciar')}
               </MenuItem>
               <MenuItem
                 disabled={!selectedService || !isRunning || actionBusy}
                 onClick={() => void handleServiceAction('stop')}
               >
-                Parar
+                {t('Stop', 'Parar')}
               </MenuItem>
               <MenuItem
                 disabled={!selectedService || actionBusy}
                 onClick={() => void handleServiceAction('restart')}
               >
-                Reiniciar
+                {t('Restart', 'Reiniciar')}
               </MenuItem>
               <MenuItem
                 disabled={!selectedService || actionBusy}
                 onClick={() => void handleServiceAction('enable')}
               >
-                Habilitar inicialização automática
+                {t('Enable automatic startup', 'Habilitar inicialização automática')}
               </MenuItem>
               <MenuItem
                 disabled={!selectedService || actionBusy}
                 onClick={() => void handleServiceAction('disable')}
               >
-                Desabilitar inicialização automática
+                {t('Disable automatic startup', 'Desabilitar inicialização automática')}
               </MenuItem>
               <MenuItem
                 disabled={!selectedService}
                 onClick={() => void openProperties()}
               >
-                Propriedades
+                {t('Properties', 'Propriedades')}
               </MenuItem>
-              <MenuItem onClick={() => void loadServices()}>Atualizar</MenuItem>
+              <MenuItem onClick={() => void loadServices()}>{t('Refresh', 'Atualizar')}</MenuItem>
             </MenuList>
           </MenuPopover>
         </Menu>
         <Menu>
           <MenuTrigger disableButtonEnhancement>
             <Button appearance="subtle" size="small" className={styles.menuBarBtn}>
-              Exibir
+              {t('View', 'Exibir')}
             </Button>
           </MenuTrigger>
           <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
-              <MenuItem onClick={() => setViewTab('extended')}>Estendido</MenuItem>
-              <MenuItem onClick={() => setViewTab('standard')}>Padrão</MenuItem>
+              <MenuItem onClick={() => setViewTab('extended')}>{t('Extended', 'Estendido')}</MenuItem>
+              <MenuItem onClick={() => setViewTab('standard')}>{t('Standard', 'Padrão')}</MenuItem>
             </MenuList>
           </MenuPopover>
         </Menu>
         <Button appearance="subtle" size="small" className={styles.menuBarBtn}>
-          Ajuda
+          {t('Help', 'Ajuda')}
         </Button>
       </div>
 
@@ -483,8 +485,8 @@ export function ServicesView() {
             size="small"
             appearance="subtle"
             icon={loading ? <Spinner size="tiny" /> : <ArrowClockwise20Regular />}
-            aria-label="Atualizar"
-            title="Atualizar lista de serviços systemd"
+            aria-label={t('Refresh', 'Atualizar')}
+            title={t('Refresh systemd services list', 'Atualizar lista de serviços systemd')}
             onClick={() => void loadServices()}
           />
           <Divider vertical style={{ height: '20px', margin: '0 2px' }} />
@@ -493,30 +495,30 @@ export function ServicesView() {
             appearance="subtle"
             icon={<Play20Regular style={{ color: '#107C10' }} />}
             disabled={!selectedService || isRunning || actionBusy}
-            title="Iniciar serviço"
+            title={t('Start service', 'Iniciar serviço')}
             onClick={() => void handleServiceAction('start')}
           >
-            Iniciar
+            {t('Start', 'Iniciar')}
           </Button>
           <Button
             size="small"
             appearance="subtle"
             icon={<Stop20Regular style={{ color: '#C42B1C' }} />}
             disabled={!selectedService || !isRunning || actionBusy}
-            title="Parar serviço"
+            title={t('Stop service', 'Parar serviço')}
             onClick={() => void handleServiceAction('stop')}
           >
-            Parar
+            {t('Stop', 'Parar')}
           </Button>
           <Button
             size="small"
             appearance="subtle"
             icon={<ArrowClockwise20Regular style={{ color: '#0078D4' }} />}
             disabled={!selectedService || actionBusy}
-            title="Reiniciar serviço"
+            title={t('Restart service', 'Reiniciar serviço')}
             onClick={() => void handleServiceAction('restart')}
           >
-            Reiniciar
+            {t('Restart', 'Reiniciar')}
           </Button>
           <Divider vertical style={{ height: '20px', margin: '0 2px' }} />
           <Button
@@ -524,17 +526,17 @@ export function ServicesView() {
             appearance="subtle"
             icon={<Info20Regular />}
             disabled={!selectedService}
-            title="Propriedades do serviço"
+            title={t('Service properties', 'Propriedades do serviço')}
             onClick={() => void openProperties()}
           >
-            Propriedades
+            {t('Properties', 'Propriedades')}
           </Button>
         </div>
 
         <Input
           size="small"
           contentBefore={<Search20Regular />}
-          placeholder="Filtrar serviços systemd..."
+          placeholder={t('Filter systemd services...', 'Filtrar serviços systemd...')}
           value={search}
           onChange={(_, data) => setSearch(data.value)}
           style={{ width: '230px' }}
@@ -546,7 +548,7 @@ export function ServicesView() {
         <aside className={styles.leftTree}>
           <button type="button" className={styles.treeItem}>
             <Settings20Regular style={{ color: '#0078D4', flexShrink: 0 }} />
-            <Text size={200}>Serviços (local)</Text>
+            <Text size={200}>{t('Services (Local)', 'Serviços (local)')}</Text>
           </button>
         </aside>
 
@@ -554,7 +556,7 @@ export function ServicesView() {
           <div className={styles.mmcHeader}>
             <Settings16Regular style={{ color: '#0078D4' }} />
             <Text size={200} weight="semibold">
-              Serviços (local)
+              {t('Services (Local)', 'Serviços (local)')}
             </Text>
           </div>
 
@@ -643,11 +645,11 @@ export function ServicesView() {
                 <Table size="small" aria-label="Serviços Linux systemd">
                   <TableHeader>
                     <TableRow>
-                      <TableHeaderCell>Nome</TableHeaderCell>
-                      <TableHeaderCell>Descrição</TableHeaderCell>
-                      <TableHeaderCell>Status</TableHeaderCell>
-                      <TableHeaderCell>Tipo de Inicialização</TableHeaderCell>
-                      <TableHeaderCell>Fazer Logon como</TableHeaderCell>
+                      <TableHeaderCell>{t('Name', 'Nome')}</TableHeaderCell>
+                      <TableHeaderCell>{t('Description', 'Descrição')}</TableHeaderCell>
+                      <TableHeaderCell>{t('Status', 'Status')}</TableHeaderCell>
+                      <TableHeaderCell>{t('Startup Type', 'Tipo de Inicialização')}</TableHeaderCell>
+                      <TableHeaderCell>{t('Log On As', 'Fazer Logon como')}</TableHeaderCell>
                     </TableRow>
                   </TableHeader>
                   <TableBody>

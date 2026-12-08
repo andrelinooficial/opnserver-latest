@@ -34,6 +34,8 @@ import {
 import { ModuleIcon } from './ModuleIcon';
 import {
   OPN_MODULES,
+  getModuleDescription,
+  getModuleTitle,
   getModulesByCategory,
   type OpnModuleCategory,
   type OpnModuleDefinition,
@@ -43,6 +45,7 @@ import {
   fetchAppearanceSettings,
   type StartMenuStyle,
 } from '../services/systemService';
+import { useI18n } from '../i18n/I18nContext';
 
 interface StartMenuProps {
   menuRef?: React.RefObject<HTMLDivElement>;
@@ -273,10 +276,11 @@ const useStyles = makeStyles({
 const MINIMAL_CATEGORY_SECTIONS: Array<{
   category: OpnModuleCategory;
   label: string;
+  labelEn: string;
 }> = [
-  { category: 'core', label: 'Módulos Principais' },
-  { category: 'system-program', label: 'Recursos do Sistema' },
-  { category: 'infra-support', label: 'Sistema & Suporte' },
+  { category: 'core', label: 'Módulos Principais', labelEn: 'Core Server Roles' },
+  { category: 'system-program', label: 'Recursos do Sistema', labelEn: 'System Tools' },
+  { category: 'infra-support', label: 'Sistema & Suporte', labelEn: 'Administration & Support' },
 ];
 
 const RECOMMENDED_IDS: OpnModuleId[] = [
@@ -299,6 +303,7 @@ export function StartMenu({
   onPowerAction,
 }: StartMenuProps) {
   const styles = useStyles();
+  const { language, t } = useI18n();
   const [search, setSearch] = useState('');
   const [showAllApps, setShowAllApps] = useState(false);
   const [pendingPowerAction, setPendingPowerAction] = useState<
@@ -335,17 +340,17 @@ export function StartMenu({
 
   const filteredModules = useMemo(() => {
     const base = [...OPN_MODULES].sort((a, b) =>
-      a.title.localeCompare(b.title, 'pt-BR')
+      getModuleTitle(a, language).localeCompare(getModuleTitle(b, language), language)
     );
     if (!query) {
       return base;
     }
     return base.filter(
       (mod) =>
-        mod.title.toLowerCase().includes(query) ||
-        mod.description.toLowerCase().includes(query)
+        getModuleTitle(mod, language).toLowerCase().includes(query) ||
+        getModuleDescription(mod, language).toLowerCase().includes(query)
     );
-  }, [query]);
+  }, [query, language]);
 
   const recommendedModules = useMemo(
     () =>
@@ -370,8 +375,8 @@ export function StartMenu({
               onClick={() => onSendToDesktop(mod.id)}
             >
               {isOnDesktop
-                ? 'Já está na área de trabalho'
-                : 'Enviar para a área de trabalho'}
+                ? t('Already on desktop', 'Já está na área de trabalho')
+                : t('Send to desktop', 'Enviar para a área de trabalho')}
             </MenuItem>
             <MenuItem
               icon={<Pin20Regular />}
@@ -379,8 +384,8 @@ export function StartMenu({
               onClick={() => onPinToTaskbar(mod.id)}
             >
               {isPinned
-                ? 'Já fixado na barra de tarefas'
-                : 'Fixar na barra de tarefas'}
+                ? t('Already pinned to taskbar', 'Já fixado na barra de tarefas')
+                : t('Pin to taskbar', 'Fixar na barra de tarefas')}
             </MenuItem>
           </MenuList>
         </MenuPopover>
@@ -398,7 +403,7 @@ export function StartMenu({
         isMinimal && styles.containerMinimal
       )}
       role="menu"
-      aria-label="Menu Iniciar OPNServer"
+      aria-label={t('OPNServer Start Menu', 'Menu Iniciar OPNServer')}
       onClick={(event) => event.stopPropagation()}
     >
       <div
@@ -411,7 +416,11 @@ export function StartMenu({
           className={styles.searchInput}
           appearance="outline"
           contentBefore={<Search20Regular />}
-          placeholder={isMinimal ? 'Filtrar módulos...' : 'Digite aqui para pesquisar'}
+          placeholder={
+            isMinimal
+              ? t('Filter modules...', 'Filtrar módulos...')
+              : t('Type here to search', 'Digite aqui para pesquisar')
+          }
           value={search}
           onChange={(_, data) => setSearch(data.value)}
           autoFocus
@@ -426,8 +435,8 @@ export function StartMenu({
               const items = getModulesByCategory(section.category).filter(
                 (mod) =>
                   !isSearching ||
-                  mod.title.toLowerCase().includes(query) ||
-                  mod.description.toLowerCase().includes(query)
+                  getModuleTitle(mod, language).toLowerCase().includes(query) ||
+                  getModuleDescription(mod, language).toLowerCase().includes(query)
               );
               if (items.length === 0) {
                 return null;
@@ -435,7 +444,7 @@ export function StartMenu({
               return (
                 <div key={section.category} className={styles.minimalCategoryGroup}>
                   <span className={styles.minimalCategoryLabel}>
-                    {section.label}
+                    {language === 'pt-BR' ? section.label : section.labelEn}
                   </span>
                   {items.map((mod) =>
                     wrapWithContextMenu(
@@ -448,7 +457,7 @@ export function StartMenu({
                       >
                         <ModuleIcon module={mod} size={20} />
                         <Text size={200} weight="medium">
-                          {mod.title}
+                          {getModuleTitle(mod, language)}
                         </Text>
                       </button>
                     )
@@ -465,7 +474,7 @@ export function StartMenu({
                   color: tokens.colorNeutralForeground3,
                 }}
               >
-                Nenhum módulo encontrado.
+                {t('No modules found.', 'Nenhum módulo encontrado.')}
               </Text>
             )}
           </div>
@@ -473,7 +482,9 @@ export function StartMenu({
           <>
             <div className={styles.sectionHeader}>
               <Text weight="semibold" size={300}>
-                {isSearching ? 'Resultados' : 'Todos os aplicativos'}
+                {isSearching
+                  ? t('Results', 'Resultados')
+                  : t('All apps', 'Todos os aplicativos')}
               </Text>
               {!isSearching && (
                 <Button
@@ -482,7 +493,7 @@ export function StartMenu({
                   icon={<ChevronLeft16Regular />}
                   onClick={() => setShowAllApps(false)}
                 >
-                  Voltar
+                  {t('Back', 'Voltar')}
                 </Button>
               )}
             </div>
@@ -500,10 +511,10 @@ export function StartMenu({
                     <ModuleIcon module={mod} size={24} />
                     <div className={styles.recommendedText}>
                       <Text weight="semibold" size={200}>
-                        {mod.title}
+                        {getModuleTitle(mod, language)}
                       </Text>
                       <Text size={100} className={styles.recommendedDesc}>
-                        {mod.description}
+                        {getModuleDescription(mod, language)}
                       </Text>
                     </div>
                   </button>
@@ -518,7 +529,7 @@ export function StartMenu({
                     color: tokens.colorNeutralForeground3,
                   }}
                 >
-                  Nenhum módulo encontrado.
+                  {t('No modules found.', 'Nenhum módulo encontrado.')}
                 </Text>
               )}
             </div>
@@ -527,7 +538,7 @@ export function StartMenu({
           <>
             <div className={styles.sectionHeader}>
               <Text weight="semibold" size={300}>
-                Fixados
+                {t('Pinned', 'Fixados')}
               </Text>
               <Button
                 size="small"
@@ -536,7 +547,7 @@ export function StartMenu({
                 iconPosition="after"
                 onClick={() => setShowAllApps(true)}
               >
-                Todos os aplicativos
+                {t('All apps', 'Todos os aplicativos')}
               </Button>
             </div>
 
@@ -551,7 +562,7 @@ export function StartMenu({
                     onClick={() => onSelectModule(mod.id)}
                   >
                     <ModuleIcon module={mod} size={36} />
-                    <span className={styles.tileLabel}>{mod.title}</span>
+                    <span className={styles.tileLabel}>{getModuleTitle(mod, language)}</span>
                   </button>
                 )
               )}
@@ -559,7 +570,7 @@ export function StartMenu({
 
             <div className={styles.sectionHeader}>
               <Text weight="semibold" size={300}>
-                Acesso rápido
+                {t('Quick access', 'Acesso rápido')}
               </Text>
             </div>
 
@@ -576,10 +587,10 @@ export function StartMenu({
                     <ModuleIcon module={mod} size={24} />
                     <div className={styles.recommendedText}>
                       <Text weight="semibold" size={200}>
-                        {mod.title}
+                        {getModuleTitle(mod, language)}
                       </Text>
                       <Text size={100} className={styles.recommendedDesc}>
-                        {mod.description}
+                        {getModuleDescription(mod, language)}
                       </Text>
                     </div>
                   </button>
@@ -596,7 +607,7 @@ export function StartMenu({
             <button
               type="button"
               className={styles.profileButton}
-              aria-label="Opções do usuário"
+              aria-label={t('User options', 'Opções do usuário')}
             >
               <Avatar
                 name={displayUsername}
@@ -615,13 +626,13 @@ export function StartMenu({
                 icon={<PersonSwap20Regular />}
                 onClick={() => onSwitchUser?.()}
               >
-                Trocar usuário
+                {t('Switch user', 'Trocar usuário')}
               </MenuItem>
               <MenuItem
                 icon={<SignOut20Regular />}
                 onClick={() => onSwitchUser?.()}
               >
-                Sair da sessão
+                {t('Sign out', 'Sair da sessão')}
               </MenuItem>
             </MenuList>
           </MenuPopover>
@@ -631,8 +642,8 @@ export function StartMenu({
           <button
             type="button"
             className={styles.powerButton}
-            aria-label="Configurações do sistema"
-            title="Configurações do sistema"
+            aria-label={t('System settings', 'Configurações do sistema')}
+            title={t('System settings', 'Configurações do sistema')}
             onClick={() => onSelectModule('system')}
           >
             <Settings20Regular />
@@ -643,8 +654,8 @@ export function StartMenu({
               <button
                 type="button"
                 className={styles.powerButton}
-                aria-label="Opções de energia do servidor"
-                title="Desligar ou reiniciar servidor"
+                aria-label={t('Power options', 'Opções de energia do servidor')}
+                title={t('Shut down or restart server', 'Desligar ou reiniciar servidor')}
               >
                 <Power20Regular />
               </button>
@@ -655,13 +666,13 @@ export function StartMenu({
                   icon={<ArrowClockwise20Regular />}
                   onClick={() => setPendingPowerAction('restart')}
                 >
-                  Reiniciar servidor
+                  {t('Restart server', 'Reiniciar servidor')}
                 </MenuItem>
                 <MenuItem
                   icon={<Power20Regular />}
                   onClick={() => setPendingPowerAction('shutdown')}
                 >
-                  Desligar servidor
+                  {t('Shut down server', 'Desligar servidor')}
                 </MenuItem>
               </MenuList>
             </MenuPopover>
@@ -681,20 +692,26 @@ export function StartMenu({
           <DialogBody>
             <DialogTitle>
               {pendingPowerAction === 'shutdown'
-                ? 'Confirmar desligamento do servidor'
-                : 'Confirmar reinicialização do servidor'}
+                ? t('Confirm server shutdown', 'Confirmar desligamento do servidor')
+                : t('Confirm server restart', 'Confirmar reinicialização do servidor')}
             </DialogTitle>
             <DialogContent>
               {pendingPowerAction === 'shutdown'
-                ? 'Esta operação encerrará os serviços do OPNServer e desligará o servidor Ubuntu Server 26.04.'
-                : 'Esta operação reiniciará o servidor Ubuntu Server 26.04 e interromperá temporariamente os serviços.'}
+                ? t(
+                    'This operation will stop OPNServer services and shut down Ubuntu Server 26.04.',
+                    'Esta operação encerrará os serviços do OPNServer e desligará o servidor Ubuntu Server 26.04.'
+                  )
+                : t(
+                    'This operation will restart Ubuntu Server 26.04 and temporarily interrupt services.',
+                    'Esta operação reiniciará o servidor Ubuntu Server 26.04 e interromperá temporariamente os serviços.'
+                  )}
             </DialogContent>
             <DialogActions>
               <Button
                 appearance="secondary"
                 onClick={() => setPendingPowerAction(null)}
               >
-                Cancelar
+                {t('Cancel', 'Cancelar')}
               </Button>
               <Button
                 appearance="primary"
@@ -705,7 +722,7 @@ export function StartMenu({
                   setPendingPowerAction(null);
                 }}
               >
-                Confirmar
+                {t('Confirm', 'Confirmar')}
               </Button>
             </DialogActions>
           </DialogBody>

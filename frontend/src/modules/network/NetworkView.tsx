@@ -33,12 +33,15 @@ import {
   type NetworkInterfaceItem,
   type PreparedIpv4Summary,
 } from '../../services/networkService';
+import { useI18n } from '../../i18n/I18nContext';
 
 interface ProtocolItem {
   id: string;
   label: string;
+  labelEn: string;
   checked: boolean;
   description: string;
+  descriptionEn: string;
   configurable?: boolean;
   disabled?: boolean;
 }
@@ -47,34 +50,46 @@ const DEFAULT_PROTOCOLS: ProtocolItem[] = [
   {
     id: 'nested-virt',
     label: 'Virtualização de Rede Aninhada',
+    labelEn: 'Nested Network Virtualization',
     checked: false,
     disabled: true,
     description:
       'Permite encaminhamento de pacotes de rede virtualizados entre interfaces virtuais e adaptadores físicos.',
+    descriptionEn:
+      'Enables virtualized network packet forwarding between virtual interfaces and physical adapters.',
   },
   {
     id: 'ipv4',
     label: 'Protocolo IP Versão 4 (TCP/IPv4)',
+    labelEn: 'Internet Protocol Version 4 (TCP/IPv4)',
     checked: true,
     configurable: true,
     description:
       'Protocolo de Controle de Transmissão/IP. Protocolo padrão de rede de longa distância que possibilita a comunicação entre diversas redes interconectadas.',
+    descriptionEn:
+      'Transmission Control Protocol/Internet Protocol. The default wide area network protocol that provides communication across diverse interconnected networks.',
   },
   {
     id: 'ipv6',
     label: 'Protocolo IP Versão 6 (TCP/IPv6)',
+    labelEn: 'Internet Protocol Version 6 (TCP/IPv6)',
     checked: false,
     disabled: true,
     description:
       'Protocolo de Internet versão 6 que fornece endereçamento estendido e roteamento moderno na rede.',
+    descriptionEn:
+      'Internet Protocol version 6 providing extended addressing and modern network routing.',
   },
   {
     id: 'lldp',
     label: 'Driver de Protocolo LLDP',
+    labelEn: 'Microsoft LLDP Protocol Driver',
     checked: false,
     disabled: true,
     description:
       'Link Layer Discovery Protocol para descoberta de dispositivos e switches conectados na rede local.',
+    descriptionEn:
+      'Link Layer Discovery Protocol for discovering devices and switches connected to the local network.',
   },
 ];
 
@@ -688,6 +703,7 @@ export function NetworkView() {
   const [ipv4DialogOpen, setIpv4DialogOpen] = useState(false);
   const [ipv4Tab, setIpv4Tab] = useState<'general' | 'alternate'>('general');
   const [topDialog, setTopDialog] = useState<'adapter' | 'ipv4' | 'confirm' | 'prepare'>('ipv4');
+  const { language, t } = useI18n();
   const [preparedPlan, setPreparedPlan] = useState<{
     prepareToken: string;
     remainingSeconds: number;
@@ -1055,7 +1071,7 @@ export function NetworkView() {
             size="small"
             appearance="subtle"
             icon={loading ? <Spinner size="tiny" /> : <ArrowClockwise20Regular />}
-            aria-label="Atualizar interfaces"
+            aria-label={t('Refresh adapters', 'Atualizar interfaces')}
             onClick={() => void loadInterfaces()}
           />
         </div>
@@ -1063,11 +1079,14 @@ export function NetworkView() {
         <div className={styles.addressBar}>
           <img
             src="/images/icons/icon-rede-opnserver.png"
-            alt="Rede"
+            alt={t('Network', 'Rede')}
             style={{ width: '16px', height: '16px' }}
           />
           <Text size={200}>
-            Painel de Controle &gt; Rede e Internet &gt; Conexões de Rede
+            {t(
+              'Control Panel > Network and Internet > Network Connections',
+              'Painel de Controle > Rede e Internet > Conexões de Rede'
+            )}
           </Text>
         </div>
       </div>
@@ -1085,11 +1104,14 @@ export function NetworkView() {
             }
           }}
         >
-          Propriedades
+          {t('Properties', 'Propriedades')}
         </Button>
 
         <Text size={100} style={{ color: tokens.colorNeutralForeground3 }}>
-          Clique com o botão direito em uma interface e selecione Propriedades
+          {t(
+            'Right-click a network adapter and select Properties',
+            'Clique com o botão direito em uma interface e selecione Propriedades'
+          )}
         </Text>
       </div>
 
@@ -1133,8 +1155,8 @@ export function NetworkView() {
                       <span className={styles.adapterTitle}>{iface.name}</span>
                       <span className={styles.subText}>
                         {iface.connected
-                          ? iface.ipAddress || 'Conectado'
-                          : 'Não conectado'}
+                          ? iface.ipAddress || t('Connected', 'Conectado')
+                          : t('Not connected', 'Não conectado')}
                       </span>
                       <span className={styles.subText}>
                         {iface.driver || iface.macAddress}
@@ -1148,13 +1170,13 @@ export function NetworkView() {
                       icon={<Settings20Regular />}
                       onClick={() => openAdapterProperties(iface)}
                     >
-                      Propriedades
+                      {t('Properties', 'Propriedades')}
                     </MenuItem>
                     <MenuItem
                       icon={<ArrowClockwise20Regular />}
                       onClick={() => void loadInterfaces()}
                     >
-                      Atualizar
+                      {t('Refresh', 'Atualizar')}
                     </MenuItem>
                   </MenuList>
                 </MenuPopover>
@@ -1164,10 +1186,13 @@ export function NetworkView() {
         ) : (
           <div className={styles.emptyState}>
             <Text weight="semibold" size={200}>
-              Nenhuma interface de rede Linux carregada
+              {t('No Linux network interfaces loaded', 'Nenhuma interface de rede Linux carregada')}
             </Text>
             <Text size={200}>
-              As interfaces reais do Ubuntu Server 26.04 (ex.: eth0, ens33) serão listadas aqui via `/api/network/interfaces`.
+              {t(
+                'Ubuntu Server 26.04 interfaces (e.g. eth0, ens33) will be listed here via /api/network/interfaces.',
+                'As interfaces reais do Ubuntu Server 26.04 (ex.: eth0, ens33) serão listadas aqui via /api/network/interfaces.'
+              )}
             </Text>
           </div>
         )}
@@ -1176,7 +1201,7 @@ export function NetworkView() {
       {/* JANELA 1: Propriedades de <interface> (arrastável, sem escurecer o fundo) */}
       <DraggableWinWindow
         open={adapterPropsTarget !== null}
-        title={`Propriedades de ${adapterPropsTarget?.name ?? ''}`}
+        title={`${adapterPropsTarget?.name ?? ''} ${t('Properties', 'Propriedades')}`}
         icon={<WinProtocolIcon active />}
         zIndex={topDialog === 'adapter' ? 1260 : 1240}
         initialOffset={-18}
@@ -1195,7 +1220,7 @@ export function NetworkView() {
                 }`}
                 onClick={() => setAdapterTab('network')}
               >
-                Rede
+                {t('Networking', 'Rede')}
               </button>
               <button
                 type="button"
@@ -1204,13 +1229,15 @@ export function NetworkView() {
                 }`}
                 onClick={() => setAdapterTab('sharing')}
               >
-                Compartilhamento
+                {t('Sharing', 'Compartilhamento')}
               </button>
             </div>
 
             {adapterTab === 'network' ? (
               <div className={styles.winTabPanel}>
-                <span className={styles.winLabel}>Conectar-se usando:</span>
+                <span className={styles.winLabel}>
+                  {t('Connect using:', 'Conectar-se usando:')}
+                </span>
 
                 <div className={styles.winNicBox}>
                   <WinProtocolIcon active />
@@ -1225,12 +1252,12 @@ export function NetworkView() {
                     className={styles.winBtn}
                     onClick={() => openIpv4Properties()}
                   >
-                    Configurar...
+                    {t('Configure...', 'Configurar...')}
                   </button>
                 </div>
 
                 <span className={styles.winLabel}>
-                  Esta conexão utiliza os seguintes itens:
+                  {t('This connection uses the following items:', 'Esta conexão utiliza os seguintes itens:')}
                 </span>
 
                 <div className={styles.winProtocolList}>
@@ -1272,7 +1299,7 @@ export function NetworkView() {
                           }}
                         />
                         <WinProtocolIcon active={proto.checked && !isDisabled} />
-                        <span>{proto.label}</span>
+                        <span>{language === 'pt-BR' ? proto.label : proto.labelEn}</span>
                       </div>
                     );
                   })}
@@ -1280,10 +1307,10 @@ export function NetworkView() {
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
                   <button type="button" className={styles.winBtn} disabled>
-                    Instalar...
+                    {t('Install...', 'Instalar...')}
                   </button>
                   <button type="button" className={styles.winBtn} disabled>
-                    Desinstalar
+                    {t('Uninstall', 'Desinstalar')}
                   </button>
                   <button
                     type="button"
@@ -1291,14 +1318,16 @@ export function NetworkView() {
                     disabled={!selectedProtocol.configurable}
                     onClick={() => openIpv4Properties()}
                   >
-                    Propriedades
+                    {t('Properties', 'Propriedades')}
                   </button>
                 </div>
 
                 <fieldset className={styles.winFieldset}>
-                  <legend className={styles.winLegend}>Descrição</legend>
+                  <legend className={styles.winLegend}>{t('Description', 'Descrição')}</legend>
                   <span className={styles.winLabel}>
-                    {selectedProtocol.description}
+                    {language === 'pt-BR'
+                      ? selectedProtocol.description
+                      : selectedProtocol.descriptionEn}
                   </span>
                 </fieldset>
               </div>
@@ -1336,7 +1365,7 @@ export function NetworkView() {
                 className={styles.winBtn}
                 onClick={() => setAdapterPropsTarget(null)}
               >
-                Cancelar
+                {t('Cancel', 'Cancelar')}
               </button>
             </div>
           </div>
@@ -1345,7 +1374,10 @@ export function NetworkView() {
       {/* JANELA 2: Propriedades de Protocolo IP Versão 4 (TCP/IPv4) (arrastável, sem escurecer o fundo) */}
       <DraggableWinWindow
         open={ipv4DialogOpen}
-        title="Propriedades de Protocolo IP Versão 4 (TCP/IPv4)"
+        title={t(
+          'Internet Protocol Version 4 (TCP/IPv4) Properties',
+          'Propriedades de Protocolo IP Versão 4 (TCP/IPv4)'
+        )}
         zIndex={topDialog === 'ipv4' ? 1260 : 1240}
         initialOffset={18}
         onFocus={() => setTopDialog('ipv4')}
@@ -1360,7 +1392,7 @@ export function NetworkView() {
                 }`}
                 onClick={() => setIpv4Tab('general')}
               >
-                Geral
+                {t('General', 'Geral')}
               </button>
               <button
                 type="button"
@@ -1369,17 +1401,17 @@ export function NetworkView() {
                 }`}
                 onClick={() => setIpv4Tab('alternate')}
               >
-                Configuração alternativa
+                {t('Alternate Configuration', 'Configuração alternativa')}
               </button>
             </div>
 
             {ipv4Tab === 'general' ? (
               <div className={styles.winTabPanel}>
                 <span className={styles.winLabel}>
-                  As configurações IP podem ser atribuídas automaticamente se a
-                  rede oferecer suporte a esse recurso. Caso contrário, você
-                  precisa solicitar ao administrador de rede as configurações IP
-                  adequadas.
+                  {t(
+                    'You can get IP settings assigned automatically if your network supports this capability. Otherwise, you need to ask your network administrator for the appropriate IP settings.',
+                    'As configurações IP podem ser atribuídas automaticamente se a rede oferecer suporte a esse recurso. Caso contrário, você precisa solicitar ao administrador de rede as configurações IP adequadas.'
+                  )}
                 </span>
 
                 <label
@@ -1392,7 +1424,7 @@ export function NetworkView() {
                     onChange={() => setIpMode('dhcp')}
                   />
                   <span className={styles.winLabel}>
-                    Obter um endereço IP automaticamente
+                    {t('Obtain an IP address automatically', 'Obter um endereço IP automaticamente')}
                   </span>
                 </label>
 
@@ -1407,7 +1439,7 @@ export function NetworkView() {
                         setDnsAuto(false);
                       }}
                     />
-                    <span>Usar o seguinte endereço IP:</span>
+                    <span>{t('Use the following IP address:', 'Usar o seguinte endereço IP:')}</span>
                   </legend>
 
                   <div className={styles.winIpRow}>
@@ -1415,7 +1447,7 @@ export function NetworkView() {
                       className={styles.winLabel}
                       style={{ color: ipMode !== 'static' ? '#6B7280' : '#111827' }}
                     >
-                      Endereço IP:
+                      {t('IP address:', 'Endereço IP:')}
                     </span>
                     <WinIpv4OctetInput
                       value={ipAddress}
@@ -1428,7 +1460,7 @@ export function NetworkView() {
                       className={styles.winLabel}
                       style={{ color: ipMode !== 'static' ? '#6B7280' : '#111827' }}
                     >
-                      Máscara de sub-rede:
+                      {t('Subnet mask:', 'Máscara de sub-rede:')}
                     </span>
                     <WinIpv4OctetInput
                       value={subnetMask}
@@ -1441,7 +1473,7 @@ export function NetworkView() {
                       className={styles.winLabel}
                       style={{ color: ipMode !== 'static' ? '#6B7280' : '#111827' }}
                     >
-                      Gateway padrão:
+                      {t('Default gateway:', 'Gateway padrão:')}
                     </span>
                     <WinIpv4OctetInput
                       value={gateway}
@@ -1465,7 +1497,10 @@ export function NetworkView() {
                     className={styles.winLabel}
                     style={{ color: ipMode === 'static' ? '#6B7280' : '#111827' }}
                   >
-                    Obter o endereço dos servidores DNS automaticamente
+                    {t(
+                      'Obtain DNS server address automatically',
+                      'Obter o endereço dos servidores DNS automaticamente'
+                    )}
                   </span>
                 </label>
 
@@ -1477,7 +1512,12 @@ export function NetworkView() {
                       checked={!dnsAuto}
                       onChange={() => setDnsAuto(false)}
                     />
-                    <span>Usar os seguintes endereços de servidor DNS:</span>
+                    <span>
+                      {t(
+                        'Use the following DNS server addresses:',
+                        'Usar os seguintes endereços de servidor DNS:'
+                      )}
+                    </span>
                   </legend>
 
                   <div className={styles.winIpRow}>
@@ -1485,7 +1525,7 @@ export function NetworkView() {
                       className={styles.winLabel}
                       style={{ color: dnsAuto ? '#6B7280' : '#111827' }}
                     >
-                      Servidor DNS preferencial:
+                      {t('Preferred DNS server:', 'Servidor DNS preferencial:')}
                     </span>
                     <WinIpv4OctetInput
                       value={dnsPrimary}
@@ -1498,7 +1538,7 @@ export function NetworkView() {
                       className={styles.winLabel}
                       style={{ color: dnsAuto ? '#6B7280' : '#111827' }}
                     >
-                      Servidor DNS alternativo:
+                      {t('Alternate DNS server:', 'Servidor DNS alternativo:')}
                     </span>
                     <WinIpv4OctetInput
                       value={dnsSecondary}
@@ -1533,19 +1573,21 @@ export function NetworkView() {
                       disabled
                     />
                     <span className={styles.winLabel}>
-                      Validar configurações na saída
+                      {t('Validate settings upon exit', 'Validar configurações na saída')}
                     </span>
                   </label>
                   <button type="button" className={styles.winBtn} disabled>
-                    Avançado...
+                    {t('Advanced...', 'Avançado...')}
                   </button>
                 </div>
               </div>
             ) : (
               <div className={styles.winTabPanel}>
                 <span className={styles.winLabel}>
-                  Caso o servidor não consiga obter endereço via DHCP, o OPNServer
-                  mantém rollback automático de segurança na interface{' '}
+                  {t(
+                    'If this server cannot obtain an IP address via DHCP, OPNServer validates connectivity before applying changes to',
+                    'Caso o servidor não consiga obter endereço via DHCP, o OPNServer valida a conectividade antes de aplicar alterações em'
+                  )}{' '}
                   <strong>{adapterPropsTarget?.name}</strong>.
                 </span>
               </div>
@@ -1562,14 +1604,14 @@ export function NetworkView() {
                 disabled={saving}
                 onClick={() => void handleSaveIpv4()}
               >
-                {saving ? 'Aplicando...' : 'OK'}
+                {saving ? t('Validating...', 'Validando...') : 'OK'}
               </button>
               <button
                 type="button"
                 className={styles.winBtn}
                 onClick={() => setIpv4DialogOpen(false)}
               >
-                Cancelar
+                {t('Cancel', 'Cancelar')}
               </button>
             </div>
           </div>
@@ -1578,7 +1620,7 @@ export function NetworkView() {
       {/* JANELA DE ERRO (estilo caixa de diálogo clássica do Windows) */}
       <DraggableWinWindow
         open={Boolean(ipv4Error)}
-        title="Propriedades de TCP/IPv4 — Erro"
+        title={t('Internet Protocol Version 4 (TCP/IPv4) — Error', 'Propriedades de TCP/IPv4 — Erro')}
         zIndex={1320}
         initialOffset={36}
         onFocus={() => undefined}
@@ -1607,7 +1649,7 @@ export function NetworkView() {
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
               <span style={{ fontSize: '13px', fontWeight: 600, color: '#111827' }}>
-                Configuração de rede inválida
+                {t('Invalid network configuration', 'Configuração de rede inválida')}
               </span>
               <span className={styles.winLabel} style={{ lineHeight: 1.45 }}>
                 {ipv4Error}
@@ -1630,7 +1672,7 @@ export function NetworkView() {
       {/* JANELA 3A: Validação concluída — Confirmação prévia de 60s antes de aplicar */}
       <DraggableWinWindow
         open={Boolean(preparedPlan)}
-        title="Validar e aplicar configuração de rede"
+        title={t('Validate and Apply Network Settings', 'Validar e aplicar configuração de rede')}
         zIndex={topDialog === 'prepare' ? 1290 : 1235}
         initialOffset={20}
         onFocus={() => setTopDialog('prepare')}
@@ -1663,8 +1705,11 @@ export function NetworkView() {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: '300px' }}>
               <span style={{ fontSize: '13px', fontWeight: 600, color: '#111827' }}>
                 {preparedPlan?.redirectingTo
-                  ? 'Configuração aplicada! Redirecionando...'
-                  : 'Teste de rede aprovado! Deseja aplicar esta configuração?'}
+                  ? t('Settings applied! Redirecting...', 'Configuração aplicada! Redirecionando...')
+                  : t(
+                      'Network validation passed! Do you want to apply these settings?',
+                      'Teste de rede aprovado! Deseja aplicar esta configuração?'
+                    )}
               </span>
               <div
                 style={{
@@ -1677,39 +1722,49 @@ export function NetworkView() {
                 }}
               >
                 <div>
-                  <strong>Interface:</strong> {preparedPlan?.summary.interface}
+                  <strong>{t('Adapter:', 'Interface:')}</strong> {preparedPlan?.summary.interface}
                 </div>
                 <div>
-                  <strong>Modo:</strong>{' '}
-                  {preparedPlan?.summary.mode === 'static' ? 'IP Fixo (Estático)' : 'DHCP Automático'}
+                  <strong>{t('Mode:', 'Modo:')}</strong>{' '}
+                  {preparedPlan?.summary.mode === 'static'
+                    ? t('Static IP (Manual)', 'IP Fixo (Estático)')
+                    : t('Obtain IP automatically (DHCP)', 'DHCP Automático')}
                 </div>
                 {preparedPlan?.summary.mode === 'static' && (
                   <>
                     <div>
-                      <strong>IPv4:</strong> {preparedPlan.summary.ipAddress} /{' '}
-                      {preparedPlan.summary.subnetMask}
+                      <strong>{t('IPv4 Address:', 'IPv4:')}</strong>{' '}
+                      {preparedPlan.summary.ipAddress} / {preparedPlan.summary.subnetMask}
                     </div>
                     <div>
-                      <strong>Gateway:</strong> {preparedPlan.summary.gateway || 'Não definido'}
+                      <strong>{t('Default gateway:', 'Gateway:')}</strong>{' '}
+                      {preparedPlan.summary.gateway || t('Not set', 'Não definido')}
                     </div>
                   </>
                 )}
                 <div>
                   <strong>DNS:</strong>{' '}
                   {preparedPlan?.summary.dnsAuto
-                    ? 'Automático (DHCP)'
-                    : preparedPlan?.summary.dnsServers.join(', ') || 'Não definido'}
+                    ? t('Automatic (DHCP)', 'Automático (DHCP)')
+                    : preparedPlan?.summary.dnsServers.join(', ') || t('Not set', 'Não definido')}
                 </div>
               </div>
               {preparedPlan?.redirectingTo ? (
                 <span className={styles.winLabel} style={{ color: '#0369A1' }}>
-                  Redirecionando automaticamente para{' '}
+                  {t('Redirecting automatically to', 'Redirecionando automaticamente para')}{' '}
                   <strong>{preparedPlan.redirectingTo}</strong>...
                 </span>
               ) : (
                 <span className={styles.winLabel}>
-                  Confirme em até <strong>{preparedPlan?.remainingSeconds ?? 60} segundos</strong>.
-                  Se cancelar ou o tempo esgotar, a rede atual permanecerá inalterada.
+                  {t('Confirm within', 'Confirme em até')}{' '}
+                  <strong>
+                    {preparedPlan?.remainingSeconds ?? 60} {t('seconds', 'segundos')}
+                  </strong>
+                  .{' '}
+                  {t(
+                    'If you cancel or time expires, current network settings remain unchanged.',
+                    'Se cancelar ou o tempo esgotar, a rede atual permanecerá inalterada.'
+                  )}
                 </span>
               )}
             </div>
@@ -1723,13 +1778,13 @@ export function NetworkView() {
               onClick={() => void handleConfirmPreparedApply()}
             >
               {preparedPlan?.applying
-                ? 'Aplicando...'
+                ? t('Applying...', 'Aplicando...')
                 : preparedPlan?.redirectingTo
-                ? 'Redirecionando...'
+                ? t('Redirecting...', 'Redirecionando...')
                 : preparedPlan?.summary.mode === 'static' &&
                   preparedPlan.summary.ipAddress !== window.location.hostname
-                ? 'Aplicar e Redirecionar'
-                : 'Aplicar alterações'}
+                ? t('Apply and Redirect', 'Aplicar e Redirecionar')
+                : t('Apply Changes', 'Aplicar alterações')}
             </button>
             <button
               type="button"
@@ -1737,7 +1792,7 @@ export function NetworkView() {
               disabled={Boolean(preparedPlan?.applying || preparedPlan?.redirectingTo)}
               onClick={() => void handleCancelPreparedApply()}
             >
-              Cancelar
+              {t('Cancel', 'Cancelar')}
             </button>
           </div>
         </div>

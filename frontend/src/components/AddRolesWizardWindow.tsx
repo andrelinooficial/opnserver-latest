@@ -4,6 +4,7 @@ import {
   Square20Regular,
   Subtract20Regular,
 } from '@fluentui/react-icons';
+import { useI18n } from '../i18n/I18nContext';
 
 export type WizardStepId =
   | 'before'
@@ -21,40 +22,58 @@ export interface AddRolesWizardWindowProps {
   onClose: () => void;
 }
 
-const WIZARD_STEPS: Array<{ id: WizardStepId; label: string; heading: string }> = [
-  { id: 'before', label: 'Antes de Começar', heading: 'Antes de começar' },
-  { id: 'type', label: 'Tipo de Instalação', heading: 'Selecionar tipo de instalação' },
-  { id: 'server', label: 'Seleção de Servidor', heading: 'Selecionar servidor de destino' },
-  { id: 'roles', label: 'Funções do Servidor', heading: 'Selecionar funções do servidor' },
-  { id: 'features', label: 'Recursos', heading: 'Selecionar recursos' },
-  { id: 'confirm', label: 'Confirmação', heading: 'Confirmar seleções de instalação' },
-  { id: 'results', label: 'Resultados', heading: 'Resultados da instalação' },
+const WIZARD_STEPS: Array<{
+  id: WizardStepId;
+  label: string;
+  labelEn: string;
+  heading: string;
+  headingEn: string;
+}> = [
+  { id: 'before', label: 'Antes de Começar', labelEn: 'Before You Begin', heading: 'Antes de começar', headingEn: 'Before you begin' },
+  { id: 'type', label: 'Tipo de Instalação', labelEn: 'Installation Type', heading: 'Selecionar tipo de instalação', headingEn: 'Select installation type' },
+  { id: 'server', label: 'Seleção de Servidor', labelEn: 'Server Selection', heading: 'Selecionar servidor de destino', headingEn: 'Select destination server' },
+  { id: 'roles', label: 'Funções do Servidor', labelEn: 'Server Roles', heading: 'Selecionar funções do servidor', headingEn: 'Select server roles' },
+  { id: 'features', label: 'Recursos', labelEn: 'Features', heading: 'Selecionar recursos', headingEn: 'Select features' },
+  { id: 'confirm', label: 'Confirmação', labelEn: 'Confirmation', heading: 'Confirmar seleções de instalação', headingEn: 'Confirm installation selections' },
+  { id: 'results', label: 'Resultados', labelEn: 'Results', heading: 'Resultados da instalação', headingEn: 'Installation results' },
 ];
 
 const SERVER_ROLES = [
   {
     id: 'ad-ds',
     label: 'Serviços de Domínio Active Directory (Samba 4 AD DC)',
+    labelEn: 'Active Directory Domain Services (Samba 4 AD DC)',
     description:
       'Provisiona e gerencia o Controlador de Domínio Samba 4 AD DC, permitindo autenticação centralizada, usuários, grupos, computadores e Políticas de Grupo (GPOs).',
+    descriptionEn:
+      'Provisions and manages the Samba 4 AD DC Domain Controller for centralized authentication, users, groups, computers, and Group Policy (GPOs).',
   },
   {
     id: 'dns',
     label: 'Servidor DNS (Samba Internal DNS)',
+    labelEn: 'DNS Server (Samba Internal DNS)',
     description:
       'Fornece resolução de nomes interna integrada ao domínio Active Directory para estações Windows e Linux na rede.',
+    descriptionEn:
+      'Provides internal name resolution integrated with Active Directory for Windows and Linux workstations on the network.',
   },
   {
     id: 'dhcp',
     label: 'Servidor DHCP (Kea DHCP)',
+    labelEn: 'DHCP Server (Kea DHCP)',
     description:
       'Atribui automaticamente endereços IPv4, máscara de sub-rede, gateway e servidores DNS aos dispositivos da rede local.',
+    descriptionEn:
+      'Automatically assigns IPv4 addresses, subnet masks, gateways, and DNS servers to devices on the local network.',
   },
   {
     id: 'fileserver',
     label: 'Serviços de Arquivo e Armazenamento (SMB/CIFS)',
+    labelEn: 'File and Storage Services (SMB/CIFS)',
     description:
       'Gerencia pastas compartilhadas em rede com permissões integradas ao domínio e controle de acesso.',
+    descriptionEn:
+      'Manages network shared folders with domain-integrated permissions and access control.',
   },
 ];
 
@@ -64,6 +83,7 @@ export function AddRolesWizardWindow({
   ipAddress = 'Local',
   onClose,
 }: AddRolesWizardWindowProps) {
+  const { language, t } = useI18n();
   const [step, setStep] = useState<WizardStepId>('before');
   const [installType, setInstallType] = useState<'role-based' | 'remote'>('role-based');
   const [selectedRoles, setSelectedRoles] = useState<string[]>([
@@ -205,7 +225,7 @@ export function AddRolesWizardWindow({
             draggable={false}
           />
           <span style={{ fontSize: '12px', color: '#111827' }}>
-            Assistente de Adição de Funções e Recursos
+            {t('Add Roles and Features Wizard', 'Assistente de Adição de Funções e Recursos')}
           </span>
         </div>
         <div style={{ display: 'flex', height: '100%' }}>
@@ -282,11 +302,11 @@ export function AddRolesWizardWindow({
             lineHeight: '28px',
           }}
         >
-          {currentStepMeta.heading}
+          {language === 'pt-BR' ? currentStepMeta.heading : currentStepMeta.headingEn}
         </span>
         <div style={{ textAlign: 'right', lineHeight: '14px' }}>
           <div style={{ fontSize: '10px', color: '#6B7280', letterSpacing: '0.3px' }}>
-            SERVIDOR DE DESTINO
+            {t('DESTINATION SERVER', 'SERVIDOR DE DESTINO')}
           </div>
           <div style={{ fontSize: '11px', color: '#111827', fontWeight: 500 }}>
             {hostname.toUpperCase()}
@@ -340,7 +360,7 @@ export function AddRolesWizardWindow({
                       : '#111827',
                 }}
               >
-                {item.label}
+                {language === 'pt-BR' ? item.label : item.labelEn}
               </button>
             );
           })}
@@ -362,36 +382,40 @@ export function AddRolesWizardWindow({
           {step === 'before' && (
             <>
               <p style={{ margin: 0 }}>
-                Este assistente ajuda a instalar funções, serviços de função ou recursos no
-                servidor OPNServer. Você determina quais serviços serão habilitados com base nas
-                necessidades da sua organização, como Controlador de Domínio (Samba 4 AD DC), DNS,
-                DHCP ou compartilhamento de arquivos em rede.
+                {t(
+                  'This wizard helps you install roles, role services, or features on OPNServer. You determine which services to enable based on your organization needs, such as Domain Controller (Samba 4 AD DC), DNS, DHCP, or network file sharing.',
+                  'Este assistente ajuda a instalar funções, serviços de função ou recursos no servidor OPNServer. Você determina quais serviços serão habilitados com base nas necessidades da sua organização, como Controlador de Domínio (Samba 4 AD DC), DNS, DHCP ou compartilhamento de arquivos em rede.'
+                )}
               </p>
 
               <div>
                 <div style={{ marginBottom: '4px' }}>
-                  Antes de continuar, verifique se estas tarefas foram concluídas:
+                  {t(
+                    'Before you continue, verify that the following tasks are complete:',
+                    'Antes de continuar, verifique se estas tarefas foram concluídas:'
+                  )}
                 </div>
                 <ul style={{ margin: 0, paddingLeft: '20px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <li>A conta opnserver possui uma senha forte configurada</li>
-                  <li>Configurações de rede, como endereço IPv4 estático e DNS, estão definidas</li>
-                  <li>As atualizações de segurança do Ubuntu Server 26.04 estão instaladas</li>
+                  <li>{t('The opnserver account has a strong password configured', 'A conta opnserver possui uma senha forte configurada')}</li>
+                  <li>{t('Network settings, such as static IPv4 address and DNS, are configured', 'Configurações de rede, como endereço IPv4 estático e DNS, estão definidas')}</li>
+                  <li>{t('The most current security updates from Ubuntu Server 26.04 are installed', 'As atualizações de segurança do Ubuntu Server 26.04 estão instaladas')}</li>
                 </ul>
               </div>
 
               <p style={{ margin: 0 }}>
-                Se for necessário confirmar que qualquer um dos pré-requisitos anteriores foi
-                concluído, feche o assistente, conclua as etapas e depois execute o assistente de
-                novo.
+                {t(
+                  'If you must verify that any of the preceding prerequisites are complete, close the wizard, complete the steps, and then run the wizard again.',
+                  'Se for necessário confirmar que qualquer um dos pré-requisitos anteriores foi concluído, feche o assistente, conclua as etapas e depois execute o assistente de novo.'
+                )}
               </p>
 
-              <p style={{ margin: 0 }}>Para continuar, clique em Próximo.</p>
+              <p style={{ margin: 0 }}>{t('To continue, click Next.', 'Para continuar, clique em Próximo.')}</p>
             </>
           )}
 
           {step === 'type' && (
             <>
-              <p style={{ margin: 0 }}>Selecione o tipo de instalação:</p>
+              <p style={{ margin: 0 }}>{t('Select installation type:', 'Selecione o tipo de instalação:')}</p>
               <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: 'pointer' }}>
                 <input
                   type="radio"
@@ -401,11 +425,13 @@ export function AddRolesWizardWindow({
                 />
                 <div>
                   <div style={{ fontWeight: 600 }}>
-                    Instalação baseada em função ou recurso
+                    {t('Role-based or feature-based installation', 'Instalação baseada em função ou recurso')}
                   </div>
                   <div style={{ color: '#4B5563', fontSize: '12px' }}>
-                    Configure funções, serviços de função ou recursos neste servidor Ubuntu do
-                    OPNServer (como Samba 4 AD DC, DNS, Kea DHCP e File Server).
+                    {t(
+                      'Configure roles, role services, or features on this Ubuntu OPNServer (such as Samba 4 AD DC, DNS, Kea DHCP, and File Server).',
+                      'Configure funções, serviços de função ou recursos neste servidor Ubuntu do OPNServer (como Samba 4 AD DC, DNS, Kea DHCP e File Server).'
+                    )}
                   </div>
                 </div>
               </label>
@@ -414,10 +440,10 @@ export function AddRolesWizardWindow({
                 <input type="radio" name="installType" disabled />
                 <div>
                   <div style={{ fontWeight: 600 }}>
-                    Instalação de serviços em lote remoto (indisponível)
+                    {t('Remote Desktop / Multi-server deployment (unavailable)', 'Instalação de serviços em lote remoto (indisponível)')}
                   </div>
                   <div style={{ color: '#4B5563', fontSize: '12px' }}>
-                    Reservado para provisionamento distribuído em múltiplos servidores.
+                    {t('Reserved for distributed provisioning across multiple servers.', 'Reservado para provisionamento distribuído em múltiplos servidores.')}
                   </div>
                 </div>
               </label>
@@ -629,7 +655,7 @@ export function AddRolesWizardWindow({
                 checked={skipDefault}
                 onChange={(e) => setSkipDefault(e.target.checked)}
               />
-              <span>Ignorar esta página, por padrão</span>
+              <span>{t('Skip this page by default', 'Ignorar esta página, por padrão')}</span>
             </label>
           )}
         </div>
@@ -644,7 +670,7 @@ export function AddRolesWizardWindow({
               cursor: currentIdx === 0 || step === 'results' ? 'default' : 'pointer',
             }}
           >
-            &lt; Anterior
+            &lt; {t('Previous', 'Anterior')}
           </button>
           <button
             type="button"
@@ -657,7 +683,7 @@ export function AddRolesWizardWindow({
               cursor: step === 'confirm' || step === 'results' ? 'default' : 'pointer',
             }}
           >
-            Próximo &gt;
+            {t('Next', 'Próximo')} &gt;
           </button>
           <button
             type="button"
@@ -670,10 +696,10 @@ export function AddRolesWizardWindow({
               cursor: step !== 'confirm' ? 'default' : 'pointer',
             }}
           >
-            Instalar
+            {t('Install', 'Instalar')}
           </button>
           <button type="button" onClick={onClose} style={winBtnBase}>
-            {step === 'results' ? 'Fechar' : 'Cancelar'}
+            {step === 'results' ? t('Close', 'Fechar') : t('Cancel', 'Cancelar')}
           </button>
         </div>
       </div>

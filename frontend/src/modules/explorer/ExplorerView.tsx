@@ -59,12 +59,15 @@ import { WinTrashIcon } from '../../components/WinTrashIcon';
 import { ModuleIcon } from '../../components/ModuleIcon';
 import { useAuth } from '../../hooks/useAuth';
 import { useDesktopState } from '../../hooks/useDesktopState';
+import { useI18n } from '../../i18n/I18nContext';
 import {
   OPN_MODULES,
+  getModuleTitle,
   type OpnModuleDefinition,
   type OpnModuleId,
 } from '../registry';
 import {
+  cancelTransfer,
   createExplorerFolder,
   deleteExplorerEntry,
   deleteTrashEntry,
@@ -72,20 +75,25 @@ import {
   fetchExplorerDirectory,
   fetchFileServerOverview,
   fetchLinuxDisks,
+  fetchTransferStatus,
   fetchUserFolder,
   listTrashEntries,
-  pasteExplorerEntries,
   renameExplorerEntry,
   restoreTrashEntries,
+  startExplorerTransfer,
+  togglePauseTransfer,
   type ExplorerClipboardOperation,
   type ExplorerEntry,
   type FileServerOverviewResponse,
   type LinuxDiskInfo,
+  type TransferJobStatus,
   type TrashEntry,
   type UserFolderKey,
 } from '../../services/explorerService';
 import { saveServerTextFile } from '../../services/notepadService';
 import { Win11TextFileIcon } from '../../components/Win11TextFileIcon';
+import { WindowsConfirmWindow } from '../../components/WindowsConfirmWindow';
+import { FileTransferWindow } from '../../components/FileTransferWindow';
 
 export type ExplorerSection =
   | 'this-pc'
@@ -517,6 +525,12 @@ const useStyles = makeStyles({
     fontSize: '12px',
     lineHeight: '1.3',
     wordBreak: 'break-word',
+    display: '-webkit-box',
+    WebkitLineClamp: 2,
+    WebkitBoxOrient: 'vertical',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    maxWidth: '100%',
   },
   statusBar: {
     height: '26px',
@@ -1015,6 +1029,7 @@ export function ExplorerView({
   const [history, setHistory] = useState<HistoryLocation[]>([
     { section: initialSection, path: '' },
   ]);
+  const { isPt, language, t } = useI18n();
   const [historyIndex, setHistoryIndex] = useState(0);
   const [disks, setDisks] = useState<LinuxDiskInfo[]>([]);
   const [entries, setEntries] = useState<ExplorerEntry[]>([]);
@@ -1060,6 +1075,10 @@ export function ExplorerView({
   const [emptyingTrash, setEmptyingTrash] = useState(false);
   const [confirmDeleteTrashIds, setConfirmDeleteTrashIds] = useState<string[] | null>(null);
   const [deletingTrashItems, setDeletingTrashItems] = useState(false);
+  const [transferJob, setTransferJob] = useState<TransferJobStatus | null>(null);
+  const [transferWindowVisible, setTransferWindowVisible] = useState(false);
+  const transferPollRef = useRef<number | null>(null);
+  const transferShowTimerRef = useRef<number | null>(null);
   const [restoreConflict, setRestoreConflict] = useState<{
     ids: string[];
     message: string;
@@ -1252,12 +1271,22 @@ export function ExplorerView({
 
   const USER_FOLDER_PREFIX = 'user-folder:';
   const USER_FOLDER_LABELS: Record<UserFolderKey, string> = {
-    desktop: 'Área de Trabalho',
-    documents: 'Documentos',
+    desktop: t('Desktop', 'Área de Trabalho'),
+    documents: t('Documents', 'Documentos'),
     downloads: 'Downloads',
-    pictures: 'Imagens',
-    videos: 'Vídeos',
+    pictures: t('Pictures', 'Imagens'),
+    videos: t('Videos', 'Vídeos'),
   };
+
+  function getDisplayEntryName(entry: ExplorerEntry): string {
+    if (!isPt && entry.protected) {
+      if (entry.name === 'Área de Trabalho') return 'Desktop';
+      if (entry.name === 'Documentos') return 'Documents';
+      if (entry.name === 'Imagens') return 'Pictures';
+      if (entry.name === 'Vídeos') return 'Videos';
+    }
+    return entry.name;
+  }
 
   const loadSectionData = useCallback(
     async (targetSection: ExplorerSection, targetPath = '') => {
@@ -1314,7 +1343,10 @@ export function ExplorerView({
             setResolvedDirectoryPath(res.currentPath);
             if (!res.provisioned) {
               setUserFolderNotice(
-                `Pasta pessoal "${res.label}" (${res.currentPath}) ainda não provisionada no Linux.`
+                t(
+                  `Personal folder "${res.label}" (${res.currentPath}) is not provisioned on Linux yet.`,
+                  `Pasta pessoal "${res.label}" (${res.currentPath}) ainda não provisionada no Linux.`
+                )
               );
             }
             setError(null);
@@ -1337,7 +1369,10 @@ export function ExplorerView({
         setError(
           err instanceof Error
             ? err.message
-            : 'Não foi possível consultar os dados reais no backend.'
+            : t(
+                'Could not query data from the backend.',
+                'Não foi possível consultar os dados reais no backend.'
+              )
         );
       } finally {
         if (loadSeqRef.current === reqId) {
@@ -1345,7 +1380,7 @@ export function ExplorerView({
         }
       }
     },
-    [session?.username, refreshDesktopState]
+    [session?.username, refreshDesktopState, t]
   );
 
   useEffect(() => {
@@ -1480,17 +1515,18 @@ export function ExplorerView({
     const parent =
       resolvedDirectoryPath || currentPath || '/home/opnserver';
     const existingNames = new Set(entries.map((e) => e.name.toLowerCase()));
-    let defaultName = 'Nova pasta';
+    const baseFolderName = t('New folder', 'Nova pasta');
+    let defaultName = baseFolderName;
     let counter = 2;
     while (existingNames.has(defaultName.toLowerCase())) {
-      defaultName = `Nova pasta (${counter})`;
+      defaultName = `${baseFolderName} (${counter})`;
       counter += 1;
     }
     pendingNewFolderLockRef.current = false;
     setSelectedItemNames([]);
     setPendingNewFolderParent(parent);
     setPendingNewFolderInput(defaultName);
-  }, [currentPath, entries, resolvedDirectoryPath]);
+  }, [currentPath, entries, resolvedDirectoryPath, t]);
 
   const commitInlineNewFolder = useCallback(async () => {
     if (pendingNewFolderLockRef.current || !pendingNewFolderParent) return;
@@ -1505,14 +1541,14 @@ export function ExplorerView({
         parentPath: pendingNewFolderParent,
         folderName: trimmed,
       });
-      setClipboardFeedback(`Pasta "${trimmed}" criada.`);
+      setClipboardFeedback(t(`Folder "${trimmed}" created.`, `Pasta "${trimmed}" criada.`));
       setPendingNewFolderParent(null);
       setSelectedItemNames([trimmed]);
       await loadSectionData(section, currentPath);
       window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Não foi possível criar a pasta.';
+        err instanceof Error ? err.message : t('Could not create folder.', 'Não foi possível criar a pasta.');
       setError(msg);
       setClipboardFeedback(msg);
       setPendingNewFolderParent(null);
@@ -1523,16 +1559,18 @@ export function ExplorerView({
     pendingNewFolderInput,
     pendingNewFolderParent,
     section,
+    t,
   ]);
 
   const createNewTextFile = useCallback(async () => {
     const parent =
       resolvedDirectoryPath || currentPath || '/home/opnserver';
     const existingNames = new Set(entries.map((e) => e.name.toLowerCase()));
-    let fileName = 'Novo Documento de Texto.txt';
+    const baseFileName = t('New Text Document', 'Novo Documento de Texto');
+    let fileName = `${baseFileName}.txt`;
     let counter = 2;
     while (existingNames.has(fileName.toLowerCase())) {
-      fileName = `Novo Documento de Texto (${counter}).txt`;
+      fileName = `${baseFileName} (${counter}).txt`;
       counter += 1;
     }
     const sep = parent.endsWith('/') ? '' : '/';
@@ -1542,17 +1580,17 @@ export function ExplorerView({
         content: '',
         lineEnding: 'LF',
       });
-      setClipboardFeedback(`Arquivo "${fileName}" criado.`);
+      setClipboardFeedback(t(`File "${fileName}" created.`, `Arquivo "${fileName}" criado.`));
       setSelectedItemNames([fileName]);
       await loadSectionData(section, currentPath);
       window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Não foi possível criar o arquivo de texto.';
+        err instanceof Error ? err.message : t('Could not create text file.', 'Não foi possível criar o arquivo de texto.');
       setError(msg);
       setClipboardFeedback(msg);
     }
-  }, [currentPath, entries, loadSectionData, resolvedDirectoryPath, section]);
+  }, [currentPath, entries, loadSectionData, resolvedDirectoryPath, section, t]);
 
   const handleMoveToTrash = useCallback(
     async (targets: ExplorerEntry[]) => {
@@ -1564,8 +1602,14 @@ export function ExplorerView({
         }
         setClipboardFeedback(
           movable.length === 1
-            ? `"${movable[0].name}" movido para a Lixeira.`
-            : `${movable.length} itens movidos para a Lixeira.`
+            ? t(
+                `"${movable[0].name}" moved to Recycle Bin.`,
+                `"${movable[0].name}" movido para a Lixeira.`
+              )
+            : t(
+                `${movable.length} items moved to Recycle Bin.`,
+                `${movable.length} itens movidos para a Lixeira.`
+              )
         );
         await loadSectionData(section, currentPath);
         void refreshTrashCount();
@@ -1574,12 +1618,15 @@ export function ExplorerView({
         const msg =
           err instanceof Error
             ? err.message
-            : 'Não foi possível mover para a Lixeira.';
+            : t(
+                'Could not move to Recycle Bin.',
+                'Não foi possível mover para a Lixeira.'
+              );
         setError(msg);
         setClipboardFeedback(msg);
       }
     },
-    [currentPath, loadSectionData, refreshTrashCount, section]
+    [currentPath, loadSectionData, refreshTrashCount, section, t]
   );
 
   const handleRestoreTrashItems = useCallback(
@@ -1833,7 +1880,10 @@ export function ExplorerView({
   }, [selectionBox !== null]);
 
   const selectedEntries = useMemo(() => {
-    if (section !== 'directory' || selectedItemNames.length === 0) {
+    if (
+      (section !== 'directory' && section !== 'desktop') ||
+      selectedItemNames.length === 0
+    ) {
       return [];
     }
     const nameSet = new Set(selectedItemNames);
@@ -1874,6 +1924,23 @@ export function ExplorerView({
     );
   }
 
+  const stopTransferPolling = useCallback(() => {
+    if (transferPollRef.current !== null) {
+      window.clearInterval(transferPollRef.current);
+      transferPollRef.current = null;
+    }
+    if (transferShowTimerRef.current !== null) {
+      window.clearTimeout(transferShowTimerRef.current);
+      transferShowTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopTransferPolling();
+    };
+  }, [stopTransferPolling]);
+
   async function handlePaste(destinationOverride?: string) {
     if (!clipboard || clipboard.entries.length === 0) {
       return;
@@ -1883,28 +1950,94 @@ export function ExplorerView({
     if (!destinationDir) {
       return;
     }
-    const opLabel = clipboard.operation === 'copy' ? 'Copiado' : 'Movido';
+    const opType = clipboard.operation;
+    const opLabel = opType === 'copy' ? t('Copied', 'Copiado') : t('Moved', 'Movido');
     try {
-      const res = await pasteExplorerEntries({
-        operation: clipboard.operation,
+      stopTransferPolling();
+      const started = await startExplorerTransfer({
+        operation: opType,
         sourcePaths: clipboard.entries.map((e) => e.path),
         destinationDir,
       });
-      setClipboardFeedback(res.message);
-      if (clipboard.operation === 'cut') {
-        setClipboard(null);
+
+      const initialStatus = await fetchTransferStatus(started.jobId);
+      setTransferJob(initialStatus);
+
+      if (initialStatus.status === 'completed') {
+        setTransferWindowVisible(false);
+        setTransferJob(null);
+        setClipboardFeedback(
+          t(
+            `${initialStatus.totalItems} item(s) processed in ${destinationDir}.`,
+            `${initialStatus.totalItems} item(ns) processado(s) em ${destinationDir}.`
+          )
+        );
+        if (opType === 'cut') {
+          setClipboard(null);
+        }
+        await loadSectionData(section, currentPath);
+        window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
+        return;
       }
-      await loadSectionData(section, currentPath);
-      window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
+
+      if (started.totalBytes >= 5 * 1024 * 1024) {
+        setTransferWindowVisible(true);
+      } else {
+        transferShowTimerRef.current = window.setTimeout(() => {
+          setTransferWindowVisible(true);
+        }, 350);
+      }
+
+      transferPollRef.current = window.setInterval(() => {
+        void fetchTransferStatus(started.jobId)
+          .then(async (statusRes) => {
+            setTransferJob(statusRes);
+            if (
+              statusRes.status === 'completed' ||
+              statusRes.status === 'cancelled' ||
+              statusRes.status === 'error'
+            ) {
+              stopTransferPolling();
+              setTransferWindowVisible(false);
+              setTransferJob(null);
+              if (statusRes.status === 'completed') {
+                setClipboardFeedback(
+                  t(
+                    `${statusRes.totalItems} item(s) processed in ${destinationDir}.`,
+                    `${statusRes.totalItems} item(ns) processado(s) em ${destinationDir}.`
+                  )
+                );
+                if (opType === 'cut') {
+                  setClipboard(null);
+                }
+              } else if (statusRes.status === 'cancelled') {
+                setClipboardFeedback(
+                  t('Transfer cancelled.', 'Transferência cancelada.')
+                );
+              } else if (statusRes.error) {
+                setClipboardFeedback(statusRes.error);
+              }
+              await loadSectionData(section, currentPath);
+              window.dispatchEvent(new CustomEvent('opnserver:desktop-fs-changed'));
+            }
+          })
+          .catch(() => {
+            stopTransferPolling();
+            setTransferWindowVisible(false);
+          });
+      }, 220);
     } catch (err) {
+      stopTransferPolling();
+      setTransferWindowVisible(false);
+      setTransferJob(null);
       const summary =
         clipboard.entries.length === 1
           ? `"${clipboard.entries[0].name}"`
-          : `${clipboard.entries.length} itens`;
+          : `${clipboard.entries.length} ${t('items', 'itens')}`;
       const detail =
         err instanceof Error
           ? err.message
-          : `${opLabel} de ${summary} para "${destinationDir}" preparado para integração Linux.`;
+          : `${opLabel}: ${summary} -> "${destinationDir}".`;
       setClipboardFeedback(detail);
     }
   }
@@ -2011,7 +2144,11 @@ export function ExplorerView({
           <span
             role="button"
             tabIndex={-1}
-            aria-label={isExpanded ? `Recolher ${label}` : `Expandir ${label}`}
+            aria-label={
+              isExpanded
+                ? t(`Collapse ${label}`, `Recolher ${label}`)
+                : t(`Expand ${label}`, `Expandir ${label}`)
+            }
             className={styles.sidebarChevron}
             onClick={(event) => {
               event.stopPropagation();
@@ -2039,7 +2176,7 @@ export function ExplorerView({
 
         {isExpanded &&
           children.map((child) =>
-            renderTreeBranch(child.path, child.name, depth + 1, false)
+            renderTreeBranch(child.path, getDisplayEntryName(child), depth + 1, false)
           )}
       </div>
     );
@@ -2065,19 +2202,57 @@ export function ExplorerView({
     }
     const segments = currentPath.split('/').filter(Boolean);
     const crumbs: { label: string; path: string }[] = [
-      { label: 'Sistema (/)', path: '/' },
+      { label: t('System (/)', 'Sistema (/)'), path: '/' },
     ];
+    const segmentTranslations: Record<string, string> = {
+      'Área de Trabalho': 'Desktop',
+      Documentos: 'Documents',
+      Imagens: 'Pictures',
+      'Vídeos': 'Videos',
+    };
     segments.forEach((seg, index) => {
+      const displaySeg = !isPt && segmentTranslations[seg] ? segmentTranslations[seg] : seg;
       crumbs.push({
-        label: seg,
+        label: displaySeg,
         path: `/${segments.slice(0, index + 1).join('/')}`,
       });
     });
     return crumbs;
-  }, [section, currentPath]);
+  }, [section, currentPath, isPt, t]);
 
   return (
-    <div className={styles.root}>
+    <div
+      className={styles.root}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        const target = event.target as HTMLElement | null;
+        if (
+          target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.isContentEditable)
+        ) {
+          return;
+        }
+        if (event.key === 'Delete') {
+          if (section === 'trash') {
+            const targetIds = trashItems
+              .filter((item) => selectedItemNames.includes(item.id))
+              .map((item) => item.id);
+            if (targetIds.length > 0) {
+              event.preventDefault();
+              setConfirmDeleteTrashIds(targetIds);
+            }
+          } else if (section === 'directory' || section === 'desktop') {
+            const movable = selectedEntries.filter((e) => !e.protected);
+            if (movable.length > 0) {
+              event.preventDefault();
+              void handleMoveToTrash(movable);
+            }
+          }
+        }
+      }}
+    >
       {/* Barra superior de endereço e busca estilo Windows Explorer */}
       <div className={styles.addressRow}>
         <div className={styles.navButtons}>
@@ -2085,8 +2260,8 @@ export function ExplorerView({
             size="small"
             appearance="subtle"
             icon={<ArrowLeft20Regular />}
-            aria-label="Voltar"
-            title="Voltar"
+            aria-label={t('Back', 'Voltar')}
+            title={t('Back', 'Voltar')}
             disabled={!canGoBack}
             onClick={handleGoBack}
           />
@@ -2094,8 +2269,8 @@ export function ExplorerView({
             size="small"
             appearance="subtle"
             icon={<ArrowRight20Regular />}
-            aria-label="Avançar"
-            title="Avançar"
+            aria-label={t('Forward', 'Avançar')}
+            title={t('Forward', 'Avançar')}
             disabled={!canGoForward}
             onClick={handleGoForward}
           />
@@ -2103,8 +2278,8 @@ export function ExplorerView({
             size="small"
             appearance="subtle"
             icon={<ArrowUp20Regular />}
-            aria-label="Acima"
-            title="Subir um nível"
+            aria-label={t('Up', 'Acima')}
+            title={t('Up one level', 'Subir um nível')}
             disabled={!canGoUp}
             onClick={handleGoUp}
           />
@@ -2114,8 +2289,8 @@ export function ExplorerView({
             icon={
               loading ? <Spinner size="tiny" /> : <ArrowClockwise20Regular />
             }
-            aria-label="Atualizar"
-            title="Atualizar"
+            aria-label={t('Refresh', 'Atualizar')}
+            title={t('Refresh', 'Atualizar')}
             onClick={() => void loadSectionData(section, currentPath)}
           />
         </div>
@@ -2142,7 +2317,7 @@ export function ExplorerView({
               className={`${styles.addressCrumb} ${styles.addressCrumbCurrent}`}
               onClick={() => navigateToSection('this-pc')}
             >
-              Este Computador
+              {t('This PC', 'Este Computador')}
             </button>
           )}
 
@@ -2152,7 +2327,7 @@ export function ExplorerView({
               className={`${styles.addressCrumb} ${styles.addressCrumbCurrent}`}
               onClick={() => navigateToSection('trash')}
             >
-              Lixeira
+              {t('Recycle Bin', 'Lixeira')}
             </button>
           )}
 
@@ -2162,7 +2337,7 @@ export function ExplorerView({
               className={`${styles.addressCrumb} ${styles.addressCrumbCurrent}`}
               onClick={() => navigateToSection('desktop')}
             >
-              Área de Trabalho
+              {t('Desktop', 'Área de Trabalho')}
             </button>
           )}
 
@@ -2231,7 +2406,7 @@ export function ExplorerView({
                     });
                   }}
                 >
-                  <Text size={200}>A Lixeira está vazia.</Text>
+                  <Text size={200}>{t('Recycle Bin is empty.', 'A Lixeira está vazia.')}</Text>
                 </div>
               )
             ) : filteredTrashItems.length > 0 ? (
@@ -2250,19 +2425,19 @@ export function ExplorerView({
                 <TableHeader>
                   <TableRow className={styles.detailsHeaderRow}>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Nome
+                      {t('Name', 'Nome')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Local original
+                      {t('Original Location', 'Local original')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Data da exclusão
+                      {t('Date Deleted', 'Data da exclusão')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Tipo
+                      {t('Type', 'Tipo')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Tamanho
+                      {t('Size', 'Tamanho')}
                     </TableHeaderCell>
                   </TableRow>
                 </TableHeader>
@@ -2350,7 +2525,7 @@ export function ExplorerView({
                   });
                 }}
               >
-                <Text size={200}>A Lixeira está vazia.</Text>
+                <Text size={200}>{t('Recycle Bin is empty.', 'A Lixeira está vazia.')}</Text>
               </div>
             ))}
 
@@ -2361,7 +2536,7 @@ export function ExplorerView({
                 className={styles.addressCrumb}
                 onClick={() => navigateToSection('this-pc')}
               >
-                Este Computador
+                {t('This PC', 'Este Computador')}
               </button>
               <span className={styles.addressSeparator}>
                 <ChevronRight16Regular />
@@ -2371,7 +2546,7 @@ export function ExplorerView({
                 className={`${styles.addressCrumb} ${styles.addressCrumbCurrent}`}
                 onClick={() => navigateToSection('fileserver')}
               >
-                File Server (Compartilhamentos SMB)
+                {t('File Server (SMB Shares)', 'File Server (Compartilhamentos SMB)')}
               </button>
             </>
           )}
@@ -2383,7 +2558,7 @@ export function ExplorerView({
                 className={styles.addressCrumb}
                 onClick={() => navigateToSection('this-pc')}
               >
-                Este Computador
+                {t('This PC', 'Este Computador')}
               </button>
               {directoryBreadcrumbs.map((crumb, index) => {
                 const isLast = index === directoryBreadcrumbs.length - 1;
@@ -2416,16 +2591,16 @@ export function ExplorerView({
           <input
             type="text"
             className={styles.searchNativeInput}
-            placeholder={`Pesquisar em ${
+            placeholder={`${t('Search', 'Pesquisar em')} ${
               section === 'this-pc'
-                ? 'Este Computador'
+                ? t('This PC', 'Este Computador')
                 : section === 'desktop'
-                  ? 'Área de Trabalho'
+                  ? t('Desktop', 'Área de Trabalho')
                   : section === 'fileserver'
                     ? 'File Server'
-                    : currentPath || 'Diretórios'
+                    : currentPath || t('Directories', 'Diretórios')
             }`}
-            aria-label="Pesquisar no Explorer"
+            aria-label={t('Search File Explorer', 'Pesquisar no Explorer')}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />
@@ -2445,16 +2620,21 @@ export function ExplorerView({
             icon={<AddCircle20Regular style={{ color: '#0078D4' }} />}
             disabled={section === 'this-pc'}
             title={
-              section === 'fileserver' ? 'Novo compartilhamento' : 'Nova pasta'
+              section === 'fileserver'
+                ? t('New share', 'Novo compartilhamento')
+                : t('New folder', 'Nova pasta')
             }
             onClick={() => {
-              if (section === 'directory' && currentPath) {
+              if (
+                (section === 'directory' && currentPath) ||
+                (section === 'desktop' && resolvedDirectoryPath)
+              ) {
                 startInlineNewFolder();
               }
             }}
           >
             <span className={styles.commandLabelWithChevron}>
-              <span>Novo</span>
+              <span>{t('New', 'Novo')}</span>
               <ChevronDown16Regular />
             </span>
           </Button>
@@ -2464,9 +2644,12 @@ export function ExplorerView({
             appearance="subtle"
             className={styles.commandIconButton}
             icon={<Cut20Regular />}
-            aria-label="Recortar"
-            title="Recortar"
-            disabled={selectedEntries.length === 0 || section !== 'directory'}
+            aria-label={t('Cut', 'Recortar')}
+            title={t('Cut', 'Recortar')}
+            disabled={
+              selectedEntries.length === 0 ||
+              (section !== 'directory' && section !== 'desktop')
+            }
             onClick={() => handleCutEntries(selectedEntries)}
           />
           <Button
@@ -2474,9 +2657,12 @@ export function ExplorerView({
             appearance="subtle"
             className={styles.commandIconButton}
             icon={<Copy20Regular />}
-            aria-label="Copiar"
-            title="Copiar"
-            disabled={selectedEntries.length === 0 || section !== 'directory'}
+            aria-label={t('Copy', 'Copiar')}
+            title={t('Copy', 'Copiar')}
+            disabled={
+              selectedEntries.length === 0 ||
+              (section !== 'directory' && section !== 'desktop')
+            }
             onClick={() => handleCopyEntries(selectedEntries)}
           />
           <Button
@@ -2484,15 +2670,15 @@ export function ExplorerView({
             appearance="subtle"
             className={styles.commandIconButton}
             icon={<ClipboardPaste20Regular />}
-            aria-label="Colar"
+            aria-label={t('Paste', 'Colar')}
             title={
               clipboard
-                ? `Colar (${clipboard.entries.length} ${
-                    clipboard.entries.length === 1 ? 'item' : 'itens'
+                ? `${t('Paste', 'Colar')} (${clipboard.entries.length} ${
+                    clipboard.entries.length === 1 ? 'item' : t('items', 'itens')
                   })`
-                : 'Área de transferência vazia'
+                : t('Clipboard empty', 'Área de transferência vazia')
             }
-            disabled={!clipboard || section !== 'directory'}
+            disabled={!clipboard || (section !== 'directory' && section !== 'desktop')}
             onClick={() => void handlePaste()}
           />
           <Button
@@ -2500,8 +2686,8 @@ export function ExplorerView({
             appearance="subtle"
             className={styles.commandIconButton}
             icon={<Rename20Regular />}
-            aria-label="Renomear"
-            title="Renomear"
+            aria-label={t('Rename', 'Renomear')}
+            title={t('Rename', 'Renomear')}
             disabled={
               !selectedItemName ||
               section === 'this-pc' ||
@@ -2521,8 +2707,8 @@ export function ExplorerView({
             appearance="subtle"
             className={styles.commandIconButton}
             icon={<Share20Regular />}
-            aria-label="Compartilhar"
-            title="Compartilhar"
+            aria-label={t('Share', 'Compartilhar')}
+            title={t('Share', 'Compartilhar')}
             disabled={!selectedItemName || section === 'this-pc'}
           />
           <Button
@@ -2530,20 +2716,16 @@ export function ExplorerView({
             appearance="subtle"
             className={styles.commandIconButton}
             icon={<Delete20Regular />}
-            aria-label="Excluir"
+            aria-label={t('Delete', 'Excluir')}
             title={
               section === 'trash'
-                ? 'Excluir permanentemente'
-                : 'Mover para a Lixeira'
+                ? t('Delete permanently', 'Excluir permanentemente')
+                : t('Move to Recycle Bin', 'Mover para a Lixeira')
             }
             disabled={
               section === 'trash'
                 ? selectedItemNames.length === 0
-                : !selectedItemName ||
-                  section === 'this-pc' ||
-                  Boolean(
-                    entries.find((e) => e.name === selectedItemName)?.protected
-                  )
+                : selectedEntries.filter((e) => !e.protected).length === 0
             }
             onClick={() => {
               if (section === 'trash') {
@@ -2578,7 +2760,7 @@ export function ExplorerView({
                   void handleRestoreTrashItems(targetIds);
                 }}
               >
-                Restaurar
+                {t('Restore', 'Restaurar')}
               </Button>
               <Button
                 size="small"
@@ -2588,7 +2770,7 @@ export function ExplorerView({
                 disabled={trashItems.length === 0}
                 onClick={() => setConfirmEmptyTrashOpen(true)}
               >
-                Esvaziar Lixeira
+                {t('Empty Recycle Bin', 'Esvaziar Lixeira')}
               </Button>
             </>
           )}
@@ -2600,7 +2782,7 @@ export function ExplorerView({
             icon={<ArrowSort20Regular style={{ color: '#0078D4' }} />}
           >
             <span className={styles.commandLabelWithChevron}>
-              <span>Classificar</span>
+              <span>{t('Sort', 'Classificar')}</span>
               <ChevronDown16Regular />
             </span>
           </Button>
@@ -2627,7 +2809,7 @@ export function ExplorerView({
                 }
               >
                 <span className={styles.commandLabelWithChevron}>
-                  <span>Visualizar</span>
+                  <span>{t('View', 'Visualizar')}</span>
                   <ChevronDown16Regular />
                 </span>
               </Button>
@@ -2639,14 +2821,14 @@ export function ExplorerView({
                   value="large-icons"
                   icon={<Grid20Regular />}
                 >
-                  Ícones grandes
+                  {t('Large icons', 'Ícones grandes')}
                 </MenuItemRadio>
                 <MenuItemRadio
                   name="viewMode"
                   value="details"
                   icon={<List20Regular />}
                 >
-                  Detalhes
+                  {t('Details', 'Detalhes')}
                 </MenuItemRadio>
               </MenuList>
             </MenuPopover>
@@ -2668,7 +2850,7 @@ export function ExplorerView({
             className={styles.commandActionButton}
             icon={<PanelRight20Regular style={{ color: '#0078D4' }} />}
           >
-            Detalhes
+            {t('Details', 'Detalhes')}
           </Button>
         </div>
       </div>
@@ -2691,7 +2873,7 @@ export function ExplorerView({
             }
           >
             <Win11FolderIcon size={18} />
-            <Text size={200}>Pasta do usuário</Text>
+            <Text size={200}>{t('User folder', 'Pasta do usuário')}</Text>
           </button>
 
           <button
@@ -2702,7 +2884,7 @@ export function ExplorerView({
             onClick={() => navigateToSection('desktop')}
           >
             <WinDesktopIcon />
-            <Text size={200}>Área de Trabalho</Text>
+            <Text size={200}>{t('Desktop', 'Área de Trabalho')}</Text>
           </button>
 
           <button
@@ -2718,7 +2900,7 @@ export function ExplorerView({
             }
           >
             <WinDocumentsIcon />
-            <Text size={200}>Documentos</Text>
+            <Text size={200}>{t('Documents', 'Documentos')}</Text>
           </button>
 
           <button
@@ -2750,7 +2932,7 @@ export function ExplorerView({
             }
           >
             <WinPicturesIcon />
-            <Text size={200}>Imagens</Text>
+            <Text size={200}>{t('Pictures', 'Imagens')}</Text>
           </button>
 
           <button
@@ -2766,7 +2948,7 @@ export function ExplorerView({
             }
           >
             <WinVideosIcon />
-            <Text size={200}>Vídeos</Text>
+            <Text size={200}>{t('Videos', 'Vídeos')}</Text>
           </button>
 
           <div className={styles.sidebarDivider} />
@@ -2792,8 +2974,8 @@ export function ExplorerView({
               tabIndex={-1}
               aria-label={
                 thisPcExpanded
-                  ? 'Recolher Este Computador'
-                  : 'Expandir Este Computador'
+                  ? t('Collapse This PC', 'Recolher Este Computador')
+                  : t('Expand This PC', 'Expandir Este Computador')
               }
               className={styles.sidebarChevron}
               onClick={(event) => {
@@ -2808,10 +2990,10 @@ export function ExplorerView({
               )}
             </span>
             <WinThisPcIcon />
-            <Text size={200}>Este Computador</Text>
+            <Text size={200}>{t('This PC', 'Este Computador')}</Text>
           </button>
 
-          {thisPcExpanded && renderTreeBranch('/', 'Sistema (/)', 1, true)}
+          {thisPcExpanded && renderTreeBranch('/', t('System (/)', 'Sistema (/)'), 1, true)}
 
           {thisPcExpanded &&
             disks
@@ -2894,7 +3076,10 @@ export function ExplorerView({
           {error && (
             <MessageBar intent="warning">
               <MessageBarBody>
-                Aguardando integração com o backend FastAPI:{' '}
+                {t(
+                  'Waiting for FastAPI backend integration:',
+                  'Aguardando integração com o backend FastAPI:'
+                )}{' '}
                 {error}
               </MessageBarBody>
             </MessageBar>
@@ -2904,7 +3089,7 @@ export function ExplorerView({
             <>
               <div className={styles.sectionTitleRow}>
                 <Text weight="semibold" size={300}>
-                  Dispositivos e unidades
+                  {t('Devices and drives', 'Dispositivos e unidades')}
                 </Text>
               </div>
 
@@ -2912,15 +3097,15 @@ export function ExplorerView({
                 {showRootDiskCard && (
                   <button
                     type="button"
-                    data-explorer-item="Disco Raiz (/)"
+                    data-explorer-item={t('Root Disk (/)', 'Disco Raiz (/)')}
                     className={`${styles.diskCard} ${
-                      selectedItemNames.includes('Disco Raiz (/)')
+                      selectedItemNames.includes(t('Root Disk (/)', 'Disco Raiz (/)'))
                         ? styles.diskCardSelected
                         : ''
                     }`}
                     onClick={(event) =>
                       handleSelectSingleOrToggle(
-                        'Disco Raiz (/)',
+                        t('Root Disk (/)', 'Disco Raiz (/)'),
                         event.ctrlKey || event.metaKey
                       )
                     }
@@ -2928,13 +3113,14 @@ export function ExplorerView({
                     onContextMenu={(event) => {
                       event.preventDefault();
                       event.stopPropagation();
-                      setSelectedItemNames(['Disco Raiz (/)']);
+                      const rootLabel = t('Root Disk (/)', 'Disco Raiz (/)');
+                      setSelectedItemNames([rootLabel]);
                       setExplorerContextMenu({
                         kind: 'disk',
                         x: event.clientX,
                         y: event.clientY,
                         mountpoint: '/',
-                        label: 'Disco Raiz (/)',
+                        label: rootLabel,
                       });
                     }}
                   >
@@ -2944,7 +3130,9 @@ export function ExplorerView({
                       </div>
                     </div>
                     <div className={styles.diskInfo}>
-                      <span className={styles.diskTitle}>Disco Raiz (/)</span>
+                      <span className={styles.diskTitle}>
+                        {t('Root Disk (/)', 'Disco Raiz (/)')}
+                      </span>
                       <div className={styles.diskBarTrack}>
                         <div
                           className={styles.diskBarFill}
@@ -2964,10 +3152,10 @@ export function ExplorerView({
                         {rootDisk
                           ? `${rootDisk.freeGb
                               .toFixed(1)
-                              .replace('.', ',')} GB livre(s) de ${rootDisk.totalGb
+                              .replace('.', isPt ? ',' : '.')} GB ${t('free of', 'livre(s) de')} ${rootDisk.totalGb
                               .toFixed(1)
-                              .replace('.', ',')} GB`
-                          : 'Aguardando /api/explorer/disks'}
+                              .replace('.', isPt ? ',' : '.')} GB`
+                          : t('Waiting for /api/explorer/disks', 'Aguardando /api/explorer/disks')}
                       </span>
                     </div>
                   </button>
@@ -3001,7 +3189,7 @@ export function ExplorerView({
                         x: event.clientX,
                         y: event.clientY,
                         mountpoint: disk.mountpoint,
-                        label: `Disco (${disk.mountpoint})`,
+                        label: `${t('Disk', 'Disco')} (${disk.mountpoint})`,
                       });
                     }}
                   >
@@ -3012,7 +3200,7 @@ export function ExplorerView({
                     </div>
                     <div className={styles.diskInfo}>
                       <span className={styles.diskTitle}>
-                        Disco ({disk.mountpoint})
+                        {t('Disk', 'Disco')} ({disk.mountpoint})
                       </span>
                       <div className={styles.diskBarTrack}>
                         <div
@@ -3028,7 +3216,8 @@ export function ExplorerView({
                         />
                       </div>
                       <span className={styles.diskSubtext}>
-                        {disk.freeGb.toFixed(1).replace('.', ',')} GB livre(s) de{' '}
+                        {disk.freeGb.toFixed(1).replace('.', isPt ? ',' : '.')} GB{' '}
+                        {t('free of', 'livre(s) de')}{' '}
                         {disk.totalGb.toFixed(1).replace('.', ',')} GB
                       </span>
                     </div>
@@ -3040,8 +3229,49 @@ export function ExplorerView({
 
           {section === 'desktop' &&
             (viewMode === 'large-icons' ? (
-              filteredDesktopPrograms.length > 0 || filteredEntries.length > 0 ? (
+              filteredDesktopPrograms.length > 0 ||
+              filteredEntries.length > 0 ||
+              pendingNewFolderParent !== null ? (
                 <div className={styles.largeIconsGrid}>
+                  {pendingNewFolderParent !== null && (
+                    <div
+                      className={`${styles.largeIconTile} ${styles.largeIconTileSelected}`}
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <Win11FolderIcon size={48} />
+                      <textarea
+                        ref={(el) => {
+                          pendingNewFolderRef.current = el;
+                        }}
+                        rows={1}
+                        value={pendingNewFolderInput}
+                        className={styles.inlineRenameInputLarge}
+                        onChange={(event) =>
+                          setPendingNewFolderInput(
+                            event.target.value.replace(/[\r\n]+/g, '')
+                          )
+                        }
+                        onBlur={() => {
+                          void commitInlineNewFolder();
+                        }}
+                        onClick={(event) => event.stopPropagation()}
+                        onDoubleClick={(event) => event.stopPropagation()}
+                        onMouseDown={(event) => event.stopPropagation()}
+                        onContextMenu={(event) => event.stopPropagation()}
+                        onKeyDown={(event) => {
+                          event.stopPropagation();
+                          if (event.key === 'Enter') {
+                            event.preventDefault();
+                            void commitInlineNewFolder();
+                          } else if (event.key === 'Escape') {
+                            event.preventDefault();
+                            pendingNewFolderLockRef.current = true;
+                            setPendingNewFolderParent(null);
+                          }
+                        }}
+                      />
+                    </div>
+                  )}
                   {filteredDesktopPrograms.map((mod) => (
                     <button
                       key={mod.id}
@@ -3062,7 +3292,9 @@ export function ExplorerView({
                       title={mod.description}
                     >
                       <ModuleIcon module={mod} size={48} />
-                      <span className={styles.largeIconLabel}>{mod.title}</span>
+                      <span className={styles.largeIconLabel}>
+                        {getModuleTitle(mod, language)}
+                      </span>
                     </button>
                   ))}
                   {filteredEntries.map((entry) => (
@@ -3108,14 +3340,14 @@ export function ExplorerView({
                       ) : (
                         <Win11TextFileIcon size={48} />
                       )}
-                      <span className={styles.largeIconLabel}>{entry.name}</span>
+                      <span className={styles.largeIconLabel}>{getDisplayEntryName(entry)}</span>
                     </button>
                   ))}
                 </div>
               ) : (
                 <div className={styles.emptyState}>
                   <Text size={200}>
-                    Nenhum item encontrado na Área de Trabalho.
+                    {t('No items found on Desktop.', 'Nenhum item encontrado na Área de Trabalho.')}
                   </Text>
                 </div>
               )
@@ -3123,25 +3355,77 @@ export function ExplorerView({
               <Table
                 size="small"
                 className={styles.detailsTable}
-                aria-label="Itens da Área de Trabalho"
+                aria-label={t('Desktop items', 'Itens da Área de Trabalho')}
               >
                 <TableHeader>
                   <TableRow className={styles.detailsHeaderRow}>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Nome
+                      {t('Name', 'Nome')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Data
+                      {t('Date modified', 'Data')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Tipo
+                      {t('Type', 'Tipo')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Tamanho
+                      {t('Size', 'Tamanho')}
                     </TableHeaderCell>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
+                  {pendingNewFolderParent !== null && (
+                    <TableRow
+                      className={styles.detailsRow}
+                      style={{ backgroundColor: '#E5F1FB' }}
+                    >
+                      <TableCell className={styles.detailsCell}>
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                          }}
+                        >
+                          <Win11FolderIcon size={18} />
+                          <input
+                            ref={(el) => {
+                              pendingNewFolderRef.current = el;
+                            }}
+                            type="text"
+                            value={pendingNewFolderInput}
+                            className={styles.inlineRenameInput}
+                            onChange={(event) =>
+                              setPendingNewFolderInput(event.target.value)
+                            }
+                            onBlur={() => {
+                              void commitInlineNewFolder();
+                            }}
+                            onClick={(event) => event.stopPropagation()}
+                            onDoubleClick={(event) => event.stopPropagation()}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onContextMenu={(event) => event.stopPropagation()}
+                            onKeyDown={(event) => {
+                              event.stopPropagation();
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                void commitInlineNewFolder();
+                              } else if (event.key === 'Escape') {
+                                event.preventDefault();
+                                pendingNewFolderLockRef.current = true;
+                                setPendingNewFolderParent(null);
+                              }
+                            }}
+                          />
+                        </span>
+                      </TableCell>
+                      <TableCell className={styles.detailsCellMuted} />
+                      <TableCell className={styles.detailsCellMuted}>
+                        {t('File folder', 'Pasta de arquivos')}
+                      </TableCell>
+                      <TableCell className={styles.detailsCellSize} />
+                    </TableRow>
+                  )}
                   {filteredDesktopPrograms.map((mod) => (
                     <TableRow
                       key={mod.id}
@@ -3169,12 +3453,12 @@ export function ExplorerView({
                           }}
                         >
                           <ModuleIcon module={mod} size={18} />
-                          <span>{mod.title}</span>
+                          <span>{getModuleTitle(mod, language)}</span>
                         </span>
                       </TableCell>
                       <TableCell className={styles.detailsCellMuted} />
                       <TableCell className={styles.detailsCellMuted}>
-                        Atalho de aplicativo
+                        {t('Application shortcut', 'Atalho de aplicativo')}
                       </TableCell>
                       <TableCell className={styles.detailsCellSize} />
                     </TableRow>
@@ -3229,7 +3513,7 @@ export function ExplorerView({
                           ) : (
                             <Win11TextFileIcon size={18} />
                           )}
-                          <span>{entry.name}</span>
+                          <span>{getDisplayEntryName(entry)}</span>
                         </span>
                       </TableCell>
                       <TableCell className={styles.detailsCellMuted}>
@@ -3243,10 +3527,12 @@ export function ExplorerView({
                       </TableCell>
                     </TableRow>
                   ))}
-                  {filteredDesktopPrograms.length === 0 && filteredEntries.length === 0 && (
+                  {filteredDesktopPrograms.length === 0 &&
+                    filteredEntries.length === 0 &&
+                    pendingNewFolderParent === null && (
                     <TableRow className={styles.detailsRow}>
                       <TableCell colSpan={4} className={styles.detailsCellMuted}>
-                        Nenhum item encontrado na Área de Trabalho.
+                        {t('No items found on Desktop.', 'Nenhum item encontrado na Área de Trabalho.')}
                       </TableCell>
                     </TableRow>
                   )}
@@ -3379,7 +3665,7 @@ export function ExplorerView({
                           }}
                         />
                       ) : (
-                        <span className={styles.largeIconLabel}>{entry.name}</span>
+                        <span className={styles.largeIconLabel}>{getDisplayEntryName(entry)}</span>
                       )}
                     </button>
                   ))}
@@ -3388,7 +3674,7 @@ export function ExplorerView({
                 <div className={styles.emptyState}>
                   <Text size={200}>
                     {userFolderNotice ??
-                      'Esta pasta está vazia.'}
+                      t('This folder is empty.', 'Esta pasta está vazia.')}
                   </Text>
                 </div>
               )
@@ -3397,16 +3683,16 @@ export function ExplorerView({
                 <TableHeader>
                   <TableRow className={styles.detailsHeaderRow}>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Nome
+                      {t('Name', 'Nome')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Data
+                      {t('Date modified', 'Data')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Tipo
+                      {t('Type', 'Tipo')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Tamanho
+                      {t('Size', 'Tamanho')}
                     </TableHeaderCell>
                   </TableRow>
                 </TableHeader>
@@ -3549,7 +3835,7 @@ export function ExplorerView({
                               }}
                             />
                           ) : (
-                            entry.name
+                            getDisplayEntryName(entry)
                           )}
                         </span>
                       </TableCell>
@@ -3639,7 +3925,7 @@ export function ExplorerView({
                     });
                   }}
                 >
-                  <Text size={200}>A Lixeira está vazia.</Text>
+                  <Text size={200}>{t('Recycle Bin is empty.', 'A Lixeira está vazia.')}</Text>
                 </div>
               )
             ) : filteredTrashItems.length > 0 ? (
@@ -3658,19 +3944,19 @@ export function ExplorerView({
                 <TableHeader>
                   <TableRow className={styles.detailsHeaderRow}>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Nome
+                      {t('Name', 'Nome')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Local original
+                      {t('Original Location', 'Local original')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Data da exclusão
+                      {t('Date Deleted', 'Data da exclusão')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Tipo
+                      {t('Type', 'Tipo')}
                     </TableHeaderCell>
                     <TableHeaderCell className={styles.detailsHeaderCell}>
-                      Tamanho
+                      {t('Size', 'Tamanho')}
                     </TableHeaderCell>
                   </TableRow>
                 </TableHeader>
@@ -3758,7 +4044,7 @@ export function ExplorerView({
                   });
                 }}
               >
-                <Text size={200}>A Lixeira está vazia.</Text>
+                <Text size={200}>{t('Recycle Bin is empty.', 'A Lixeira está vazia.')}</Text>
               </div>
             ))}
 
@@ -3862,7 +4148,7 @@ export function ExplorerView({
                 }}
               >
                 <WinThisPcIcon />
-                <span>Abrir</span>
+                <span>{t('Open', 'Abrir')}</span>
               </button>
               <div className={styles.sidebarDivider} />
               <button
@@ -3874,7 +4160,7 @@ export function ExplorerView({
                 }}
               >
                 <Settings20Regular style={{ color: '#0078D4' }} />
-                <span>Configurações do sistema</span>
+                <span>{t('System settings', 'Configurações do sistema')}</span>
               </button>
             </>
           )}
@@ -3891,7 +4177,12 @@ export function ExplorerView({
                 }}
               >
                 <WinDriveIcon />
-                <span>Abrir {explorerContextMenu.label}</span>
+                <span>
+                  {t(
+                    `Open ${explorerContextMenu.label}`,
+                    `Abrir ${explorerContextMenu.label}`
+                  )}
+                </span>
               </button>
               <button
                 type="button"
@@ -3902,7 +4193,7 @@ export function ExplorerView({
                 }}
               >
                 <ArrowClockwise20Regular />
-                <span>Atualizar</span>
+                <span>{t('Refresh', 'Atualizar')}</span>
               </button>
               <div className={styles.sidebarDivider} />
               <button
@@ -3915,7 +4206,7 @@ export function ExplorerView({
                 }}
               >
                 <Settings20Regular style={{ color: '#0078D4' }} />
-                <span>Propriedades</span>
+                <span>{t('Properties', 'Propriedades')}</span>
               </button>
             </>
           )}
@@ -3934,7 +4225,7 @@ export function ExplorerView({
                     }}
                   >
                     <Win11FolderIcon size={18} />
-                    <span>Abrir</span>
+                    <span>{t('Open', 'Abrir')}</span>
                   </button>
                   <div className={styles.sidebarDivider} />
                 </>
@@ -3952,7 +4243,7 @@ export function ExplorerView({
                 }}
               >
                 <Cut20Regular />
-                <span>Recortar</span>
+                <span>{t('Cut', 'Recortar')}</span>
               </button>
               <button
                 type="button"
@@ -3967,7 +4258,7 @@ export function ExplorerView({
                 }}
               >
                 <Copy20Regular />
-                <span>Copiar</span>
+                <span>{t('Copy', 'Copiar')}</span>
               </button>
               {explorerContextMenu.entry.isDirectory && clipboard && (
                 <button
@@ -3980,7 +4271,7 @@ export function ExplorerView({
                   }}
                 >
                   <ClipboardPaste20Regular />
-                  <span>Colar dentro da pasta</span>
+                  <span>{t('Paste into folder', 'Colar dentro da pasta')}</span>
                 </button>
               )}
               <div className={styles.sidebarDivider} />
@@ -3995,7 +4286,7 @@ export function ExplorerView({
                   }}
                 >
                   <Rename20Regular />
-                  <span>Renomear</span>
+                  <span>{t('Rename', 'Renomear')}</span>
                 </button>
               )}
                 <button
@@ -4011,7 +4302,14 @@ export function ExplorerView({
                 }}
               >
                 <Delete20Regular />
-                <span>Excluir</span>
+                <span>
+                  {selectedEntries.length > 1
+                    ? t(
+                        `Delete (${selectedEntries.length})`,
+                        `Excluir (${selectedEntries.length})`
+                      )
+                    : t('Delete', 'Excluir')}
+                </span>
               </button>
             </>
           )}
@@ -4034,7 +4332,7 @@ export function ExplorerView({
                 }}
               >
                 <ArrowClockwise20Regular />
-                <span>Restaurar</span>
+                <span>{t('Restore', 'Restaurar')}</span>
               </button>
               <div className={styles.sidebarDivider} />
               <button
@@ -4053,7 +4351,7 @@ export function ExplorerView({
                 }}
               >
                 <Delete20Regular />
-                <span>Excluir permanentemente</span>
+                <span>{t('Delete permanently', 'Excluir permanentemente')}</span>
               </button>
             </>
           )}
@@ -4069,7 +4367,7 @@ export function ExplorerView({
                 }}
               >
                 <ArrowClockwise20Regular />
-                <span>Atualizar</span>
+                <span>{t('Refresh', 'Atualizar')}</span>
               </button>
               <button
                 type="button"
@@ -4081,7 +4379,7 @@ export function ExplorerView({
                 }}
               >
                 <Delete20Regular />
-                <span>Esvaziar Lixeira</span>
+                <span>{t('Empty Recycle Bin', 'Esvaziar Lixeira')}</span>
               </button>
             </>
           )}
@@ -4097,7 +4395,7 @@ export function ExplorerView({
                 }}
               >
                 <ArrowClockwise20Regular />
-                <span>Atualizar</span>
+                <span>{t('Refresh', 'Atualizar')}</span>
               </button>
               {(section === 'directory' || section === 'desktop') && (
                 <>
@@ -4110,7 +4408,7 @@ export function ExplorerView({
                     }}
                   >
                     <Win11FolderIcon size={18} />
-                    <span>Criar nova pasta</span>
+                    <span>{t('New folder', 'Criar nova pasta')}</span>
                   </button>
                   <button
                     type="button"
@@ -4121,7 +4419,7 @@ export function ExplorerView({
                     }}
                   >
                     <Win11TextFileIcon size={18} />
-                    <span>Novo documento de texto</span>
+                    <span>{t('New text document', 'Novo documento de texto')}</span>
                   </button>
                   <button
                     type="button"
@@ -4136,12 +4434,19 @@ export function ExplorerView({
                     <ClipboardPaste20Regular />
                     <span>
                       {clipboard
-                        ? `Colar (${
-                            clipboard.entries.length === 1
-                              ? clipboard.entries[0].name
-                              : `${clipboard.entries.length} itens`
-                          })`
-                        : 'Colar'}
+                        ? t(
+                            `Paste (${
+                              clipboard.entries.length === 1
+                                ? clipboard.entries[0].name
+                                : `${clipboard.entries.length} items`
+                            })`,
+                            `Colar (${
+                              clipboard.entries.length === 1
+                                ? clipboard.entries[0].name
+                                : `${clipboard.entries.length} itens`
+                            })`
+                          )
+                        : t('Paste', 'Colar')}
                     </span>
                   </button>
                 </>
@@ -4314,7 +4619,7 @@ export function ExplorerView({
                     }}
                   >
                     <span>Tipo:</span>
-                    <span>Disco Linux (Volume Local)</span>
+                    <span>{t('Linux Disk (Local Volume)', 'Disco Linux (Volume Local)')}</span>
                     <span>Sistema de arquivos:</span>
                     <span>{diskPropertiesTarget.filesystem.toUpperCase()}</span>
                   </div>
@@ -4419,7 +4724,7 @@ export function ExplorerView({
                       style={{ position: 'absolute', right: 0, bottom: '18px' }}
                       onClick={() => setDiskPropsTab('hardware')}
                     >
-                      Detalhes
+                      {t('Details', 'Detalhes')}
                     </button>
                   </div>
 
@@ -4635,42 +4940,52 @@ export function ExplorerView({
         </DialogSurface>
       </Dialog>
 
-      <Dialog
+      <WindowsConfirmWindow
         open={confirmEmptyTrashOpen}
-        onOpenChange={(_, data) => {
-          if (!data.open && !emptyingTrash) {
-            setConfirmEmptyTrashOpen(false);
-          }
+        title={t('Empty Recycle Bin', 'Esvaziar Lixeira')}
+        message={t(
+          `Are you sure you want to permanently delete all ${trashItems.length} item(s) from the Recycle Bin? This action cannot be undone.`,
+          `Deseja excluir permanentemente todos os ${trashItems.length} itens da Lixeira? Esta ação não pode ser desfeita.`
+        )}
+        confirmLabel={
+          emptyingTrash
+            ? t('Emptying...', 'Esvaziando...')
+            : t('Yes', 'Sim')
+        }
+        cancelLabel={t('No', 'Não')}
+        busy={emptyingTrash}
+        onCancel={() => {
+          if (!emptyingTrash) setConfirmEmptyTrashOpen(false);
         }}
-      >
-        <DialogSurface onClick={(event) => event.stopPropagation()}>
-          <DialogBody>
-            <DialogTitle>Esvaziar Lixeira</DialogTitle>
-            <DialogContent>
-              Deseja excluir permanentemente todos os {trashItems.length} itens
-              da Lixeira? Esta ação não pode ser desfeita.
-            </DialogContent>
-            <DialogActions>
-              <Button
-                appearance="secondary"
-                disabled={emptyingTrash}
-                onClick={() => setConfirmEmptyTrashOpen(false)}
-              >
-                Cancelar
-              </Button>
-              <Button
-                appearance="primary"
-                disabled={emptyingTrash}
-                onClick={() => {
-                  void handleEmptyTrash();
-                }}
-              >
-                {emptyingTrash ? 'Esvaziando...' : 'Esvaziar Lixeira'}
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+        onConfirm={() => {
+          void handleEmptyTrash();
+        }}
+      />
+
+      <FileTransferWindow
+        job={transferJob}
+        visible={transferWindowVisible}
+        onTogglePause={() => {
+          if (!transferJob) return;
+          void togglePauseTransfer(transferJob.jobId)
+            .then((next) => setTransferJob(next))
+            .catch(() => {});
+        }}
+        onCancel={() => {
+          if (!transferJob) return;
+          void cancelTransfer(transferJob.jobId)
+            .then(() => {
+              stopTransferPolling();
+              setTransferWindowVisible(false);
+              setTransferJob(null);
+              setClipboardFeedback(
+                t('Transfer cancelled.', 'Transferência cancelada.')
+              );
+              void loadSectionData(section, currentPath);
+            })
+            .catch(() => {});
+        }}
+      />
     </div>
   );
 }

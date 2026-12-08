@@ -5,6 +5,9 @@ import os
 import pwd
 import re
 import shutil
+import threading
+import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -384,14 +387,13 @@ class ExplorerPastePayload(BaseModel):
     destinationDir: str = Field(..., min_length=1)
 
 
-@router.post("/paste")
-def paste_entries(
-    payload: ExplorerPastePayload,
-    request: Request,
-    session: dict[str, Any] = Depends(require_active_session),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    """Copia ou move arquivos e pastas dentro de /home/opnserver."""
+_TRANSFER_CHUNK_SIZE = 1024 * 1024  # 1 MB
+_TRANSFER_JOBS_LOCK = threading.Lock()
+_TRANSFER_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _validate_paste_request(payload: ExplorerPastePayload) -> tuple[Path, list[tuple[Path, Path]]]:
+    """Valida destino, origens e conflitos para operações de colar (copy/cut)."""
     dest_dir = _ensure_writable_admin_path(payload.destinationDir)
     if not dest_dir.exists() or not dest_dir.is_dir():
         raise HTTPException(
@@ -399,7 +401,7 @@ def paste_entries(
             detail=f"Diretório de destino não encontrado: {dest_dir}",
         )
 
-    processed = 0
+    pairs: list[tuple[Path, Path]] = []
     for raw_src in payload.sourcePaths:
         try:
             src = Path(raw_src).resolve()
@@ -431,7 +433,332 @@ def paste_entries(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Já existe '{src.name}' no destino.",
             )
+        pairs.append((src, target))
+    return dest_dir, pairs
 
+
+def _collect_transfer_plan(pairs: list[tuple[Path, Path]]) -> tuple[int, int]:
+    """Calcula total de bytes e total de arquivos envolvidos na transferência."""
+    total_bytes = 0
+    total_files = 0
+    for src, _ in pairs:
+        if src.is_dir():
+            for root, _dirs, files in os.walk(src):
+                for fname in files:
+                    fpath = Path(root) / fname
+                    total_files += 1
+                    try:
+                        total_bytes += fpath.stat().st_size
+                    except OSError:
+                        pass
+        else:
+            total_files += 1
+            try:
+                total_bytes += src.stat().st_size
+            except OSError:
+                pass
+    return total_bytes, max(total_files, len(pairs))
+
+
+def _copy_file_chunked(
+    src_file: Path,
+    dst_file: Path,
+    job_id: str,
+    pause_event: threading.Event,
+    cancel_event: threading.Event,
+) -> bool:
+    """Copia um arquivo em blocos de 1 MB atualizando o progresso do job."""
+    dst_file.parent.mkdir(parents=True, exist_ok=True)
+    with _TRANSFER_JOBS_LOCK:
+        job = _TRANSFER_JOBS.get(job_id)
+        if job:
+            job["currentItemName"] = src_file.name
+
+    with open(src_file, "rb") as f_in, open(dst_file, "wb") as f_out:
+        while True:
+            while not pause_event.is_set():
+                if cancel_event.is_set():
+                    return False
+                time.sleep(0.1)
+            if cancel_event.is_set():
+                return False
+
+            chunk = f_in.read(_TRANSFER_CHUNK_SIZE)
+            if not chunk:
+                break
+            f_out.write(chunk)
+            with _TRANSFER_JOBS_LOCK:
+                job = _TRANSFER_JOBS.get(job_id)
+                if job:
+                    job["copiedBytes"] += len(chunk)
+                    elapsed = max(0.05, time.monotonic() - job["startedMono"])
+                    speed = job["copiedBytes"] / elapsed
+                    job["speedBytesPerSec"] = speed
+                    remaining = max(0, job["totalBytes"] - job["copiedBytes"])
+                    job["etaSeconds"] = (remaining / speed) if speed > 0 else 0
+
+    try:
+        shutil.copystat(src_file, dst_file)
+    except OSError:
+        pass
+
+    with _TRANSFER_JOBS_LOCK:
+        job = _TRANSFER_JOBS.get(job_id)
+        if job:
+            job["completedFiles"] += 1
+    return True
+
+
+def _run_transfer_job(
+    job_id: str,
+    operation: Literal["copy", "cut"],
+    pairs: list[tuple[Path, Path]],
+    pause_event: threading.Event,
+    cancel_event: threading.Event,
+) -> None:
+    """Executa a transferência de arquivos em background com suporte a pausa/cancelamento."""
+    created_targets: list[Path] = []
+    try:
+        for src, target in pairs:
+            while not pause_event.is_set():
+                if cancel_event.is_set():
+                    break
+                time.sleep(0.1)
+            if cancel_event.is_set():
+                break
+
+            if operation == "cut":
+                with _TRANSFER_JOBS_LOCK:
+                    job = _TRANSFER_JOBS.get(job_id)
+                    if job:
+                        job["currentItemName"] = src.name
+                try:
+                    os.rename(src, target)
+                    created_targets.append(target)
+                    size = src.stat().st_size if target.is_file() else 0
+                    with _TRANSFER_JOBS_LOCK:
+                        job = _TRANSFER_JOBS.get(job_id)
+                        if job:
+                            job["copiedBytes"] = job["totalBytes"]
+                            job["completedFiles"] += 1
+                    continue
+                except OSError:
+                    # Cross-filesystem move: fall back to chunked copy + unlink
+                    pass
+
+            created_targets.append(target)
+            if src.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                for root, dirs, files in os.walk(src):
+                    rel = Path(root).relative_to(src)
+                    for dname in dirs:
+                        (target / rel / dname).mkdir(parents=True, exist_ok=True)
+                    for fname in files:
+                        if cancel_event.is_set():
+                            break
+                        ok = _copy_file_chunked(
+                            Path(root) / fname,
+                            target / rel / fname,
+                            job_id,
+                            pause_event,
+                            cancel_event,
+                        )
+                        if not ok:
+                            break
+                    if cancel_event.is_set():
+                        break
+                if not cancel_event.is_set() and operation == "cut":
+                    shutil.rmtree(src, ignore_errors=True)
+            else:
+                ok = _copy_file_chunked(src, target, job_id, pause_event, cancel_event)
+                if ok and operation == "cut":
+                    src.unlink(missing_ok=True)
+
+            if cancel_event.is_set():
+                break
+
+        if cancel_event.is_set():
+            for created in created_targets:
+                if created.exists():
+                    if created.is_dir():
+                        shutil.rmtree(created, ignore_errors=True)
+                    else:
+                        created.unlink(missing_ok=True)
+            with _TRANSFER_JOBS_LOCK:
+                job = _TRANSFER_JOBS.get(job_id)
+                if job:
+                    job["status"] = "cancelled"
+            return
+
+        with _TRANSFER_JOBS_LOCK:
+            job = _TRANSFER_JOBS.get(job_id)
+            if job:
+                job["copiedBytes"] = job["totalBytes"]
+                job["completedFiles"] = job["totalFiles"]
+                job["status"] = "completed"
+                job["etaSeconds"] = 0
+    except Exception as exc:
+        with _TRANSFER_JOBS_LOCK:
+            job = _TRANSFER_JOBS.get(job_id)
+            if job:
+                job["status"] = "error"
+                job["error"] = str(exc)
+
+
+@router.post("/paste/start")
+def start_paste_transfer(
+    payload: ExplorerPastePayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Inicia uma transferência em background e retorna o jobId para acompanhar o progresso."""
+    dest_dir, pairs = _validate_paste_request(payload)
+    total_bytes, total_files = _collect_transfer_plan(pairs)
+
+    job_id = str(uuid.uuid4())
+    pause_event = threading.Event()
+    pause_event.set()
+    cancel_event = threading.Event()
+
+    source_parent = pairs[0][0].parent.name or str(pairs[0][0].parent)
+    dest_name = dest_dir.name or str(dest_dir)
+
+    with _TRANSFER_JOBS_LOCK:
+        if len(_TRANSFER_JOBS) > 30:
+            done_keys = [
+                k for k, v in _TRANSFER_JOBS.items()
+                if v.get("status") in ("completed", "cancelled", "error")
+            ]
+            for k in done_keys[:15]:
+                _TRANSFER_JOBS.pop(k, None)
+        _TRANSFER_JOBS[job_id] = {
+            "jobId": job_id,
+            "operation": payload.operation,
+            "status": "running",
+            "totalBytes": total_bytes,
+            "copiedBytes": 0,
+            "totalItems": len(pairs),
+            "totalFiles": total_files,
+            "completedFiles": 0,
+            "currentItemName": pairs[0][0].name,
+            "sourceDirName": source_parent,
+            "destinationDirName": dest_name,
+            "destinationDir": str(dest_dir),
+            "speedBytesPerSec": 0.0,
+            "etaSeconds": 0.0,
+            "startedMono": time.monotonic(),
+            "error": None,
+            "_pauseEvent": pause_event,
+            "_cancelEvent": cancel_event,
+        }
+
+    _record_explorer_audit(
+        db, session, request, f"paste_{payload.operation}", str(dest_dir)
+    )
+
+    worker = threading.Thread(
+        target=_run_transfer_job,
+        args=(job_id, payload.operation, pairs, pause_event, cancel_event),
+        daemon=True,
+    )
+    worker.start()
+
+    return {
+        "jobId": job_id,
+        "totalBytes": total_bytes,
+        "totalItems": len(pairs),
+    }
+
+
+def _serialize_transfer_job(job: dict[str, Any]) -> dict[str, Any]:
+    total = max(1, int(job["totalBytes"]))
+    copied = min(total, int(job["copiedBytes"]))
+    percent = 100 if job["status"] == "completed" else min(99, int((copied / total) * 100))
+    return {
+        "jobId": job["jobId"],
+        "operation": job["operation"],
+        "status": job["status"],
+        "percent": percent,
+        "totalBytes": job["totalBytes"],
+        "copiedBytes": job["copiedBytes"],
+        "totalItems": job["totalItems"],
+        "totalFiles": job["totalFiles"],
+        "completedFiles": job["completedFiles"],
+        "currentItemName": job["currentItemName"],
+        "sourceDirName": job["sourceDirName"],
+        "destinationDirName": job["destinationDirName"],
+        "destinationDir": job["destinationDir"],
+        "speedBytesPerSec": round(float(job["speedBytesPerSec"]), 1),
+        "etaSeconds": round(float(job["etaSeconds"]), 1),
+        "error": job["error"],
+    }
+
+
+@router.get("/paste/status/{job_id}")
+def get_paste_transfer_status(job_id: str) -> dict[str, Any]:
+    """Retorna o progresso atual de uma transferência iniciada com /paste/start."""
+    with _TRANSFER_JOBS_LOCK:
+        job = _TRANSFER_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Transferência não encontrada.",
+            )
+        return _serialize_transfer_job(job)
+
+
+@router.post("/paste/pause/{job_id}")
+def toggle_paste_transfer_pause(job_id: str) -> dict[str, Any]:
+    """Pausa ou retoma uma transferência em andamento."""
+    with _TRANSFER_JOBS_LOCK:
+        job = _TRANSFER_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Transferência não encontrada.",
+            )
+        pause_event: threading.Event = job["_pauseEvent"]
+        if job["status"] == "running":
+            pause_event.clear()
+            job["status"] = "paused"
+        elif job["status"] == "paused":
+            pause_event.set()
+            job["status"] = "running"
+        return _serialize_transfer_job(job)
+
+
+@router.post("/paste/cancel/{job_id}")
+def cancel_paste_transfer(job_id: str) -> dict[str, Any]:
+    """Cancela uma transferência em andamento e remove arquivos parciais."""
+    with _TRANSFER_JOBS_LOCK:
+        job = _TRANSFER_JOBS.get(job_id)
+        if not job:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Transferência não encontrada.",
+            )
+        cancel_event: threading.Event = job["_cancelEvent"]
+        pause_event: threading.Event = job["_pauseEvent"]
+        cancel_event.set()
+        pause_event.set()
+        if job["status"] in ("running", "paused"):
+            job["status"] = "cancelled"
+        return _serialize_transfer_job(job)
+
+
+@router.post("/paste")
+def paste_entries(
+    payload: ExplorerPastePayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Copia ou move arquivos e pastas dentro de /home/opnserver."""
+    dest_dir, pairs = _validate_paste_request(payload)
+
+    processed = 0
+    for src, target in pairs:
         try:
             if payload.operation == "copy":
                 if src.is_dir():

@@ -26,6 +26,7 @@ import {
 } from '../../services/systemService';
 import { PersonalizationDialog } from '../../components/PersonalizationDialog';
 import { SystemPropertiesWindow } from '../../components/SystemPropertiesWindow';
+import { useI18n } from '../../i18n/I18nContext';
 
 const useStyles = makeStyles({
   root: {
@@ -120,6 +121,7 @@ const useStyles = makeStyles({
 
 export function SystemView() {
   const styles = useStyles();
+  const { t } = useI18n();
   const { session } = useAuth();
   const username = session?.username ?? 'opnserver';
   const [info, setInfo] = useState<SystemInfoResponse | null>(null);
@@ -183,7 +185,10 @@ export function SystemView() {
     <div className={styles.root}>
       <div className={styles.headerRow}>
         <Title3 className={styles.pageTitle}>
-          Exibir informações básicas sobre o servidor
+          {t(
+            'View basic information about your server',
+            'Exibir informações básicas sobre o servidor'
+          )}
         </Title3>
         <Button
           size="small"
@@ -191,7 +196,7 @@ export function SystemView() {
           icon={loading ? <Spinner size="tiny" /> : <ArrowClockwise20Regular />}
           onClick={() => void loadSystemInfo()}
         >
-          Atualizar
+          {t('Refresh', 'Atualizar')}
         </Button>
       </div>
 
@@ -205,7 +210,7 @@ export function SystemView() {
       <section className={styles.section}>
         <div className={styles.sectionDividerRow}>
           <Text size={200} className={styles.sectionTitle}>
-            Edição do OPNServer
+            {t('OPNServer edition', 'Edição do OPNServer')}
           </Text>
           <div className={styles.dividerLine} />
         </div>
@@ -219,7 +224,10 @@ export function SystemView() {
               {info?.osVersion ?? 'Ubuntu Server 26.04'}
             </Text>
             <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
-              Plataforma open-source para administração de servidores de infraestrutura Linux.
+              {t(
+                'Open-source Linux infrastructure server administration platform.',
+                'Plataforma open-source para administração de servidores de infraestrutura Linux.'
+              )}
             </Text>
           </div>
 
@@ -236,7 +244,7 @@ export function SystemView() {
       <section className={styles.section}>
         <div className={styles.sectionDividerRow}>
           <Text size={200} className={styles.sectionTitle}>
-            Sistema
+            {t('System', 'Sistema')}
           </Text>
           <div className={styles.dividerLine} />
         </div>
@@ -244,27 +252,27 @@ export function SystemView() {
         <div className={styles.detailsLayout}>
           <div className={styles.kvTable}>
             <Text size={200} className={styles.kvLabel}>
-              Processador:
+              {t('Processor:', 'Processador:')}
             </Text>
             <Text size={200}>{info?.processor ?? '—'}</Text>
 
             <Text size={200} className={styles.kvLabel}>
-              Memória instalada (RAM):
+              {t('Installed memory (RAM):', 'Memória instalada (RAM):')}
             </Text>
             <Text size={200}>
               {info ? `${info.memoryTotalGb.toFixed(2)} GB` : '—'}
             </Text>
 
             <Text size={200} className={styles.kvLabel}>
-              Armazenamento:
+              {t('Storage:', 'Armazenamento:')}
             </Text>
             <Text size={200}>{info?.storageSummary ?? '—'}</Text>
 
             <Text size={200} className={styles.kvLabel}>
-              Tipo de sistema:
+              {t('System type:', 'Tipo de sistema:')}
             </Text>
             <Text size={200}>
-              {info?.architecture ?? 'Ubuntu Server 26.04 (64 bits)'}
+              {info?.architecture ?? 'Ubuntu Server 26.04 (64-bit)'}
             </Text>
           </div>
         </div>
@@ -274,7 +282,10 @@ export function SystemView() {
       <section className={styles.section}>
         <div className={styles.sectionDividerRow}>
           <Text size={200} className={styles.sectionTitle}>
-            Nome do servidor, domínio e configurações
+            {t(
+              'Computer name, domain, and workgroup settings',
+              'Nome do servidor, domínio e configurações'
+            )}
           </Text>
           <div className={styles.dividerLine} />
         </div>
@@ -282,17 +293,17 @@ export function SystemView() {
         <div className={styles.detailsLayout}>
           <div className={styles.kvTable}>
             <Text size={200} className={styles.kvLabel}>
-              Nome do servidor:
+              {t('Computer name:', 'Nome do servidor:')}
             </Text>
             <Text size={200}>{info?.hostname ?? '—'}</Text>
 
             <Text size={200} className={styles.kvLabel}>
-              Nome completo do servidor:
+              {t('Full computer name:', 'Nome completo do servidor:')}
             </Text>
             <Text size={200}>{info?.fqdn ?? '—'}</Text>
 
             <Text size={200} className={styles.kvLabel}>
-              Domínio Active Directory:
+              {t('Active Directory Domain:', 'Domínio Active Directory:')}
             </Text>
             <Text size={200}>{info?.domainName ?? '—'}</Text>
           </div>
@@ -302,7 +313,7 @@ export function SystemView() {
             onClick={() => setPropertiesOpen(true)}
           >
             <Shield20Filled style={{ color: '#0078d4' }} />
-            <span>Alterar configurações</span>
+            <span>{t('Change settings', 'Alterar configurações')}</span>
           </Link>
         </div>
       </section>
@@ -311,7 +322,10 @@ export function SystemView() {
       <section className={styles.section}>
         <div className={styles.sectionDividerRow}>
           <Text size={200} className={styles.sectionTitle}>
-            Data, hora, NTP e personalização do painel
+            {t(
+              'Date, time, NTP, and personalization',
+              'Data, hora, NTP e personalização do painel'
+            )}
           </Text>
           <div className={styles.dividerLine} />
         </div>
@@ -320,12 +334,13 @@ export function SystemView() {
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
             <Clock20Regular />
             <Text size={200}>
-              Fuso horário: <strong>{info?.timezone ?? 'America/Sao_Paulo'}</strong>
+              {t('Time zone:', 'Fuso horário:')}{' '}
+              <strong>{info?.timezone ?? 'America/Sao_Paulo'}</strong>
             </Text>
           </span>
 
           <Switch
-            label="Sincronização NTP"
+            label={t('NTP synchronization', 'Sincronização NTP')}
             checked={info?.ntpEnabled ?? true}
             disabled={!info}
           />
@@ -338,7 +353,7 @@ export function SystemView() {
             icon={<Image20Regular />}
             onClick={() => setPersonalizationOpen(true)}
           >
-            Personalização
+            {t('Personalization', 'Personalização')}
           </Button>
         </div>
       </section>

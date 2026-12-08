@@ -39,6 +39,7 @@ import {
   type StartMenuStyle,
   type UploadedWallpaperItem,
 } from '../services/systemService';
+import { useI18n } from '../i18n/I18nContext';
 
 interface PersonalizationDialogProps {
   open: boolean;
@@ -51,12 +52,12 @@ const DEFAULT_DESKTOP_WALLPAPER = '/images/wallpapers/bg01.jpg';
 const DEFAULT_LOCK_WALLPAPER = '/images/wallpapers/bg02.jpg';
 
 const BUILTIN_WALLPAPERS = [
-  { label: 'Tema 01', url: '/images/wallpapers/bg01.jpg' },
-  { label: 'Tema 02', url: '/images/wallpapers/bg02.jpg' },
-  { label: 'Tema 03', url: '/images/wallpapers/bg03.jpg' },
-  { label: 'Tema 04', url: '/images/wallpapers/bg04.jpg' },
-  { label: 'Tema 05', url: '/images/wallpapers/bg05.jpg' },
-  { label: 'Tema 06', url: '/images/wallpapers/bg06.jpg' },
+  { en: 'Theme 01', pt: 'Tema 01', url: '/images/wallpapers/bg01.jpg' },
+  { en: 'Theme 02', pt: 'Tema 02', url: '/images/wallpapers/bg02.jpg' },
+  { en: 'Theme 03', pt: 'Tema 03', url: '/images/wallpapers/bg03.jpg' },
+  { en: 'Theme 04', pt: 'Tema 04', url: '/images/wallpapers/bg04.jpg' },
+  { en: 'Theme 05', pt: 'Tema 05', url: '/images/wallpapers/bg05.jpg' },
+  { en: 'Theme 06', pt: 'Tema 06', url: '/images/wallpapers/bg06.jpg' },
 ];
 
 function normalizeWallpaperUrl(url: string | undefined, fallback: string): string {
@@ -66,22 +67,72 @@ function normalizeWallpaperUrl(url: string | undefined, fallback: string): strin
   return url;
 }
 
+function preloadImages(urls: string[], timeoutMs = 4000): Promise<void> {
+  const uniqueUrls = Array.from(new Set(urls.filter(Boolean)));
+  if (uniqueUrls.length === 0) {
+    return Promise.resolve();
+  }
+  const loaders = uniqueUrls.map(
+    (src) =>
+      new Promise<void>((resolve) => {
+        const img = new Image();
+        img.onload = () => resolve();
+        img.onerror = () => resolve();
+        img.src = src;
+      })
+  );
+  const timeout = new Promise<void>((resolve) => {
+    window.setTimeout(resolve, timeoutMs);
+  });
+  return Promise.race([Promise.all(loaders).then(() => undefined), timeout]);
+}
+
 const useStyles = makeStyles({
-  surface: {
+  window: {
+    position: 'fixed',
+    zIndex: 910,
     width: 'min(740px, calc(100vw - 32px))',
-    maxWidth: '740px',
+    maxHeight: 'calc(100vh - 64px)',
+    display: 'flex',
+    flexDirection: 'column',
     backgroundColor: '#f3f4f6',
-    padding: '20px 24px',
-    borderRadius: '10px',
+    border: '1px solid #9ca3af',
+    borderRadius: '8px',
+    boxShadow: '0 18px 42px rgba(15, 23, 42, 0.28)',
+    overflow: 'hidden',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+  },
+  titleBar: {
+    height: '32px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: '0 6px 0 12px',
+    backgroundColor: '#ffffff',
+    borderBottom: '1px solid #e5e7eb',
+    userSelect: 'none',
+    cursor: 'default',
+    flexShrink: 0,
+  },
+  titleBarText: {
+    fontSize: '12px',
+    fontWeight: 600,
+    color: '#111827',
+  },
+  bodyScroll: {
+    padding: '18px 24px 20px',
+    overflowY: 'auto',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '16px',
   },
   header: {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginBottom: '16px',
   },
   title: {
-    fontSize: '24px',
+    fontSize: '22px',
     fontWeight: 600,
     color: '#1b1b1b',
   },
@@ -266,6 +317,7 @@ export function PersonalizationDialog({
   onDesktopWallpaperChanged,
 }: PersonalizationDialogProps) {
   const styles = useStyles();
+  const { t } = useI18n();
   const { session } = useAuth();
   const username = session?.username ?? 'opnserver';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -288,14 +340,44 @@ export function PersonalizationDialog({
     intent: 'success' | 'error';
     text: string;
   } | null>(null);
+  const [pos, setPos] = useState({ x: 140, y: 56 });
+  const [drag, setDrag] = useState<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!drag) return;
+    const onMove = (e: PointerEvent) => {
+      const nextX = Math.max(8, Math.min(window.innerWidth - 220, drag.origX + (e.clientX - drag.startX)));
+      const nextY = Math.max(8, Math.min(window.innerHeight - 80, drag.origY + (e.clientY - drag.startY)));
+      setPos({ x: nextX, y: nextY });
+    };
+    const onUp = () => setDrag(null);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [drag]);
 
   useEffect(() => {
     if (!open) {
       return;
     }
+    const baseWidth = Math.min(740, window.innerWidth - 32);
+    const baseX = Math.max(16, Math.round((window.innerWidth - baseWidth) / 2));
+    const baseY = Math.max(24, Math.round((window.innerHeight - 560) / 2));
+    setPos({ x: baseX, y: baseY });
     setActiveTarget('desktop');
     setFeedback(null);
     let cancelled = false;
+    document.body.style.cursor = 'progress';
     async function load() {
       setLoading(true);
       try {
@@ -305,19 +387,20 @@ export function PersonalizationDialog({
           fetchUploadedWallpapers().catch(() => []),
         ]);
         if (cancelled) return;
-        setAvatarUrl(appearance?.avatarUrl ?? '');
+        const resolvedDesktop = prefs?.wallpaper_url
+          ? normalizeWallpaperUrl(prefs.wallpaper_url, DEFAULT_DESKTOP_WALLPAPER)
+          : desktopUrl;
+        const resolvedLock = appearance?.lockWallpaperUrl
+          ? normalizeWallpaperUrl(appearance.lockWallpaperUrl, DEFAULT_LOCK_WALLPAPER)
+          : lockUrl;
+        const resolvedAvatar = appearance?.avatarUrl ?? '';
+
+        setAvatarUrl(resolvedAvatar);
         if (prefs?.wallpaper_url) {
-          setDesktopUrl(
-            normalizeWallpaperUrl(prefs.wallpaper_url, DEFAULT_DESKTOP_WALLPAPER)
-          );
+          setDesktopUrl(resolvedDesktop);
         }
         if (appearance?.lockWallpaperUrl) {
-          setLockUrl(
-            normalizeWallpaperUrl(
-              appearance.lockWallpaperUrl,
-              DEFAULT_LOCK_WALLPAPER
-            )
-          );
+          setLockUrl(resolvedLock);
         }
         let userMenuStyle: StartMenuStyle | null = null;
         if (prefs?.desktop_layout_json) {
@@ -344,13 +427,25 @@ export function PersonalizationDialog({
           setStartMenuStyle(appearance.startMenuStyle);
         }
         setUploadedItems(uploads);
+
+        await preloadImages([
+          ...BUILTIN_WALLPAPERS.map((item) => item.url),
+          ...uploads.map((item) => item.url),
+          resolvedDesktop,
+          resolvedLock,
+          resolvedAvatar,
+        ]);
       } finally {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          document.body.style.cursor = '';
+        }
       }
     }
     void load();
     return () => {
       cancelled = true;
+      document.body.style.cursor = '';
     };
   }, [open, username]);
 
@@ -370,7 +465,7 @@ export function PersonalizationDialog({
       );
       setFeedback({
         intent: 'success',
-        text: 'Foto de perfil atualizada com sucesso.',
+        text: t('Profile picture updated successfully.', 'Foto de perfil atualizada com sucesso.'),
       });
     } catch (err) {
       setFeedback({
@@ -378,7 +473,7 @@ export function PersonalizationDialog({
         text:
           err instanceof Error
             ? err.message
-            : 'Falha ao enviar foto de perfil.',
+            : t('Failed to upload profile picture.', 'Falha ao enviar foto de perfil.'),
       });
     } finally {
       setSaving(false);
@@ -398,7 +493,7 @@ export function PersonalizationDialog({
       );
       setFeedback({
         intent: 'success',
-        text: 'Foto de perfil removida.',
+        text: t('Profile picture removed.', 'Foto de perfil removida.'),
       });
     } catch (err) {
       setFeedback({
@@ -406,7 +501,7 @@ export function PersonalizationDialog({
         text:
           err instanceof Error
             ? err.message
-            : 'Falha ao remover foto de perfil.',
+            : t('Failed to remove profile picture.', 'Falha ao remover foto de perfil.'),
       });
     } finally {
       setSaving(false);
@@ -429,14 +524,14 @@ export function PersonalizationDialog({
         );
         setFeedback({
           intent: 'success',
-          text: `Tela de fundo atualizada para ${username}.`,
+          text: t(`Desktop background updated for ${username}.`, `Tela de fundo atualizada para ${username}.`),
         });
       } else {
         await updateLockWallpaper(username, url);
         setLockUrl(url);
         setFeedback({
           intent: 'success',
-          text: 'Imagem da tela de logon atualizada com sucesso.',
+          text: t('Sign-in screen image updated successfully.', 'Imagem da tela de logon atualizada com sucesso.'),
         });
       }
     } catch (err) {
@@ -445,7 +540,7 @@ export function PersonalizationDialog({
         text:
           err instanceof Error
             ? err.message
-            : 'Falha ao salvar papel de parede no banco de dados.',
+            : t('Failed to save wallpaper to the database.', 'Falha ao salvar papel de parede no banco de dados.'),
       });
     } finally {
       setSaving(false);
@@ -468,8 +563,8 @@ export function PersonalizationDialog({
         intent: 'success',
         text:
           nextStyle === 'minimal'
-            ? 'Menu Iniciar alterado para o modo minimalista por categorias.'
-            : 'Menu Iniciar alterado para o modo padrão.',
+            ? t('Start Menu switched to minimalist category mode.', 'Menu Iniciar alterado para o modo minimalista por categorias.')
+            : t('Start Menu switched to standard mode.', 'Menu Iniciar alterado para o modo padrão.'),
       });
     } catch (err) {
       setFeedback({
@@ -477,7 +572,7 @@ export function PersonalizationDialog({
         text:
           err instanceof Error
             ? err.message
-            : 'Falha ao salvar o estilo do Menu Iniciar.',
+            : t('Failed to save Start Menu style.', 'Falha ao salvar o estilo do Menu Iniciar.'),
       });
     } finally {
       setSaving(false);
@@ -504,13 +599,19 @@ export function PersonalizationDialog({
         );
         setFeedback({
           intent: 'success',
-          text: 'Imagem personalizada aplicada à área de trabalho e salva no servidor.',
+          text: t(
+            'Custom image applied to desktop and saved on the server.',
+            'Imagem personalizada aplicada à área de trabalho e salva no servidor.'
+          ),
         });
       } else {
         setLockUrl(res.url);
         setFeedback({
           intent: 'success',
-          text: 'Imagem personalizada aplicada à tela de logon e salva no servidor.',
+          text: t(
+            'Custom image applied to sign-in screen and saved on the server.',
+            'Imagem personalizada aplicada à tela de logon e salva no servidor.'
+          ),
         });
       }
     } catch (err) {
@@ -519,7 +620,7 @@ export function PersonalizationDialog({
         text:
           err instanceof Error
             ? err.message
-            : 'Falha ao enviar imagem personalizada.',
+            : t('Failed to upload custom image.', 'Falha ao enviar imagem personalizada.'),
       });
     } finally {
       setSaving(false);
@@ -553,7 +654,7 @@ export function PersonalizationDialog({
       }
       setFeedback({
         intent: 'success',
-        text: 'Imagem personalizada excluída com sucesso.',
+        text: t('Custom image deleted successfully.', 'Imagem personalizada excluída com sucesso.'),
       });
     } catch (err) {
       setFeedback({
@@ -561,43 +662,68 @@ export function PersonalizationDialog({
         text:
           err instanceof Error
             ? err.message
-            : 'Falha ao excluir imagem personalizada.',
+            : t('Failed to delete custom image.', 'Falha ao excluir imagem personalizada.'),
       });
     } finally {
       setSaving(false);
     }
   }
 
+  if (!open || loading) {
+    return null;
+  }
+
   return (
     <>
-      <Dialog
-        open={open}
-        onOpenChange={(_e, data) => {
-          if (!data.open) {
-            onClose();
-          }
-        }}
-      >
-      <DialogSurface
-        className={styles.surface}
+      <div
+        role="dialog"
+        aria-label={
+          mode === 'desktop-only'
+            ? t('Desktop Background', 'Tela de fundo da área de trabalho')
+            : t('Personalization', 'Personalização')
+        }
+        className={styles.window}
+        style={{ left: `${pos.x}px`, top: `${pos.y}px` }}
+        onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => e.stopPropagation()}
       >
-        <DialogBody style={{ display: 'block' }}>
+        <div
+          className={styles.titleBar}
+          onPointerDown={(e) => {
+            if (e.button !== 0) return;
+            setDrag({
+              startX: e.clientX,
+              startY: e.clientY,
+              origX: pos.x,
+              origY: pos.y,
+            });
+          }}
+        >
+          <span className={styles.titleBarText}>
+            {mode === 'desktop-only'
+              ? t('Desktop Background', 'Tela de fundo da área de trabalho')
+              : t('Personalization', 'Personalização')}
+          </span>
+          <Button
+            appearance="subtle"
+            size="small"
+            icon={<Dismiss20Regular />}
+            aria-label={t('Close', 'Fechar')}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={onClose}
+          />
+        </div>
+
+        <div className={styles.bodyScroll}>
           <div className={styles.header}>
             <Text className={styles.title}>
               {mode === 'desktop-only'
-                ? 'Tela de fundo da área de trabalho'
-                : 'Personalização'}
+                ? t('Desktop Background', 'Tela de fundo da área de trabalho')
+                : t('Personalization', 'Personalização')}
             </Text>
-            <Button
-              appearance="subtle"
-              icon={<Dismiss20Regular />}
-              aria-label="Fechar"
-              onClick={onClose}
-            />
           </div>
 
-          <DialogContent className={styles.content}>
+          <div className={styles.content}>
             <input
               ref={fileInputRef}
               type="file"
@@ -614,7 +740,7 @@ export function PersonalizationDialog({
             />
 
             {loading ? (
-              <Spinner size="small" label="Carregando configurações..." />
+              <Spinner size="small" label={t('Loading settings...', 'Carregando configurações...')} />
             ) : (
               <>
                 <div className={styles.heroRow}>
@@ -637,8 +763,8 @@ export function PersonalizationDialog({
                   <div className={styles.themePickerCol}>
                     <Text size={300} weight="semibold">
                       {effectiveTarget === 'desktop'
-                        ? 'Selecionar uma imagem para a área de trabalho'
-                        : 'Selecionar uma imagem para a tela de logon'}
+                        ? t('Choose a desktop background image', 'Selecionar uma imagem para a área de trabalho')
+                        : t('Choose a sign-in screen image', 'Selecionar uma imagem para a tela de logon')}
                     </Text>
 
                     <div className={styles.thumbsGrid}>
@@ -649,7 +775,7 @@ export function PersonalizationDialog({
                             key={item.url}
                             type="button"
                             disabled={saving}
-                            title={`${item.label} (padrão do sistema)`}
+                            title={`${t(item.en, item.pt)} (${t('system default', 'padrão do sistema')})`}
                             className={`${styles.thumbCard} ${
                               selected ? styles.thumbCardSelected : ''
                             }`}
@@ -670,7 +796,7 @@ export function PersonalizationDialog({
                             key={item.filename}
                             role="button"
                             tabIndex={0}
-                            title={`Imagem enviada (${item.filename})`}
+                            title={t(`Uploaded image (${item.filename})`, `Imagem enviada (${item.filename})`)}
                             className={`${styles.thumbCard} ${
                               selected ? styles.thumbCardSelected : ''
                             }`}
@@ -685,8 +811,8 @@ export function PersonalizationDialog({
                             <button
                               type="button"
                               className={styles.thumbDeleteBtn}
-                              title="Excluir imagem enviada"
-                              aria-label={`Excluir ${item.filename}`}
+                              title={t('Delete uploaded image', 'Excluir imagem enviada')}
+                              aria-label={t(`Delete ${item.filename}`, `Excluir ${item.filename}`)}
                               disabled={saving}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -726,13 +852,16 @@ export function PersonalizationDialog({
                       <Image20Regular />
                       <div className={styles.settingRowText}>
                         <Text size={300} weight="semibold">
-                          Tela de fundo
+                          {t('Background', 'Tela de fundo')}
                         </Text>
                         <Text
                           size={200}
                           style={{ color: tokens.colorNeutralForeground3 }}
                         >
-                          Imagem da área de trabalho do usuário ({username})
+                          {t(
+                            `Desktop image for user (${username})`,
+                            `Imagem da área de trabalho do usuário (${username})`
+                          )}
                         </Text>
                       </div>
                     </div>
@@ -748,7 +877,7 @@ export function PersonalizationDialog({
                           fileInputRef.current?.click();
                         }}
                       >
-                        Procurar fotos
+                        {t('Browse photos', 'Procurar fotos')}
                       </Button>
                       <ChevronRight16Regular />
                     </div>
@@ -775,13 +904,16 @@ export function PersonalizationDialog({
                         <LockClosed20Regular />
                         <div className={styles.settingRowText}>
                           <Text size={300} weight="semibold">
-                            Tela de bloqueio (Logon)
+                            {t('Lock screen (Sign-in)', 'Tela de bloqueio (Logon)')}
                           </Text>
                           <Text
                             size={200}
                             style={{ color: tokens.colorNeutralForeground3 }}
                           >
-                            Imagem exibida na tela de logon do servidor
+                            {t(
+                              'Image displayed on the server sign-in screen',
+                              'Imagem exibida na tela de logon do servidor'
+                            )}
                           </Text>
                         </div>
                       </div>
@@ -797,7 +929,7 @@ export function PersonalizationDialog({
                             fileInputRef.current?.click();
                           }}
                         >
-                          Procurar fotos
+                          {t('Browse photos', 'Procurar fotos')}
                         </Button>
                         <ChevronRight16Regular />
                       </div>
@@ -810,7 +942,7 @@ export function PersonalizationDialog({
                         {avatarUrl ? (
                           <img
                             src={avatarUrl}
-                            alt="Foto de perfil"
+                            alt={t('Profile picture', 'Foto de perfil')}
                             style={{
                               width: '32px',
                               height: '32px',
@@ -825,13 +957,16 @@ export function PersonalizationDialog({
                         )}
                         <div className={styles.settingRowText}>
                           <Text size={300} weight="semibold">
-                            Foto de perfil
+                            {t('Profile picture', 'Foto de perfil')}
                           </Text>
                           <Text
                             size={200}
                             style={{ color: tokens.colorNeutralForeground3 }}
                           >
-                            Imagem exibida no login e no Menu Iniciar (PNG, JPG ou WEBP até 2 MB)
+                            {t(
+                              'Image displayed at sign-in and Start Menu (PNG, JPG or WEBP up to 2 MB)',
+                              'Imagem exibida no login e no Menu Iniciar (PNG, JPG ou WEBP até 2 MB)'
+                            )}
                           </Text>
                         </div>
                       </div>
@@ -844,7 +979,7 @@ export function PersonalizationDialog({
                             disabled={saving}
                             onClick={() => void handleRemoveAvatar()}
                           >
-                            Remover
+                            {t('Remove', 'Remover')}
                           </Button>
                         )}
                         <Button
@@ -854,7 +989,7 @@ export function PersonalizationDialog({
                           disabled={saving}
                           onClick={() => avatarInputRef.current?.click()}
                         >
-                          Procurar foto
+                          {t('Browse photo', 'Procurar foto')}
                         </Button>
                       </div>
                     </div>
@@ -866,13 +1001,16 @@ export function PersonalizationDialog({
                         <AppsList20Regular />
                         <div className={styles.settingRowText}>
                           <Text size={300} weight="semibold">
-                            Menu Iniciar
+                            {t('Start Menu', 'Menu Iniciar')}
                           </Text>
                           <Text
                             size={200}
                             style={{ color: tokens.colorNeutralForeground3 }}
                           >
-                            Escolha entre o layout padrão ou minimalista por categorias
+                            {t(
+                              'Choose between standard or minimalist layout by category',
+                              'Escolha entre o layout padrão ou minimalista por categorias'
+                            )}
                           </Text>
                         </div>
                       </div>
@@ -889,7 +1027,7 @@ export function PersonalizationDialog({
                             void handleStartMenuStyleChange('standard')
                           }
                         >
-                          Padrão
+                          {t('Standard', 'Padrão')}
                         </Button>
                         <Button
                           size="small"
@@ -903,7 +1041,7 @@ export function PersonalizationDialog({
                             void handleStartMenuStyleChange('minimal')
                           }
                         >
-                          Minimalista
+                          {t('Minimalist', 'Minimalista')}
                         </Button>
                       </div>
                     </div>
@@ -917,10 +1055,9 @@ export function PersonalizationDialog({
                 <MessageBarBody>{feedback.text}</MessageBarBody>
               </MessageBar>
             )}
-          </DialogContent>
-        </DialogBody>
-      </DialogSurface>
-      </Dialog>
+          </div>
+        </div>
+      </div>
 
       <Dialog
         open={pendingDelete !== null}
@@ -932,24 +1069,25 @@ export function PersonalizationDialog({
       >
         <DialogSurface onClick={(e) => e.stopPropagation()}>
           <DialogBody>
-            <DialogTitle>Excluir imagem enviada?</DialogTitle>
+            <DialogTitle>{t('Delete uploaded image?', 'Excluir imagem enviada?')}</DialogTitle>
             <DialogContent>
-              Deseja excluir permanentemente a imagem &ldquo;
-              {pendingDelete?.filename}&rdquo;? Se ela estiver em uso, o sistema
-              voltará para a imagem padrão.
+              {t(
+                `Do you want to permanently delete the image "${pendingDelete?.filename}"? If it is in use, the system will revert to the default image.`,
+                `Deseja excluir permanentemente a imagem "${pendingDelete?.filename}"? Se ela estiver em uso, o sistema voltará para a imagem padrão.`
+              )}
             </DialogContent>
             <DialogActions>
               <Button
                 appearance="secondary"
                 onClick={() => setPendingDelete(null)}
               >
-                Cancelar
+                {t('Cancel', 'Cancelar')}
               </Button>
               <Button
                 appearance="primary"
                 onClick={() => void confirmDeleteUploaded()}
               >
-                Excluir
+                {t('Delete', 'Excluir')}
               </Button>
             </DialogActions>
           </DialogBody>

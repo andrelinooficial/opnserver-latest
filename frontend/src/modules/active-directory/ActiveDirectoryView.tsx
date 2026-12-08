@@ -45,6 +45,7 @@ import {
   type AdDirectoryObject,
   type AdObjectType,
 } from '../../services/adService';
+import { useI18n } from '../../i18n/I18nContext';
 
 const DEFAULT_AD_CONTAINERS: AdContainerNode[] = [
   { dn: 'CN=Builtin', name: 'Builtin', kind: 'builtin' },
@@ -340,6 +341,7 @@ function renderAdObjectIcon(type: AdObjectType) {
 
 export function ActiveDirectoryView() {
   const styles = useStyles();
+  const { t } = useI18n();
   const [domainName, setDomainName] = useState<string>('opnserver.local');
   const [containers, setContainers] = useState<AdContainerNode[]>(
     DEFAULT_AD_CONTAINERS
@@ -376,12 +378,15 @@ export function ActiveDirectoryView() {
       setError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível conectar ao Samba 4 AD DC via backend.'
+          : t(
+              'Could not connect to Samba 4 AD DC via backend.',
+              'Não foi possível conectar ao Samba 4 AD DC via backend.'
+            )
       );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   const loadNodeObjects = useCallback(async (dn: string) => {
     if (dn === 'savestates') {
@@ -399,12 +404,15 @@ export function ActiveDirectoryView() {
       setError(
         err instanceof Error
           ? err.message
-          : 'Aguardando endpoints reais do Active Directory (/api/ad/objects).'
+          : t(
+              'Waiting for Active Directory backend endpoints (/api/ad/objects).',
+              'Aguardando endpoints reais do Active Directory (/api/ad/objects).'
+            )
       );
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     void loadOverview();
@@ -464,13 +472,13 @@ export function ActiveDirectoryView() {
         <Menu>
           <MenuTrigger disableButtonEnhancement>
             <Button appearance="subtle" className={styles.menuBarBtn}>
-              Arquivo
+              {t('File', 'Arquivo')}
             </Button>
           </MenuTrigger>
           <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
               <MenuItem onClick={() => void loadOverview()}>
-                Atualizar console
+                {t('Refresh console', 'Atualizar console')}
               </MenuItem>
             </MenuList>
           </MenuPopover>
@@ -479,7 +487,7 @@ export function ActiveDirectoryView() {
         <Menu>
           <MenuTrigger disableButtonEnhancement>
             <Button appearance="subtle" className={styles.menuBarBtn}>
-              Ação
+              {t('Action', 'Ação')}
             </Button>
           </MenuTrigger>
           <MenuPopover className="opn-mmc-menu-popover">
@@ -488,19 +496,19 @@ export function ActiveDirectoryView() {
                 icon={<PersonAdd20Regular />}
                 onClick={() => setCreateDialog('user')}
               >
-                Novo Usuário
+                {t('New User', 'Novo Usuário')}
               </MenuItem>
               <MenuItem
                 icon={<PeopleAdd20Regular />}
                 onClick={() => setCreateDialog('group')}
               >
-                Novo Grupo
+                {t('New Group', 'Novo Grupo')}
               </MenuItem>
               <MenuItem
                 icon={<FolderAdd20Regular />}
                 onClick={() => setCreateDialog('ou')}
               >
-                Nova Unidade Organizacional (OU)
+                {t('New Organizational Unit (OU)', 'Nova Unidade Organizacional (OU)')}
               </MenuItem>
             </MenuList>
           </MenuPopover>
@@ -511,10 +519,10 @@ export function ActiveDirectoryView() {
           className={styles.menuBarBtn}
           onClick={() => setSearchOpen((prev) => !prev)}
         >
-          Exibir
+          {t('View', 'Exibir')}
         </Button>
         <Button appearance="subtle" className={styles.menuBarBtn}>
-          Ajuda
+          {t('Help', 'Ajuda')}
         </Button>
       </div>
 
@@ -525,7 +533,7 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<ArrowLeft20Regular />}
-          aria-label="Voltar"
+          aria-label={t('Back', 'Voltar')}
           onClick={() => setSelectedNodeDn('CN=Users')}
         />
         <Button
@@ -533,7 +541,7 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<ArrowRight20Regular />}
-          aria-label="Avançar"
+          aria-label={t('Forward', 'Avançar')}
           disabled
         />
         <Button
@@ -541,7 +549,7 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<ArrowUp20Regular />}
-          aria-label="Um nível acima"
+          aria-label={t('Up one level', 'Um nível acima')}
           onClick={() => setSelectedNodeDn('domain-root')}
         />
         <Button
@@ -549,8 +557,8 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<PanelLeft20Regular style={{ color: '#2563EB' }} />}
-          title="Mostrar/Ocultar árvore do console"
-          aria-label="Mostrar/Ocultar árvore"
+          title={t('Show/Hide console tree', 'Mostrar/Ocultar árvore do console')}
+          aria-label={t('Show/Hide tree', 'Mostrar/Ocultar árvore')}
           onClick={() => setTreeVisible((prev) => !prev)}
         />
 
@@ -561,8 +569,8 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<Delete20Regular style={{ color: '#DC2626' }} />}
-          title="Excluir objeto selecionado"
-          aria-label="Excluir"
+          title={t('Delete selected object', 'Excluir objeto selecionado')}
+          aria-label={t('Delete', 'Excluir')}
           disabled={!selectedObjectDn}
         />
         <Button
@@ -570,8 +578,8 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<Document20Regular style={{ color: '#2563EB' }} />}
-          title="Propriedades"
-          aria-label="Propriedades"
+          title={t('Properties', 'Propriedades')}
+          aria-label={t('Properties', 'Propriedades')}
           disabled={!selectedObjectDn}
         />
         <Button
@@ -585,8 +593,8 @@ export function ActiveDirectoryView() {
               <ArrowClockwise20Regular style={{ color: '#16A34A' }} />
             )
           }
-          title="Atualizar"
-          aria-label="Atualizar"
+          title={t('Refresh', 'Atualizar')}
+          aria-label={t('Refresh', 'Atualizar')}
           onClick={() => void loadNodeObjects(selectedNodeDn)}
         />
 
@@ -597,16 +605,16 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<QuestionCircle20Regular style={{ color: '#2563EB' }} />}
-          title="Ajuda"
-          aria-label="Ajuda"
+          title={t('Help', 'Ajuda')}
+          aria-label={t('Help', 'Ajuda')}
         />
         <Button
           size="small"
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<PersonAdd20Regular style={{ color: '#0078D4' }} />}
-          title="Criar novo usuário no domínio"
-          aria-label="Novo Usuário"
+          title={t('Create a new user in the current container', 'Criar novo usuário no domínio')}
+          aria-label={t('New User', 'Novo Usuário')}
           onClick={() => setCreateDialog('user')}
         />
         <Button
@@ -614,8 +622,8 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<PeopleAdd20Regular style={{ color: '#15803D' }} />}
-          title="Criar novo grupo"
-          aria-label="Novo Grupo"
+          title={t('Create a new group in the current container', 'Criar novo grupo')}
+          aria-label={t('New Group', 'Novo Grupo')}
           onClick={() => setCreateDialog('group')}
         />
         <Button
@@ -623,8 +631,8 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<FolderAdd20Regular style={{ color: '#CA8A04' }} />}
-          title="Criar nova Unidade Organizacional"
-          aria-label="Nova OU"
+          title={t('Create a new Organizational Unit', 'Criar nova Unidade Organizacional')}
+          aria-label={t('New OU', 'Nova OU')}
           onClick={() => setCreateDialog('ou')}
         />
         <Button
@@ -632,8 +640,8 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<Filter20Regular style={{ color: '#4B5563' }} />}
-          title="Filtrar objetos"
-          aria-label="Filtrar"
+          title={t('Filter objects', 'Filtrar objetos')}
+          aria-label={t('Filter', 'Filtrar')}
           onClick={() => setSearchOpen((prev) => !prev)}
         />
         <Button
@@ -641,8 +649,8 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<Search20Regular style={{ color: '#2563EB' }} />}
-          title="Localizar objetos no Active Directory"
-          aria-label="Localizar"
+          title={t('Find objects in Active Directory', 'Localizar objetos no Active Directory')}
+          aria-label={t('Find', 'Localizar')}
           onClick={() => setSearchOpen(true)}
         />
         <Button
@@ -650,8 +658,8 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<KeyReset20Regular style={{ color: '#B45309' }} />}
-          title="Redefinir senha"
-          aria-label="Redefinir senha"
+          title={t('Reset password', 'Redefinir senha')}
+          aria-label={t('Reset password', 'Redefinir senha')}
           disabled={!selectedObjectDn}
         />
       </div>
@@ -663,7 +671,7 @@ export function ActiveDirectoryView() {
             <aside className={styles.treePane} style={{ width: `${treeWidth}px` }}>
               <div className={styles.treeRow}>
                 <MmcRootIcon />
-                <span>Usuários e Computadores do Active Directory</span>
+                <span>{t('Active Directory Users and Computers', 'Usuários e Computadores do Active Directory')}</span>
               </div>
 
               <button
@@ -682,7 +690,7 @@ export function ActiveDirectoryView() {
                   <ChevronRight16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
                 )}
                 <MmcSavedQueriesIcon />
-                <span>Consultas salvas</span>
+                <span>{t('Saved Queries', 'Consultas salvas')}</span>
               </button>
 
               <button
@@ -740,7 +748,10 @@ export function ActiveDirectoryView() {
                 size="small"
                 style={{ width: '280px' }}
                 contentBefore={<Search20Regular />}
-                placeholder="Filtrar por nome, tipo ou descrição..."
+                placeholder={t(
+                  'Filter by name, type, or description...',
+                  'Filtrar por nome, tipo ou descrição...'
+                )}
                 value={searchQuery}
                 onChange={(_, data) => setSearchQuery(data.value)}
               />
@@ -752,7 +763,7 @@ export function ActiveDirectoryView() {
                   setSearchOpen(false);
                 }}
               >
-                Fechar filtro
+                {t('Close filter', 'Fechar filtro')}
               </Button>
             </div>
           )}
@@ -768,13 +779,13 @@ export function ActiveDirectoryView() {
               <thead>
                 <tr>
                   <th className={styles.mmcTh} style={{ width: '32%' }}>
-                    Nome
+                    {t('Name', 'Nome')}
                   </th>
                   <th className={styles.mmcTh} style={{ width: '24%' }}>
-                    Tipo
+                    {t('Type', 'Tipo')}
                   </th>
                   <th className={styles.mmcTh} style={{ width: '44%' }}>
-                    Descrição
+                    {t('Description', 'Descrição')}
                   </th>
                 </tr>
               </thead>
@@ -799,7 +810,17 @@ export function ActiveDirectoryView() {
                         <span>{obj.name}</span>
                       </span>
                     </td>
-                    <td className={styles.mmcTd}>{obj.type}</td>
+                    <td className={styles.mmcTd}>
+                      {obj.type === 'Usuário'
+                        ? t('User', 'Usuário')
+                        : obj.type === 'Grupo de Segurança'
+                          ? t('Security Group', 'Grupo de Segurança')
+                          : obj.type === 'Computador'
+                            ? t('Computer', 'Computador')
+                            : obj.type === 'Unidade Organizacional'
+                              ? t('Organizational Unit', 'Unidade Organizacional')
+                              : obj.type}
+                    </td>
                     <td className={styles.mmcTd}>{obj.description || ''}</td>
                   </tr>
                 ))}
@@ -814,8 +835,14 @@ export function ActiveDirectoryView() {
                       }}
                     >
                       {selectedNodeDn === 'savestates'
-                        ? 'Nenhuma consulta salva configurada.'
-                        : 'Nenhum objeto exibido neste contêiner. Os usuários, grupos, computadores e OUs reais aparecerão após conectar ao Samba 4 AD DC.'}
+                        ? t(
+                            'No saved queries configured.',
+                            'Nenhuma consulta salva configurada.'
+                          )
+                        : t(
+                            'No objects displayed in this container. Real users, groups, computers, and OUs will appear after connecting to Samba 4 AD DC.',
+                            'Nenhum objeto exibido neste contêiner. Os usuários, grupos, computadores e OUs reais aparecerão após conectar ao Samba 4 AD DC.'
+                          )}
                     </td>
                   </tr>
                 )}
@@ -828,7 +855,9 @@ export function ActiveDirectoryView() {
       <div className={styles.statusBar}>
         <Text size={100}>
           {filteredObjects.length}{' '}
-          {filteredObjects.length === 1 ? 'objeto' : 'objetos'}
+          {filteredObjects.length === 1
+            ? t('object', 'objeto')
+            : t('objects', 'objetos')}
         </Text>
         <Text size={100}>Samba 4 AD DC • {selectedNodeDn}</Text>
       </div>
@@ -844,19 +873,25 @@ export function ActiveDirectoryView() {
         <DialogSurface onClick={(event) => event.stopPropagation()}>
           <DialogBody>
             <DialogTitle>
-              {createDialog === 'user' && 'Novo Usuário do Active Directory'}
-              {createDialog === 'group' && 'Novo Grupo de Segurança'}
-              {createDialog === 'ou' && 'Nova Unidade Organizacional (OU)'}
+              {createDialog === 'user' &&
+                t('New Active Directory User', 'Novo Usuário do Active Directory')}
+              {createDialog === 'group' &&
+                t('New Security Group', 'Novo Grupo de Segurança')}
+              {createDialog === 'ou' &&
+                t('New Organizational Unit (OU)', 'Nova Unidade Organizacional (OU)')}
             </DialogTitle>
             <DialogContent>
-              Formulário pronto para envio ao backend FastAPI (`/api/ad/`), integrando diretamente com o Samba 4 AD DC.
+              {t(
+                'Form ready to submit to the FastAPI backend (`/api/ad/`), integrating directly with Samba 4 AD DC.',
+                'Formulário pronto para envio ao backend FastAPI (`/api/ad/`), integrando diretamente com o Samba 4 AD DC.'
+              )}
             </DialogContent>
             <DialogActions>
               <Button
                 appearance="secondary"
                 onClick={() => setCreateDialog(null)}
               >
-                Fechar
+                {t('Close', 'Fechar')}
               </Button>
             </DialogActions>
           </DialogBody>
