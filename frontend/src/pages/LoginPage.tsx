@@ -496,7 +496,7 @@ export function LoginPage() {
             ? 'Alterar senha inicial'
             : otherUserMode
             ? 'Outro usuário'
-            : 'opnserver'}
+            : '.\\opnserver'}
         </Text>
 
         {isEnteringDesktop ? (

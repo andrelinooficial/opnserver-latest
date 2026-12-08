@@ -67,6 +67,65 @@ export function confirmNetworkIpv4(confirmToken: string) {
   });
 }
 
+export interface PreparedIpv4Summary {
+  interface: string;
+  mode: 'dhcp' | 'static';
+  ipAddress: string;
+  subnetMask: string;
+  prefixLen: number | null;
+  gateway: string;
+  dnsAuto: boolean;
+  dnsServers: string[];
+}
+
+export interface PrepareIpv4Response {
+  ok: boolean;
+  prepareToken: string;
+  timeoutSeconds: number;
+  detail: string;
+  summary: PreparedIpv4Summary;
+}
+
+export function prepareNetworkIpv4Config(
+  interfaceName: string,
+  payload: NetworkIpv4Payload
+) {
+  return apiRequest<PrepareIpv4Response>(
+    `/network/interfaces/${encodeURIComponent(interfaceName)}/ipv4/prepare`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function applyPreparedNetworkIpv4(prepareToken: string) {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+  try {
+    return await apiRequest<{
+      ok: boolean;
+      detail: string;
+      confirmToken: string;
+      rollbackTimeoutSeconds: number;
+      targetIp: string;
+    }>('/network/ipv4/apply-prepared', {
+      method: 'POST',
+      body: JSON.stringify({ prepareToken }),
+      signal: controller.signal,
+    });
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
+}
+
+export function cancelPreparedNetworkIpv4(prepareToken: string) {
+  return apiRequest<{ ok: boolean; detail: string }>('/network/ipv4/cancel-prepared', {
+    method: 'POST',
+    body: JSON.stringify({ prepareToken }),
+  });
+}
+
 export function rollbackNetworkIpv4(confirmToken: string) {
   return apiRequest<{ ok: boolean; detail: string }>('/network/ipv4/rollback', {
     method: 'POST',

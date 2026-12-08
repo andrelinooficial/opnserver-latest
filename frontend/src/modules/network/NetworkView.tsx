@@ -23,12 +23,15 @@ import {
 } from '@fluentui/react-icons';
 import { ApiError } from '../../services/apiClient';
 import {
-  applyNetworkIpv4Config,
+  applyPreparedNetworkIpv4,
+  cancelPreparedNetworkIpv4,
   confirmNetworkIpv4,
   fetchNetworkInterfaces,
   fetchPendingIpv4Rollback,
+  prepareNetworkIpv4Config,
   rollbackNetworkIpv4,
   type NetworkInterfaceItem,
+  type PreparedIpv4Summary,
 } from '../../services/networkService';
 
 interface ProtocolItem {
@@ -684,7 +687,14 @@ export function NetworkView() {
 
   const [ipv4DialogOpen, setIpv4DialogOpen] = useState(false);
   const [ipv4Tab, setIpv4Tab] = useState<'general' | 'alternate'>('general');
-  const [topDialog, setTopDialog] = useState<'adapter' | 'ipv4' | 'confirm'>('ipv4');
+  const [topDialog, setTopDialog] = useState<'adapter' | 'ipv4' | 'confirm' | 'prepare'>('ipv4');
+  const [preparedPlan, setPreparedPlan] = useState<{
+    prepareToken: string;
+    remainingSeconds: number;
+    summary: PreparedIpv4Summary;
+    applying?: boolean;
+    redirectingTo?: string;
+  } | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<{
     interfaceName: string;
     confirmToken: string;
@@ -795,6 +805,26 @@ export function NetworkView() {
     return () => window.clearInterval(timer);
   }, [pendingConfirm, loadInterfaces]);
 
+  useEffect(() => {
+    if (!preparedPlan || preparedPlan.applying || preparedPlan.redirectingTo) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setPreparedPlan((prev) => {
+        if (!prev || prev.applying || prev.redirectingTo) return prev;
+        if (prev.remainingSeconds <= 1) {
+          window.clearInterval(timer);
+          setStatusMessage(
+            'Tempo de confirmação (60s) esgotado. Nenhuma alteração de rede foi aplicada.'
+          );
+          return null;
+        }
+        return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [preparedPlan]);
+
   const selectedInterface =
     interfaces.find((iface) => iface.name === selectedName) ?? null;
 
@@ -872,7 +902,7 @@ export function NetworkView() {
     const targetIfaceName = adapterPropsTarget.name;
     setSaving(true);
     try {
-      const res = await applyNetworkIpv4Config(targetIfaceName, {
+      const res = await prepareNetworkIpv4Config(targetIfaceName, {
         mode: ipMode,
         ipAddress: ipAddress.trim(),
         subnetMask: subnetMask.trim(),
@@ -883,11 +913,52 @@ export function NetworkView() {
       });
       setIpv4DialogOpen(false);
       setAdapterPropsTarget(null);
+      setPreparedPlan({
+        prepareToken: res.prepareToken,
+        remainingSeconds: res.timeoutSeconds || 60,
+        summary: res.summary,
+      });
+      setTopDialog('prepare');
+    } catch (err) {
+      setIpv4Error(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível validar as configurações de rede. Revise os parâmetros.'
+      );
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleConfirmPreparedApply() {
+    if (!preparedPlan) return;
+    const { prepareToken, summary } = preparedPlan;
+    const newIp = summary.mode === 'static' ? summary.ipAddress : '';
+    const shouldRedirect = Boolean(newIp && newIp !== window.location.hostname);
+    const port = window.location.port ? `:${window.location.port}` : '';
+    const targetUrl = shouldRedirect
+      ? `${window.location.protocol}//${newIp}${port}/`
+      : '';
+
+    setPreparedPlan((prev) => (prev ? { ...prev, applying: true } : null));
+    try {
+      const res = await applyPreparedNetworkIpv4(prepareToken);
+      if (shouldRedirect && targetUrl) {
+        setPreparedPlan((prev) =>
+          prev ? { ...prev, applying: false, redirectingTo: targetUrl } : null
+        );
+        window.setTimeout(() => {
+          window.location.assign(targetUrl);
+        }, 1200);
+        return;
+      }
+
+      setPreparedPlan(null);
       if (res.rollbackTimeoutSeconds > 0 && res.confirmToken) {
         setPendingConfirm({
-          interfaceName: targetIfaceName,
+          interfaceName: summary.interface,
           confirmToken: res.confirmToken,
-          targetIp: ipMode === 'static' ? ipAddress.trim() : undefined,
+          targetIp: res.targetIp || undefined,
           remainingSeconds: res.rollbackTimeoutSeconds,
         });
         setTopDialog('confirm');
@@ -896,27 +967,44 @@ export function NetworkView() {
       }
       await loadInterfaces();
     } catch (err) {
-      const isValidationOrBackendError =
-        err instanceof ApiError && err.status !== 502 && err.status !== 504;
-      if (isValidationOrBackendError) {
-        setIpv4Error(err.message);
+      const isValidationError =
+        err instanceof ApiError && err.status >= 400 && err.status < 500;
+      if (isValidationError) {
+        setStatusMessage(err.message);
+        setPreparedPlan(null);
+        return;
+      }
+
+      if (shouldRedirect && targetUrl) {
+        setPreparedPlan((prev) =>
+          prev ? { ...prev, applying: false, redirectingTo: targetUrl } : null
+        );
+        window.setTimeout(() => {
+          window.location.assign(targetUrl);
+        }, 1800);
       } else {
-        // Quando o IP da interface em uso muda, a conexão HTTP atual é interrompida
-        // antes da resposta voltar — ainda assim o rollback de 120s já foi iniciado no servidor
-        // (caso a conectividade com o gateway tenha sido validada).
-        setIpv4DialogOpen(false);
-        setAdapterPropsTarget(null);
+        setPreparedPlan(null);
         setPendingConfirm({
-          interfaceName: targetIfaceName,
+          interfaceName: summary.interface,
           confirmToken: '',
-          targetIp: ipMode === 'static' ? ipAddress.trim() : undefined,
+          targetIp: newIp || undefined,
           remainingSeconds: 120,
           connectionLost: true,
         });
         setTopDialog('confirm');
       }
-    } finally {
-      setSaving(false);
+    }
+  }
+
+  async function handleCancelPreparedApply() {
+    if (!preparedPlan) return;
+    const token = preparedPlan.prepareToken;
+    setPreparedPlan(null);
+    setStatusMessage('Alteração cancelada. Nenhuma configuração de rede foi modificada.');
+    try {
+      await cancelPreparedNetworkIpv4(token);
+    } catch {
+      /* silencioso */
     }
   }
 
@@ -1511,6 +1599,122 @@ export function NetworkView() {
               </button>
             </div>
           </div>
+      </DraggableWinWindow>
+
+      {/* JANELA 3A: Validação concluída — Confirmação prévia de 60s antes de aplicar */}
+      <DraggableWinWindow
+        open={Boolean(preparedPlan)}
+        title="Validar e aplicar configuração de rede"
+        zIndex={topDialog === 'prepare' ? 1290 : 1235}
+        initialOffset={20}
+        onFocus={() => setTopDialog('prepare')}
+        onClose={() => {
+          if (!preparedPlan?.applying && !preparedPlan?.redirectingTo) {
+            void handleCancelPreparedApply();
+          }
+        }}
+      >
+        <div className={styles.winBody}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+            <div
+              style={{
+                width: '32px',
+                height: '32px',
+                borderRadius: '50%',
+                backgroundColor: '#DCFCE7',
+                border: '1px solid #16A34A',
+                color: '#15803D',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontWeight: 700,
+                fontSize: '15px',
+                flexShrink: 0,
+              }}
+            >
+              ✓
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', minWidth: '300px' }}>
+              <span style={{ fontSize: '13px', fontWeight: 600, color: '#111827' }}>
+                {preparedPlan?.redirectingTo
+                  ? 'Configuração aplicada! Redirecionando...'
+                  : 'Teste de rede aprovado! Deseja aplicar esta configuração?'}
+              </span>
+              <div
+                style={{
+                  backgroundColor: '#F9FAFB',
+                  border: '1px solid #E5E7EB',
+                  padding: '8px 10px',
+                  fontSize: '12px',
+                  lineHeight: 1.5,
+                  color: '#1F2937',
+                }}
+              >
+                <div>
+                  <strong>Interface:</strong> {preparedPlan?.summary.interface}
+                </div>
+                <div>
+                  <strong>Modo:</strong>{' '}
+                  {preparedPlan?.summary.mode === 'static' ? 'IP Fixo (Estático)' : 'DHCP Automático'}
+                </div>
+                {preparedPlan?.summary.mode === 'static' && (
+                  <>
+                    <div>
+                      <strong>IPv4:</strong> {preparedPlan.summary.ipAddress} /{' '}
+                      {preparedPlan.summary.subnetMask}
+                    </div>
+                    <div>
+                      <strong>Gateway:</strong> {preparedPlan.summary.gateway || 'Não definido'}
+                    </div>
+                  </>
+                )}
+                <div>
+                  <strong>DNS:</strong>{' '}
+                  {preparedPlan?.summary.dnsAuto
+                    ? 'Automático (DHCP)'
+                    : preparedPlan?.summary.dnsServers.join(', ') || 'Não definido'}
+                </div>
+              </div>
+              {preparedPlan?.redirectingTo ? (
+                <span className={styles.winLabel} style={{ color: '#0369A1' }}>
+                  Redirecionando automaticamente para{' '}
+                  <strong>{preparedPlan.redirectingTo}</strong>...
+                </span>
+              ) : (
+                <span className={styles.winLabel}>
+                  Confirme em até <strong>{preparedPlan?.remainingSeconds ?? 60} segundos</strong>.
+                  Se cancelar ou o tempo esgotar, a rede atual permanecerá inalterada.
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className={styles.winFooter}>
+            <button
+              type="button"
+              className={`${styles.winBtn} ${styles.winBtnPrimary}`}
+              disabled={Boolean(preparedPlan?.applying || preparedPlan?.redirectingTo)}
+              onClick={() => void handleConfirmPreparedApply()}
+            >
+              {preparedPlan?.applying
+                ? 'Aplicando...'
+                : preparedPlan?.redirectingTo
+                ? 'Redirecionando...'
+                : preparedPlan?.summary.mode === 'static' &&
+                  preparedPlan.summary.ipAddress !== window.location.hostname
+                ? 'Aplicar e Redirecionar'
+                : 'Aplicar alterações'}
+            </button>
+            <button
+              type="button"
+              className={styles.winBtn}
+              disabled={Boolean(preparedPlan?.applying || preparedPlan?.redirectingTo)}
+              onClick={() => void handleCancelPreparedApply()}
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
       </DraggableWinWindow>
 
       {/* JANELA 3: Confirmar alterações de rede (estilo Windows "Manter alterações") */}

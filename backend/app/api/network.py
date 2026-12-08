@@ -238,16 +238,8 @@ def _apply_netplan_ipv4_via_authd(
     return resp
 
 
-@router.put("/interfaces/{interface_name}/ipv4")
-def update_interface_ipv4(
-    interface_name: str,
-    payload: NetworkIpv4Payload,
-    request: Request,
-    session: dict[str, Any] = Depends(require_active_session),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    """Aplica configuração IPv4 persistente na interface Linux via Netplan (opnserver-authd)."""
-    actor = _ensure_network_admin(session)
+def _validate_ipv4_payload(interface_name: str, payload: NetworkIpv4Payload) -> str:
+    """Valida interface, IPv4, máscara, gateway e DNS antes de acionar o opnserver-authd."""
     iface = interface_name.strip()
     if not _IFACE_RE.match(iface) or iface == "lo":
         raise HTTPException(
@@ -294,6 +286,126 @@ def update_interface_ipv4(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail=f"{label} inválido.",
                     ) from exc
+    return iface
+
+
+@router.post("/interfaces/{interface_name}/ipv4/prepare")
+def prepare_interface_ipv4(
+    interface_name: str,
+    payload: NetworkIpv4Payload,
+    session: dict[str, Any] = Depends(require_active_session),
+) -> dict[str, Any]:
+    """Salva backup e valida conectividade da nova rede SEM aplicar Netplan ainda."""
+    _ensure_network_admin(session)
+    iface = _validate_ipv4_payload(interface_name, payload)
+
+    resp = _call_authd(
+        {
+            "action": "prepare_network_ipv4",
+            "interface": iface,
+            "mode": payload.mode,
+            "ipAddress": payload.ipAddress.strip(),
+            "subnetMask": payload.subnetMask.strip(),
+            "gateway": payload.gateway.strip(),
+            "dnsAuto": payload.dnsAuto,
+            "dnsPrimary": payload.dnsPrimary.strip(),
+            "dnsSecondary": payload.dnsSecondary.strip(),
+        },
+        timeout=35.0,
+    )
+    if not resp.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(resp.get("detail") or "Não foi possível validar a configuração de rede."),
+        )
+
+    return {
+        "ok": True,
+        "prepareToken": str(resp.get("prepareToken") or ""),
+        "timeoutSeconds": int(resp.get("timeoutSeconds") or 60),
+        "detail": str(resp.get("detail") or "Validação de rede concluída."),
+        "summary": resp.get("summary") or {},
+    }
+
+
+class NetworkPrepareTokenPayload(BaseModel):
+    prepareToken: str = ""
+
+
+@router.post("/ipv4/apply-prepared")
+def apply_prepared_ipv4_configuration(
+    payload: NetworkPrepareTokenPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Aplica configuração IPv4 previamente validada, atualiza /etc/hosts e inicia rollback de segurança."""
+    actor = _ensure_network_admin(session)
+    resp = _call_authd(
+        {
+            "action": "apply_prepared_network_ipv4",
+            "prepareToken": payload.prepareToken.strip(),
+        },
+        timeout=35.0,
+    )
+    if not resp.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(resp.get("detail") or "Não foi possível aplicar a configuração preparada."),
+        )
+
+    client_ip = request.headers.get("x-real-ip") or (
+        request.client.host if request.client else None
+    )
+    target_ip = str(resp.get("targetIp") or "")
+    db.add(
+        AuditLog(
+            username=actor[:128],
+            module="network",
+            operation="set_ipv4",
+            target=(target_ip or "dhcp")[:255],
+            result="success",
+            source_ip=client_ip,
+        )
+    )
+    db.commit()
+    return {
+        "ok": True,
+        "detail": str(resp.get("detail") or "Configuração de rede aplicada."),
+        "confirmToken": str(resp.get("confirmToken") or ""),
+        "rollbackTimeoutSeconds": int(resp.get("rollbackTimeoutSeconds") or 0),
+        "targetIp": target_ip,
+    }
+
+
+@router.post("/ipv4/cancel-prepared")
+def cancel_prepared_ipv4_configuration(
+    payload: NetworkPrepareTokenPayload,
+    session: dict[str, Any] = Depends(require_active_session),
+) -> dict[str, Any]:
+    """Cancela o plano de rede validado sem alterar o Netplan ativo."""
+    _ensure_network_admin(session)
+    resp = _call_authd(
+        {
+            "action": "cancel_prepared_network_ipv4",
+            "prepareToken": payload.prepareToken.strip(),
+        },
+        timeout=10.0,
+    )
+    return {"ok": bool(resp.get("ok", True)), "detail": str(resp.get("detail") or "Cancelado.")}
+
+
+@router.put("/interfaces/{interface_name}/ipv4")
+def update_interface_ipv4(
+    interface_name: str,
+    payload: NetworkIpv4Payload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Aplica configuração IPv4 persistente na interface Linux via Netplan (opnserver-authd)."""
+    actor = _ensure_network_admin(session)
+    iface = _validate_ipv4_payload(interface_name, payload)
 
     authd_resp = _apply_netplan_ipv4_via_authd(iface, payload)
     detail = str(authd_resp.get("detail") or f"Configuração IPv4 aplicada em '{iface}'.")

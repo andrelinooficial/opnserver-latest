@@ -34,8 +34,16 @@ export function loginApi(username: string, password: string) {
   });
 }
 
-export function fetchCurrentSessionApi() {
-  return apiRequest<AuthSessionResponse>('/auth/me');
+export async function fetchCurrentSessionApi() {
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    return await apiRequest<AuthSessionResponse>('/auth/me', {
+      signal: controller.signal,
+    });
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
 }
 
 export function logoutApi() {

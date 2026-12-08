@@ -41,9 +41,12 @@ _IFACE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 NETPLAN_DIR = Path("/etc/netplan")
 NETPLAN_BACKUP_DIR = Path("/var/lib/opnserver/netplan-backup")
 ROLLBACK_TIMEOUT_SECONDS = 120
+PREPARE_TIMEOUT_SECONDS = 60
 
 _PENDING_ROLLBACK_LOCK = threading.Lock()
 _PENDING_ROLLBACK: dict | None = None
+_PREPARED_LOCK = threading.Lock()
+_PREPARED_NETWORK: dict | None = None
 
 
 class _PamHandle(ctypes.Structure):
@@ -804,6 +807,298 @@ def _set_network_ipv4(req: dict) -> tuple[bool, str] | tuple[bool, str, str | No
     )
 
 
+def _validate_and_build_netplan(req: dict) -> tuple[bool, str, dict | None]:
+    """Valida parâmetros, link físico, conflito de IP e gateway sem alterar o Netplan ativo."""
+    iface = str(req.get("interface", "")).strip()
+    if not _IFACE_RE.match(iface) or iface == "lo":
+        return False, "Nome de interface inválido.", None
+    if not Path(f"/sys/class/net/{iface}").exists():
+        return False, f"Interface de rede '{iface}' não encontrada no sistema.", None
+
+    mode = str(req.get("mode", "")).strip().lower()
+    if mode not in {"dhcp", "static"}:
+        return False, "Modo IPv4 inválido. Use 'dhcp' ou 'static'.", None
+
+    ip_addr_str = str(req.get("ipAddress", "")).strip()
+    mask_str = str(req.get("subnetMask", "")).strip()
+    gw_str = str(req.get("gateway", "")).strip()
+    dns_auto = bool(req.get("dnsAuto", mode == "dhcp"))
+    dns_primary = str(req.get("dnsPrimary", "")).strip()
+    dns_secondary = str(req.get("dnsSecondary", "")).strip()
+
+    prefix_len = 24
+    if mode == "static":
+        try:
+            ipaddress.IPv4Address(ip_addr_str)
+        except ValueError:
+            return False, "Endereço IP inválido.", None
+        try:
+            net = ipaddress.IPv4Network(f"0.0.0.0/{mask_str}", strict=False)
+            if str(net.netmask) != mask_str or net.prefixlen < 1 or net.prefixlen > 32:
+                return False, "Máscara de sub-rede inválida.", None
+            prefix_len = net.prefixlen
+        except ValueError:
+            return False, "Máscara de sub-rede inválida.", None
+        if gw_str:
+            try:
+                ipaddress.IPv4Address(gw_str)
+            except ValueError:
+                return False, "Gateway padrão inválido.", None
+
+    dns_list: list[str] = []
+    if not dns_auto:
+        for label, dns_val in (("DNS preferencial", dns_primary), ("DNS alternativo", dns_secondary)):
+            if dns_val:
+                try:
+                    ipaddress.IPv4Address(dns_val)
+                except ValueError:
+                    return False, f"{label} inválido: '{dns_val}'.", None
+                if dns_val not in dns_list:
+                    dns_list.append(dns_val)
+
+    carrier_file = Path(f"/sys/class/net/{iface}/carrier")
+    try:
+        if carrier_file.is_file() and carrier_file.read_text(encoding="utf-8").strip() == "0":
+            return False, f"A interface '{iface}' está sem enlace físico (cabo desconectado). Revise as configurações de rede.", None
+    except OSError:
+        pass
+
+    if mode == "static":
+        try:
+            addr_proc = subprocess.run(
+                ["ip", "-4", "addr", "show", "dev", iface],
+                text=True,
+                capture_output=True,
+                timeout=10,
+                check=False,
+            )
+            already_assigned = f"inet {ip_addr_str}/" in (addr_proc.stdout or "")
+        except (subprocess.TimeoutExpired, OSError):
+            already_assigned = False
+
+        if not already_assigned:
+            ping_bin = shutil.which("ping") or (
+                "/usr/bin/ping"
+                if Path("/usr/bin/ping").exists()
+                else ("/bin/ping" if Path("/bin/ping").exists() else None)
+            )
+            if ping_bin:
+                try:
+                    conflict_proc = subprocess.run(
+                        [ping_bin, "-n", "-c", "1", "-W", "1", ip_addr_str],
+                        text=True,
+                        capture_output=True,
+                        timeout=3,
+                        check=False,
+                    )
+                    if conflict_proc.returncode == 0:
+                        return False, f"O endereço IP {ip_addr_str} já está em uso por outro dispositivo na rede. Revise as configurações de rede.", None
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+
+            if gw_str and ping_bin:
+                added_temp = False
+                cidr = f"{ip_addr_str}/{prefix_len}"
+                try:
+                    add_proc = subprocess.run(
+                        ["ip", "addr", "add", cidr, "dev", iface],
+                        text=True,
+                        capture_output=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    if add_proc.returncode == 0:
+                        added_temp = True
+                        time.sleep(0.5)
+                        gw_ok = False
+                        for attempt in range(2):
+                            try:
+                                ping_proc = subprocess.run(
+                                    [ping_bin, "-n", "-c", "1", "-W", "2", "-I", ip_addr_str, gw_str],
+                                    text=True,
+                                    capture_output=True,
+                                    timeout=5,
+                                    check=False,
+                                )
+                                if ping_proc.returncode == 0:
+                                    gw_ok = True
+                                    break
+                            except (subprocess.TimeoutExpired, OSError):
+                                pass
+                            if attempt == 0:
+                                time.sleep(0.8)
+                        if not gw_ok:
+                            return (
+                                False,
+                                f"Sem conectividade com o gateway padrão ({gw_str}) usando {cidr}. Revise as configurações de rede.",
+                                None,
+                            )
+                except (subprocess.TimeoutExpired, OSError):
+                    pass
+                finally:
+                    if added_temp:
+                        try:
+                            subprocess.run(
+                                ["ip", "addr", "del", cidr, "dev", iface],
+                                timeout=10,
+                                check=False,
+                            )
+                        except (subprocess.TimeoutExpired, OSError):
+                            pass
+
+    renderer = _detect_netplan_renderer()
+    lines = [
+        "# Gerenciado pelo OPNServer (alteração persistente IPv4)",
+        "network:",
+        "  version: 2",
+        f"  renderer: {renderer}",
+        "  ethernets:",
+        f"    {iface}:",
+    ]
+    if mode == "static":
+        lines.append("      dhcp4: false")
+        lines.append("      addresses:")
+        lines.append(f"        - {ip_addr_str}/{prefix_len}")
+        if gw_str:
+            lines.append("      routes:")
+            lines.append("        - to: default")
+            lines.append(f"          via: {gw_str}")
+        if dns_list:
+            lines.append("      nameservers:")
+            lines.append(f"        addresses: [{', '.join(dns_list)}]")
+    else:
+        lines.append("      dhcp4: true")
+        lines.append("      dhcp-identifier: mac")
+        if not dns_auto and dns_list:
+            lines.append("      dhcp4-overrides:")
+            lines.append("        use-dns: false")
+            lines.append("      nameservers:")
+            lines.append(f"        addresses: [{', '.join(dns_list)}]")
+
+    return True, "", {
+        "iface": iface,
+        "mode": mode,
+        "ip_addr_str": ip_addr_str,
+        "mask_str": mask_str,
+        "prefix_len": prefix_len,
+        "gw_str": gw_str,
+        "dns_auto": dns_auto,
+        "dns_list": dns_list,
+        "renderer": renderer,
+        "lines": lines,
+        "summary": {
+            "interface": iface,
+            "mode": mode,
+            "ipAddress": ip_addr_str if mode == "static" else "",
+            "subnetMask": mask_str if mode == "static" else "",
+            "prefixLen": prefix_len if mode == "static" else None,
+            "gateway": gw_str if mode == "static" else "",
+            "dnsAuto": dns_auto,
+            "dnsServers": dns_list,
+        },
+    }
+
+
+def _prepare_network_ipv4(req: dict) -> dict:
+    """Passo 2 e 3: Salva backup e valida toda a rede SEM aplicar o Netplan ainda."""
+    global _PREPARED_NETWORK
+    ok, err, plan = _validate_and_build_netplan(req)
+    if not ok or not plan:
+        return {"ok": False, "detail": err}
+
+    NETPLAN_DIR.mkdir(parents=True, exist_ok=True)
+    backup_dir = _backup_netplan_files()
+    token = secrets.token_hex(16)
+    with _PREPARED_LOCK:
+        _PREPARED_NETWORK = {
+            "token": token,
+            "expires_at": time.monotonic() + PREPARE_TIMEOUT_SECONDS,
+            "backup_dir": backup_dir,
+            "plan": plan,
+        }
+    return {
+        "ok": True,
+        "prepareToken": token,
+        "timeoutSeconds": PREPARE_TIMEOUT_SECONDS,
+        "detail": "Validação de rede concluída com sucesso. Confirme para aplicar.",
+        "summary": plan["summary"],
+    }
+
+
+def _apply_prepared_network_ipv4(token: str) -> dict:
+    """Passo 5: Aplica a configuração validada, atualiza /etc/hosts e inicia rollback de segurança."""
+    global _PREPARED_NETWORK
+    with _PREPARED_LOCK:
+        prepared = _PREPARED_NETWORK
+        if not prepared or prepared.get("token") != token:
+            return {"ok": False, "detail": "Sessão de alteração de rede expirada ou inválida. Valide novamente."}
+        if time.monotonic() > float(prepared.get("expires_at", 0)):
+            _PREPARED_NETWORK = None
+            return {"ok": False, "detail": "Tempo de confirmação (60s) esgotado antes da aplicação. Nenhuma alteração foi feita."}
+        _PREPARED_NETWORK = None
+
+    plan = prepared["plan"]
+    backup_dir: Path = prepared["backup_dir"]
+    iface: str = plan["iface"]
+    mode: str = plan["mode"]
+    ip_addr_str: str = plan["ip_addr_str"]
+    prefix_len: int = plan["prefix_len"]
+    renderer: str = plan["renderer"]
+    lines: list[str] = plan["lines"]
+    target_file = NETPLAN_DIR / f"90-opnserver-{iface}.yaml"
+
+    try:
+        _strip_iface_from_other_netplan_files(iface, target_file)
+        target_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.chmod(target_file, 0o600)
+
+        gen = subprocess.run(["netplan", "generate"], text=True, capture_output=True, timeout=15, check=False)
+        if gen.returncode != 0:
+            err = (gen.stderr or gen.stdout or "").strip() or "Falha em netplan generate."
+            _restore_netplan_files(backup_dir, target_file)
+            return {"ok": False, "detail": f"Configuração Netplan inválida: {err}"}
+
+        app = subprocess.run(["netplan", "apply"], text=True, capture_output=True, timeout=20, check=False)
+        if app.returncode != 0:
+            err = (app.stderr or app.stdout or "").strip() or "Falha em netplan apply."
+            _restore_netplan_files(backup_dir, target_file)
+            subprocess.run(["netplan", "apply"], timeout=15, check=False)
+            return {"ok": False, "detail": f"Falha ao aplicar rede no Ubuntu: {err}"}
+
+        if mode == "dhcp" and renderer == "networkd":
+            subprocess.run(["networkctl", "renew", iface], timeout=10, check=False)
+
+        current_host = _read_current_short_hostname()
+        _sync_etc_hosts(current_host, ip_addr_str if mode == "static" else None)
+    except Exception as exc:
+        _restore_netplan_files(backup_dir, target_file)
+        return {"ok": False, "detail": f"Erro ao aplicar configuração Netplan: {exc}"}
+
+    target_ip = ip_addr_str if mode == "static" else ""
+    rollback_token = _schedule_network_rollback(iface, backup_dir, target_file, renderer, target_ip=target_ip)
+    msg = (
+        f"IPv4 estático ({ip_addr_str}/{prefix_len}) aplicado em '{iface}'."
+        if mode == "static"
+        else f"IPv4 em modo DHCP aplicado em '{iface}'."
+    )
+    return {
+        "ok": True,
+        "detail": msg,
+        "confirmToken": rollback_token,
+        "rollbackTimeoutSeconds": ROLLBACK_TIMEOUT_SECONDS,
+        "targetIp": target_ip,
+    }
+
+
+def _cancel_prepared_network_ipv4(token: str) -> dict:
+    """Descarta o plano preparado sem tocar no Netplan ativo."""
+    global _PREPARED_NETWORK
+    with _PREPARED_LOCK:
+        if _PREPARED_NETWORK and (not token or _PREPARED_NETWORK.get("token") == token):
+            _PREPARED_NETWORK = None
+    return {"ok": True, "detail": "Alteração cancelada. Nenhuma configuração de rede foi modificada."}
+
+
 def _apply_restored_netplan(backup_dir: Path, target_file: Path, iface: str, renderer: str) -> None:
     """Restaura os arquivos Netplan de backup e reaplica na interface."""
     _restore_netplan_files(backup_dir, target_file)
@@ -973,6 +1268,17 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
 
     if action == "network_rollback_status":
         return _get_network_rollback_status(), None
+
+    if action == "prepare_network_ipv4":
+        return _prepare_network_ipv4(req), None
+
+    if action == "apply_prepared_network_ipv4":
+        token = str(req.get("prepareToken", "")).strip()
+        return _apply_prepared_network_ipv4(token), None
+
+    if action == "cancel_prepared_network_ipv4":
+        token = str(req.get("prepareToken", "")).strip()
+        return _cancel_prepared_network_ipv4(token), None
 
     return {"ok": False, "error": "Ação não suportada."}, None
 
