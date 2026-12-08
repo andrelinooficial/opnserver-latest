@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import socket
 from typing import Any, Literal
 
@@ -21,6 +22,7 @@ router = APIRouter(
 
 _ALLOWED_ADMIN_USERS = {"opnserver", ".\\opnserver"}
 RoleId = Literal["ad-ds", "dns", "fileserver", "dhcp"]
+logger = logging.getLogger(__name__)
 
 
 class InstallRolesPayload(BaseModel):
@@ -81,21 +83,61 @@ def _ensure_admin_user(session: dict[str, Any]) -> str:
     return sub
 
 
+def _authd_error_message(res: dict[str, Any], fallback: str) -> str:
+    return str(res.get("error") or res.get("detail") or fallback)
+
+
+def _record_audit_log(
+    db: Session,
+    *,
+    username: str,
+    operation: str,
+    target: str,
+    result: str,
+    source_ip: str | None,
+) -> None:
+    """Registra auditoria sem interromper a operação principal caso o banco esteja indisponível."""
+    try:
+        db.add(
+            AuditLog(
+                username=username,
+                module="roles",
+                operation=operation,
+                target=target[:255],
+                result=result,
+                source_ip=source_ip,
+            )
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Falha ao gravar AuditLog (%s/%s): %s", operation, target, exc)
+
+
 @router.get("/status")
 def get_roles_status() -> dict[str, Any]:
     """Retorna o estado real das funções instaladas no Ubuntu e se o Samba AD DC foi promovido."""
-    res = _call_authd({"action": "get_roles_status"})
-    if not res.get("ok"):
+    try:
+        res = _call_authd({"action": "get_roles_status"})
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=_authd_error_message(res, "Falha ao consultar status das funções."),
+            )
+        return {
+            "installedRoles": res.get("installedRoles", []),
+            "adPromoted": bool(res.get("adPromoted", False)),
+            "requiresPromotion": bool(res.get("requiresPromotion", False)),
+            "sambaVersion": str(res.get("sambaVersion") or ""),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em GET /api/roles/status")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(res.get("error") or "Falha ao consultar status das funções."),
-        )
-    return {
-        "installedRoles": res.get("installedRoles", []),
-        "adPromoted": bool(res.get("adPromoted", False)),
-        "requiresPromotion": bool(res.get("requiresPromotion", False)),
-        "sambaVersion": str(res.get("sambaVersion") or ""),
-    }
+            detail=f"Erro interno ao consultar funções: {exc}",
+        ) from exc
 
 
 @router.post("/install")
@@ -106,72 +148,96 @@ def start_roles_install(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Inicia a instalação controlada de pacotes das funções selecionadas no Ubuntu."""
-    actor = _ensure_admin_user(session)
-    res = _call_authd({"action": "start_install_roles", "roles": payload.roles})
-    if not res.get("ok"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(res.get("error") or "Não foi possível iniciar a instalação."),
-        )
+    try:
+        actor = _ensure_admin_user(session)
+        res = _call_authd({"action": "start_install_roles", "roles": payload.roles})
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=_authd_error_message(res, "Não foi possível iniciar a instalação."),
+            )
 
-    client_ip = request.headers.get("x-real-ip") or (
-        request.client.host if request.client else None
-    )
-    db.add(
-        AuditLog(
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
             username=actor,
-            module="roles",
             operation="install",
-            target=",".join(payload.roles)[:255],
+            target=",".join(payload.roles),
             result="started",
             source_ip=client_ip,
         )
-    )
-    db.commit()
 
-    return {
-        "jobId": res.get("jobId"),
-        "alreadyRunning": bool(res.get("alreadyRunning", False)),
-    }
+        return {
+            "jobId": res.get("jobId"),
+            "alreadyRunning": bool(res.get("alreadyRunning", False)),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em POST /api/roles/install")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao iniciar instalação: {exc}",
+        ) from exc
 
 
 @router.get("/install/status/{job_id}")
 def get_roles_install_status(job_id: str) -> dict[str, Any]:
     """Retorna o progresso atual da instalação de funções iniciada via /roles/install."""
-    res = _call_authd({"action": "get_install_roles_status", "jobId": job_id})
-    if not res.get("ok"):
+    try:
+        res = _call_authd({"action": "get_install_roles_status", "jobId": job_id})
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=_authd_error_message(res, "Job de instalação não encontrado."),
+            )
+        return {
+            "jobId": res.get("jobId"),
+            "roles": res.get("roles", []),
+            "status": res.get("status"),
+            "percent": res.get("percent", 0),
+            "currentStep": res.get("currentStep", ""),
+            "logs": res.get("logs", []),
+            "requiresPromotion": bool(res.get("requiresPromotion", False)),
+            "installedRoles": res.get("installedRoles", []),
+            "error": res.get("error"),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em GET /api/roles/install/status/%s", job_id)
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(res.get("error") or "Job de instalação não encontrado."),
-        )
-    return {
-        "jobId": res.get("jobId"),
-        "roles": res.get("roles", []),
-        "status": res.get("status"),
-        "percent": res.get("percent", 0),
-        "currentStep": res.get("currentStep", ""),
-        "logs": res.get("logs", []),
-        "requiresPromotion": bool(res.get("requiresPromotion", False)),
-        "installedRoles": res.get("installedRoles", []),
-        "error": res.get("error"),
-    }
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao consultar progresso da instalação: {exc}",
+        ) from exc
 
 
 @router.get("/ad/prereqs")
 def check_ad_prerequisites() -> dict[str, Any]:
     """Verifica pré-requisitos do sistema para promoção a Controlador de Domínio."""
-    res = _call_authd({"action": "check_ad_prereqs"})
-    if not res.get("ok"):
+    try:
+        res = _call_authd({"action": "check_ad_prereqs"})
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=_authd_error_message(res, "Falha ao verificar pré-requisitos."),
+            )
+        return {
+            "passed": bool(res.get("passed", False)),
+            "hostname": str(res.get("hostname") or ""),
+            "primaryIp": str(res.get("primaryIp") or ""),
+            "checks": res.get("checks", []),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em GET /api/roles/ad/prereqs")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=str(res.get("error") or "Falha ao verificar pré-requisitos."),
-        )
-    return {
-        "passed": bool(res.get("passed", False)),
-        "hostname": str(res.get("hostname") or ""),
-        "primaryIp": str(res.get("primaryIp") or ""),
-        "checks": res.get("checks", []),
-    }
+            detail=f"Erro interno ao verificar pré-requisitos: {exc}",
+        ) from exc
 
 
 @router.post("/ad/promote")
@@ -182,60 +248,75 @@ def start_ad_promotion(
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Inicia a promoção do servidor para Samba 4 AD DC (nova floresta)."""
-    actor = _ensure_admin_user(session)
-    res = _call_authd(
-        {
-            "action": "start_promote_ad",
-            "realm": payload.realm,
-            "netbios": payload.netbios,
-            "adminPassword": payload.adminPassword,
-            "dnsBackend": payload.dnsBackend,
-            "dnsForwarder": payload.dnsForwarder,
-        }
-    )
-    if not res.get("ok"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(res.get("error") or "Não foi possível iniciar a promoção AD DC."),
+    try:
+        actor = _ensure_admin_user(session)
+        res = _call_authd(
+            {
+                "action": "start_promote_ad",
+                "realm": payload.realm,
+                "netbios": payload.netbios,
+                "adminPassword": payload.adminPassword,
+                "dnsBackend": payload.dnsBackend,
+                "dnsForwarder": payload.dnsForwarder,
+            }
         )
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=_authd_error_message(res, "Não foi possível iniciar a promoção AD DC."),
+            )
 
-    client_ip = request.headers.get("x-real-ip") or (
-        request.client.host if request.client else None
-    )
-    db.add(
-        AuditLog(
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
             username=actor,
-            module="roles",
             operation="promote_ad_dc",
-            target=payload.realm.strip().upper()[:255],
+            target=payload.realm.strip().upper(),
             result="started",
             source_ip=client_ip,
         )
-    )
-    db.commit()
 
-    return {
-        "jobId": res.get("jobId"),
-        "alreadyRunning": bool(res.get("alreadyRunning", False)),
-    }
+        return {
+            "jobId": res.get("jobId"),
+            "alreadyRunning": bool(res.get("alreadyRunning", False)),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em POST /api/roles/ad/promote")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao iniciar promoção AD DC: {exc}",
+        ) from exc
 
 
 @router.get("/ad/promote/status/{job_id}")
 def get_ad_promotion_status(job_id: str) -> dict[str, Any]:
     """Retorna o progresso atual da promoção para Samba 4 AD DC."""
-    res = _call_authd({"action": "get_promote_ad_status", "jobId": job_id})
-    if not res.get("ok"):
+    try:
+        res = _call_authd({"action": "get_promote_ad_status", "jobId": job_id})
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=_authd_error_message(res, "Job de promoção não encontrado."),
+            )
+        return {
+            "jobId": res.get("jobId"),
+            "realm": res.get("realm", ""),
+            "netbios": res.get("netbios", ""),
+            "status": res.get("status"),
+            "percent": res.get("percent", 0),
+            "currentStep": res.get("currentStep", ""),
+            "logs": res.get("logs", []),
+            "error": res.get("error"),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em GET /api/roles/ad/promote/status/%s", job_id)
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(res.get("error") or "Job de promoção não encontrado."),
-        )
-    return {
-        "jobId": res.get("jobId"),
-        "realm": res.get("realm", ""),
-        "netbios": res.get("netbios", ""),
-        "status": res.get("status"),
-        "percent": res.get("percent", 0),
-        "currentStep": res.get("currentStep", ""),
-        "logs": res.get("logs", []),
-        "error": res.get("error"),
-    }
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao consultar progresso da promoção AD DC: {exc}",
+        ) from exc
