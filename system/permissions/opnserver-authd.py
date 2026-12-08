@@ -1253,9 +1253,9 @@ _ROLE_PACKAGES: dict[str, list[str]] = {
         "ldb-tools",
         "acl",
         "attr",
-        "dnsutils",
+        "bind9-dnsutils",
     ],
-    "dns": ["dnsutils", "samba-ad-dc"],
+    "dns": ["bind9-dnsutils", "samba-ad-dc"],
     "fileserver": ["samba", "samba-vfs-modules", "acl", "attr"],
     "dhcp": ["kea-dhcp4-server"],
 }
@@ -1280,17 +1280,26 @@ def _resolve_samba_tool() -> str | None:
 
 def _is_package_installed(pkg: str) -> bool:
     """Verifica via dpkg-query se um pacote Debian/Ubuntu está instalado."""
-    try:
-        res = subprocess.run(
-            ["dpkg-query", "-W", "-f=${Status}", pkg],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        return res.returncode == 0 and "install ok installed" in res.stdout
-    except Exception:
-        return False
+    candidates = [pkg]
+    if pkg == "bind9-dnsutils":
+        candidates.append("dnsutils")
+    elif pkg == "dnsutils":
+        candidates.append("bind9-dnsutils")
+
+    for candidate in candidates:
+        try:
+            res = subprocess.run(
+                ["dpkg-query", "-W", "-f=${Status}", candidate],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if res.returncode == 0 and "install ok installed" in res.stdout:
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _get_roles_status() -> dict[str, object]:
