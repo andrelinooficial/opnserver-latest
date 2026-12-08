@@ -984,14 +984,8 @@ export function NetworkView() {
         }, 1800);
       } else {
         setPreparedPlan(null);
-        setPendingConfirm({
-          interfaceName: summary.interface,
-          confirmToken: '',
-          targetIp: newIp || undefined,
-          remainingSeconds: 120,
-          connectionLost: true,
-        });
-        setTopDialog('confirm');
+        setStatusMessage(`Configuração de rede aplicada em '${summary.interface}'.`);
+        await loadInterfaces();
       }
     }
   }

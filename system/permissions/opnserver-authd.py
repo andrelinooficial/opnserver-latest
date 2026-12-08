@@ -1105,17 +1105,16 @@ def _apply_prepared_network_ipv4(token: str) -> dict:
         return {"ok": False, "detail": f"Erro ao aplicar configuração Netplan: {exc}"}
 
     target_ip = ip_addr_str if mode == "static" else ""
-    rollback_token = _schedule_network_rollback(iface, backup_dir, target_file, renderer, target_ip=target_ip)
     msg = (
-        f"IPv4 estático ({ip_addr_str}/{prefix_len}) aplicado em '{iface}'."
+        f"IPv4 estático ({ip_addr_str}/{prefix_len}) aplicado e mantido em '{iface}'."
         if mode == "static"
-        else f"IPv4 em modo DHCP aplicado em '{iface}'."
+        else f"IPv4 em modo DHCP aplicado e mantido em '{iface}'."
     )
     return {
         "ok": True,
         "detail": msg,
-        "confirmToken": rollback_token,
-        "rollbackTimeoutSeconds": ROLLBACK_TIMEOUT_SECONDS,
+        "confirmToken": "",
+        "rollbackTimeoutSeconds": 0,
         "targetIp": target_ip,
     }
 
