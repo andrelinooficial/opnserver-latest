@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Dismiss20Regular,
+  Flag16Regular,
   Square20Regular,
   Subtract20Regular,
 } from '@fluentui/react-icons';
@@ -716,121 +717,202 @@ export function AddRolesWizardWindow({
             </>
           )}
 
-          {step === 'results' && (
-            <>
-              <p style={{ margin: 0 }}>
-                <strong>
-                  {installJob?.status === 'completed'
-                    ? t(`Installation succeeded on ${hostname}.`, `Instalação concluída com sucesso em ${hostname}.`)
-                    : installJob?.status === 'error' || installError
-                      ? t(`Installation failed on ${hostname}.`, `Falha na instalação em ${hostname}.`)
-                      : t(`Installing roles on ${hostname}...`, `Instalando funções em ${hostname}...`)}
-                </strong>
-              </p>
+          {step === 'results' && (() => {
+            const pct = installJob?.percent ?? (installStarting ? 5 : 0);
+            const hasError = installJob?.status === 'error' || Boolean(installError);
+            const isCompleted = installJob?.status === 'completed';
+            const showPromoteAction =
+              Boolean(onOpenAdPromotion) &&
+              (installJob?.requiresPromotion || (isCompleted && selectedRoles.includes('ad-ds') && canPromoteAd));
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
-                  <span>
-                    {installJob?.currentStep === 'completed'
-                      ? t('Feature installation completed', 'Instalação de recursos concluída')
-                      : t('Installing packages via opnserver-authd...', 'Instalando pacotes via opnserver-authd...')}
-                  </span>
-                  <span>{installJob?.percent ?? (installStarting ? 5 : 0)}%</span>
+            return (
+              <>
+                <div style={{ fontSize: '13px', color: '#1E293B', marginBottom: '2px' }}>
+                  {t('View installation progress', 'Exibir progresso da instalação')}
                 </div>
-                <div
-                  style={{
-                    width: '100%',
-                    height: '14px',
-                    backgroundColor: '#E5E7EB',
-                    border: '1px solid #BCBCBC',
-                    overflow: 'hidden',
-                  }}
-                >
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: '18px',
+                          height: '18px',
+                          borderRadius: '50%',
+                          backgroundColor: hasError ? '#DC2626' : '#0078D4',
+                          color: '#FFFFFF',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                          fontFamily: 'Georgia, serif',
+                        }}
+                      >
+                        {hasError ? '!' : 'i'}
+                      </span>
+                      <span style={{ fontSize: '12px', fontWeight: 500, color: '#1E293B' }}>
+                        {t('Feature installation', 'Instalação de recurso')}
+                      </span>
+                    </div>
+                    <span style={{ fontSize: '11px', color: '#475569', fontVariantNumeric: 'tabular-nums' }}>
+                      {pct}%
+                    </span>
+                  </div>
+
+                  {/* Barra de progresso fina estilo Windows Server */}
                   <div
                     style={{
-                      width: `${installJob?.percent ?? (installStarting ? 5 : 0)}%`,
-                      height: '100%',
-                      backgroundColor: installJob?.status === 'error' || installError ? '#DC2626' : '#06B025',
-                      transition: 'width 250ms ease',
-                    }}
-                  />
-                </div>
-              </div>
-
-              {installError && (
-                <div
-                  style={{
-                    border: '1px solid #FCA5A5',
-                    backgroundColor: '#FEF2F2',
-                    padding: '8px 10px',
-                    color: '#991B1B',
-                  }}
-                >
-                  {installError}
-                </div>
-              )}
-
-              {installJob && installJob.logs.length > 0 && (
-                <pre
-                  style={{
-                    margin: 0,
-                    padding: '8px 10px',
-                    maxHeight: '150px',
-                    overflowY: 'auto',
-                    backgroundColor: '#111827',
-                    color: '#E5E7EB',
-                    fontSize: '11px',
-                    lineHeight: '1.4',
-                    userSelect: 'text',
-                  }}
-                >
-                  {installJob.logs.join('\n')}
-                </pre>
-              )}
-
-              {(installJob?.requiresPromotion || (selectedRoles.includes('ad-ds') && canPromoteAd)) &&
-                onOpenAdPromotion && (
-                <div
-                  style={{
-                    marginTop: '4px',
-                    padding: '10px 12px',
-                    border: '1px solid #FCD34D',
-                    backgroundColor: '#FFFBEB',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '12px',
-                  }}
-                >
-                  <span style={{ color: '#92400E', fontWeight: 500 }}>
-                    {t(
-                      'Configuration required for Active Directory Domain Services:',
-                      'Configuração necessária para Serviços de Domínio Active Directory:'
-                    )}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onOpenAdPromotion}
-                    style={{
-                      border: 'none',
-                      backgroundColor: 'transparent',
-                      color: '#0067C0',
-                      textDecoration: 'underline',
-                      cursor: 'pointer',
-                      fontSize: '12px',
-                      fontWeight: 600,
-                      padding: 0,
+                      width: '100%',
+                      height: '7px',
+                      backgroundColor: '#E5E7EB',
+                      overflow: 'hidden',
                     }}
                   >
-                    {t(
-                      'Promote this server to a domain controller',
-                      'Promover este servidor a um controlador de domínio'
-                    )}
-                  </button>
+                    <div
+                      style={{
+                        width: `${pct}%`,
+                        height: '100%',
+                        backgroundColor: hasError ? '#DC2626' : '#00729B',
+                        transition: 'width 250ms ease',
+                      }}
+                    />
+                  </div>
+
+                  <div style={{ fontSize: '12px', color: hasError ? '#991B1B' : '#334155' }}>
+                    {isCompleted
+                      ? showPromoteAction
+                        ? t(
+                            `Configuration required. Installation succeeded on ${hostname}.`,
+                            `Configuração necessária. Instalação bem-sucedida em ${hostname}.`
+                          )
+                        : t(
+                            `Installation succeeded on ${hostname}.`,
+                            `Instalação bem-sucedida em ${hostname}.`
+                          )
+                      : hasError
+                        ? t(`Installation failed on ${hostname}.`, `Falha na instalação em ${hostname}.`)
+                        : t(
+                            `Installation started on ${hostname}...`,
+                            `Instalação iniciada em ${hostname}...`
+                          )}
+                  </div>
                 </div>
-              )}
-            </>
-          )}
+
+                {installError && (
+                  <div
+                    style={{
+                      border: '1px solid #FCA5A5',
+                      backgroundColor: '#FEF2F2',
+                      padding: '8px 10px',
+                      color: '#991B1B',
+                      fontSize: '12px',
+                    }}
+                  >
+                    {installError}
+                  </div>
+                )}
+
+                {/* Área clara estilo Windows Server com resumo + log de execução */}
+                <div
+                  style={{
+                    border: '1px solid #BDBDBD',
+                    backgroundColor: '#FFFFFF',
+                    padding: '10px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                  }}
+                >
+                  {selectedRoles.includes('ad-ds') && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '3px',
+                        paddingBottom: installJob && installJob.logs.length > 0 ? '8px' : 0,
+                        borderBottom:
+                          installJob && installJob.logs.length > 0 ? '1px solid #E5E7EB' : 'none',
+                      }}
+                    >
+                      <div style={{ fontSize: '12px', fontWeight: 700, color: '#111827' }}>
+                        Active Directory Domain Services
+                      </div>
+                      <div style={{ fontSize: '12px', color: '#334155', paddingLeft: '12px' }}>
+                        {t(
+                          'Additional steps are required to make this computer a domain controller.',
+                          'São necessárias etapas adicionais para tornar este computador um controlador de domínio.'
+                        )}
+                      </div>
+                      {showPromoteAction && (
+                        <div style={{ paddingLeft: '12px', paddingTop: '2px' }}>
+                          <button
+                            type="button"
+                            onClick={onOpenAdPromotion}
+                            style={{
+                              border: 'none',
+                              backgroundColor: 'transparent',
+                              color: '#0067B8',
+                              cursor: 'pointer',
+                              fontSize: '12px',
+                              fontWeight: 500,
+                              padding: 0,
+                              textAlign: 'left',
+                            }}
+                          >
+                            {t(
+                              'Promote this server to a domain controller',
+                              'Promover este servidor a um controlador de domínio'
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {installJob && installJob.logs.length > 0 && (
+                    <pre
+                      style={{
+                        margin: 0,
+                        padding: '8px 10px',
+                        maxHeight: '148px',
+                        overflowY: 'auto',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px solid #E2E8F0',
+                        color: '#1E293B',
+                        fontSize: '11px',
+                        lineHeight: '1.45',
+                        userSelect: 'text',
+                      }}
+                    >
+                      {installJob.logs.join('\n')}
+                    </pre>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: '8px',
+                    fontSize: '11px',
+                    color: '#475569',
+                    paddingTop: '2px',
+                  }}
+                >
+                  <Flag16Regular style={{ flexShrink: 0, marginTop: '1px', color: '#94A3B8' }} />
+                  <span>
+                    {t(
+                      'You can close this wizard without interrupting running tasks. View task progress or open this page again by clicking Notifications in the command bar.',
+                      'Você pode fechar esse assistente sem interromper as tarefas em execução. Visualize o andamento de tarefas ou abra essa página novamente clicando em Notificações na barra de comando.'
+                    )}
+                  </span>
+                </div>
+              </>
+            );
+          })()}
         </div>
       </div>
 

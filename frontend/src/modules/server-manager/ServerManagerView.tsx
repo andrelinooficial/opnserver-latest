@@ -30,7 +30,6 @@ import {
   CheckmarkCircle16Filled,
   DesktopPulse20Regular,
   DismissCircle16Filled,
-  Flag20Filled,
   Flag20Regular,
   Folder20Regular,
   Globe20Regular,
@@ -357,6 +356,7 @@ export function ServerManagerView({
   const [section, setSection] = useState<ServerManagerSection>(initialSection);
   const [addRolesOpen, setAddRolesOpen] = useState(false);
   const [adPromoteOpen, setAdPromoteOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [adRoleInstalled, setAdRoleInstalled] = useState(false);
   const [adPromoted, setAdPromoted] = useState(false);
   const [hideWelcome, setHideWelcome] = useState(false);
@@ -443,26 +443,52 @@ export function ServerManagerView({
             onClick={() => void loadOverview()}
           />
 
-          <Popover>
+          <Popover
+            open={notificationsOpen}
+            onOpenChange={(_e, d) => setNotificationsOpen(d.open)}
+            positioning="below-end"
+          >
             <PopoverTrigger disableButtonEnhancement>
               <Button
                 size="small"
                 appearance="subtle"
                 className={styles.topBarBtn}
-                style={
-                  adRoleInstalled && !adPromoted
-                    ? {
-                        backgroundColor: 'rgba(250, 204, 21, 0.22)',
-                        color: '#FACC15',
-                      }
-                    : undefined
-                }
                 icon={
-                  adRoleInstalled && !adPromoted ? (
-                    <Flag20Filled style={{ color: '#FACC15' }} />
-                  ) : (
-                    <Flag20Regular />
-                  )
+                  <span
+                    style={{
+                      position: 'relative',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: '22px',
+                      height: '22px',
+                    }}
+                  >
+                    <Flag20Regular style={{ color: '#F3F4F6' }} />
+                    {adRoleInstalled && !adPromoted && (
+                      <svg
+                        width="12"
+                        height="11"
+                        viewBox="0 0 12 11"
+                        aria-hidden="true"
+                        style={{
+                          position: 'absolute',
+                          right: '-2px',
+                          bottom: '-1px',
+                          filter: 'drop-shadow(0 0 1px rgba(0,0,0,0.45))',
+                        }}
+                      >
+                        <path
+                          d="M6 0.6L11.4 10.4H0.6L6 0.6Z"
+                          fill="#FACC15"
+                          stroke="#78350F"
+                          strokeWidth="0.7"
+                        />
+                        <rect x="5.45" y="3.8" width="1.1" height="3.4" fill="#111827" />
+                        <rect x="5.45" y="8.1" width="1.1" height="1.1" fill="#111827" />
+                      </svg>
+                    )}
+                  </span>
                 }
                 aria-label={t('Notifications', 'Notificações')}
                 title={
@@ -475,43 +501,62 @@ export function ServerManagerView({
                 }
               />
             </PopoverTrigger>
-            <PopoverSurface>
-              <div style={{ maxWidth: '300px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                <Text weight="semibold" size={200}>
-                  {t('Server Notifications', 'Notificações do Servidor')}
-                </Text>
+            <PopoverSurface style={{ padding: '12px', borderRadius: '0px', border: '1px solid #BDBDBD' }}>
+              <div style={{ width: '310px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                 {adRoleInstalled && !adPromoted && (
                   <div
                     style={{
-                      padding: '8px 10px',
-                      border: '1px solid #FCD34D',
-                      backgroundColor: '#FFFBEB',
-                      borderRadius: '4px',
                       display: 'flex',
                       flexDirection: 'column',
                       gap: '6px',
+                      paddingBottom: '4px',
                     }}
                   >
-                    <Text weight="semibold" size={200} style={{ color: '#92400E' }}>
-                      {t('Post-deployment Configuration', 'Configuração pós-implantação')}
-                    </Text>
-                    <Text size={200} style={{ color: '#78350F' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <svg width="16" height="15" viewBox="0 0 12 11" aria-hidden="true">
+                        <path
+                          d="M6 0.6L11.4 10.4H0.6L6 0.6Z"
+                          fill="#FACC15"
+                          stroke="#B45309"
+                          strokeWidth="0.6"
+                        />
+                        <rect x="5.45" y="3.8" width="1.1" height="3.4" fill="#111827" />
+                        <rect x="5.45" y="8.1" width="1.1" height="1.1" fill="#111827" />
+                      </svg>
+                      <span style={{ fontSize: '12px', fontWeight: 600, color: '#1E293B' }}>
+                        {t('Post-deployment Configuration', 'Configuração Pós-implantação')}
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        width: '100%',
+                        height: '6px',
+                        border: '1px solid #D1D5DB',
+                        backgroundColor: '#FFFFFF',
+                      }}
+                    />
+
+                    <div style={{ fontSize: '12px', color: '#334155', lineHeight: 1.4 }}>
                       {t(
-                        `Configuration required for Active Directory Domain Services at ${data?.hostname ?? 'SRV-OPNSERVER'}.`,
-                        `Configuração necessária para Serviços de Domínio Active Directory em ${data?.hostname ?? 'SRV-OPNSERVER'}.`
+                        `Configuration required for Active Directory Domain Services at ${data?.hostname ?? 'SRV-OPNSERVER'}`,
+                        `Configuração necessária para Active Directory Domain Services em ${data?.hostname ?? 'SRV-OPNSERVER'}`
                       )}
-                    </Text>
+                    </div>
+
                     <button
                       type="button"
-                      onClick={() => setAdPromoteOpen(true)}
+                      onClick={() => {
+                        setNotificationsOpen(false);
+                        setAdPromoteOpen(true);
+                      }}
                       style={{
                         border: 'none',
                         backgroundColor: 'transparent',
-                        color: '#0067C0',
-                        textDecoration: 'underline',
+                        color: '#0067B8',
                         cursor: 'pointer',
                         fontSize: '12px',
-                        fontWeight: 600,
+                        fontWeight: 500,
                         textAlign: 'left',
                         padding: 0,
                       }}
@@ -523,19 +568,118 @@ export function ServerManagerView({
                     </button>
                   </div>
                 )}
-                <Text size={200}>
-                  {t(
-                    'Kea DHCP remains disabled by default until a scope is created and validated.',
-                    'Kea DHCP permanece desabilitado por padrão até a criação e validação de um escopo.'
-                  )}
-                </Text>
-                <Button
-                  size="small"
-                  appearance="primary"
-                  onClick={() => onOpenModule?.('dhcp')}
+
+                {adRoleInstalled && (
+                  <div
+                    style={{
+                      border: '1px solid #94A3B8',
+                      padding: '10px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                      backgroundColor: '#FFFFFF',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: '16px',
+                          height: '16px',
+                          borderRadius: '50%',
+                          backgroundColor: '#0078D4',
+                          color: '#FFFFFF',
+                          fontSize: '10px',
+                          fontWeight: 700,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          fontFamily: 'Georgia, serif',
+                        }}
+                      >
+                        i
+                      </span>
+                      <span style={{ fontSize: '12px', fontWeight: 600, color: '#1E293B' }}>
+                        {t('Feature installation', 'Instalação de recurso')}
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        width: '100%',
+                        height: '6px',
+                        backgroundColor: '#E5E7EB',
+                      }}
+                    >
+                      <div style={{ width: '100%', height: '100%', backgroundColor: '#00729B' }} />
+                    </div>
+
+                    <div style={{ fontSize: '12px', color: '#334155', lineHeight: 1.4 }}>
+                      {!adPromoted
+                        ? t(
+                            `Configuration required. Installation succeeded on ${data?.hostname ?? 'SRV-OPNSERVER'}.`,
+                            `Configuração necessária. Instalação bem-sucedida em ${data?.hostname ?? 'SRV-OPNSERVER'}.`
+                          )
+                        : t(
+                            `Installation succeeded on ${data?.hostname ?? 'SRV-OPNSERVER'}.`,
+                            `Instalação bem-sucedida em ${data?.hostname ?? 'SRV-OPNSERVER'}.`
+                          )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotificationsOpen(false);
+                        setAddRolesOpen(true);
+                      }}
+                      style={{
+                        border: 'none',
+                        backgroundColor: 'transparent',
+                        color: '#0067B8',
+                        cursor: 'pointer',
+                        fontSize: '12px',
+                        fontWeight: 500,
+                        textAlign: 'left',
+                        padding: 0,
+                      }}
+                    >
+                      {t('Add Roles and Features', 'Adicionar Funções e Recursos')}
+                    </button>
+                  </div>
+                )}
+
+                {!adRoleInstalled && (
+                  <Text weight="semibold" size={200}>
+                    {t('Server Notifications', 'Notificações do Servidor')}
+                  </Text>
+                )}
+
+                <div
+                  style={{
+                    borderTop: '1px solid #E5E7EB',
+                    paddingTop: '8px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                  }}
                 >
-                  {t('Configure DHCP', 'Configurar DHCP')}
-                </Button>
+                  <Text size={200} style={{ color: '#475569' }}>
+                    {t(
+                      'Kea DHCP remains disabled by default until a scope is created and validated.',
+                      'Kea DHCP permanece desabilitado por padrão até a criação e validação de um escopo.'
+                    )}
+                  </Text>
+                  <Button
+                    size="small"
+                    appearance="secondary"
+                    onClick={() => {
+                      setNotificationsOpen(false);
+                      onOpenModule?.('dhcp');
+                    }}
+                  >
+                    {t('Configure DHCP', 'Configurar DHCP')}
+                  </Button>
+                </div>
               </div>
             </PopoverSurface>
           </Popover>
