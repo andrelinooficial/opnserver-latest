@@ -23,7 +23,7 @@ router = APIRouter(
     dependencies=[Depends(require_active_session)],
 )
 
-_ALLOWED_ADMIN_USERS = {"administrator", ".\\administrator"}
+_ALLOWED_ADMIN_USERS = {"opnserver", ".\\opnserver"}
 _IFACE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 
 
@@ -168,9 +168,9 @@ def _ensure_network_admin(session: dict[str, Any]) -> str:
     if sub not in _ALLOWED_ADMIN_USERS:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Alteração de rede restrita ao usuário administrator.",
+            detail="Alteração de rede restrita ao usuário opnserver.",
         )
-    return str(session.get("sub") or ".\\administrator")
+    return str(session.get("sub") or ".\\opnserver")
 
 
 def _call_authd(req_body: dict[str, Any], timeout: float = 25.0) -> dict[str, Any]:

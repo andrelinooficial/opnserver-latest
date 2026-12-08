@@ -62,7 +62,7 @@ def get_system_info(db: Session = Depends(get_db)) -> dict[str, Any]:
 
     wallpaper_url = "/images/wallpapers/bg01.jpg"
     pref = db.execute(
-        select(UserPreference).where(UserPreference.ad_username == "Administrator")
+        select(UserPreference).where(UserPreference.ad_username == "opnserver")
     ).scalar_one_or_none()
     if pref and pref.wallpaper_url:
         wallpaper_url = pref.wallpaper_url
@@ -96,7 +96,7 @@ def get_system_info(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
-_ALLOWED_ADMIN_USERS = {"administrator", ".\\administrator"}
+_ALLOWED_ADMIN_USERS = {"opnserver", ".\\opnserver"}
 
 
 def _ensure_system_admin(session: dict[str, Any]) -> str:
@@ -104,9 +104,9 @@ def _ensure_system_admin(session: dict[str, Any]) -> str:
     if sub not in _ALLOWED_ADMIN_USERS:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Alteração de identidade restrita ao usuário administrator.",
+            detail="Alteração de identidade restrita ao usuário opnserver.",
         )
-    return str(session.get("sub") or ".\\administrator")
+    return str(session.get("sub") or ".\\opnserver")
 
 
 def _record_system_audit(

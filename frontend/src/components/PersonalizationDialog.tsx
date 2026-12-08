@@ -267,7 +267,7 @@ export function PersonalizationDialog({
 }: PersonalizationDialogProps) {
   const styles = useStyles();
   const { session } = useAuth();
-  const username = session?.username ?? 'Administrator';
+  const username = session?.username ?? 'opnserver';
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
 

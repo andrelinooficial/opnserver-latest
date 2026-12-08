@@ -373,7 +373,7 @@ export function AddRolesWizardWindow({
                   Antes de continuar, verifique se estas tarefas foram concluídas:
                 </div>
                 <ul style={{ margin: 0, paddingLeft: '20px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <li>A conta administrator possui uma senha forte configurada</li>
+                  <li>A conta opnserver possui uma senha forte configurada</li>
                   <li>Configurações de rede, como endereço IPv4 estático e DNS, estão definidas</li>
                   <li>As atualizações de segurança do Ubuntu Server 26.04 estão instaladas</li>
                 </ul>

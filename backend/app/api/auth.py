@@ -68,7 +68,7 @@ def login(
     response: Response,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Autentica o usuário (`.\\administrator` local via PAM ou conta Samba AD) e emite cookie HttpOnly."""
+    """Autentica o usuário (`.\\opnserver` local via PAM ou conta Samba AD) e emite cookie HttpOnly."""
     response.headers["Cache-Control"] = "no-store"
     prov = read_provisioning_state(db)
     identity = parse_login_identity(payload.username, bool(prov["adProvisioned"]))
@@ -93,7 +93,7 @@ def login(
 
         if not verify_local_admin_password(payload.password):
             locked, lock_or_left = register_failed_attempt(request, identity.username, db)
-            record_auth_audit(db, ".\\administrator", "login", "denied", request)
+            record_auth_audit(db, ".\\opnserver", "login", "denied", request)
             if locked:
                 raise HTTPException(
                     status_code=status.HTTP_429_TOO_MANY_REQUESTS,
@@ -107,7 +107,7 @@ def login(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Usuário ou senha incorretos.",
             )
-        canonical_user = ".\\administrator"
+        canonical_user = ".\\opnserver"
         groups = ["opnadmin"]
         must_change_password = not bool(prov["initialPasswordChanged"])
     else:
@@ -211,7 +211,7 @@ def change_password(
     session: dict[str, Any] = Depends(get_current_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Altera a senha real do usuário autenticado (local `administrator` via PAM ou Samba AD)."""
+    """Altera a senha real do usuário autenticado (local `opnserver` via PAM ou Samba AD)."""
     response.headers["Cache-Control"] = "no-store"
     username = str(session["sub"])
     auth_mode = str(session.get("authMode") or "local")

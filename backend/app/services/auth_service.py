@@ -1,7 +1,7 @@
 """Serviço de autenticação do OPNServer.
 
 Implementa o roteamento estilo Windows Server:
-- `.\\administrator` -> conta local de contingência via daemon PAM restrito (`opnserver-authd`).
+- `.\\opnserver` -> conta local de contingência via daemon PAM restrito (`opnserver-authd`).
 - `usuario`, `DOMINIO\\usuario` ou `usuario@dominio` -> Samba 4 AD DC (com fallback inicial pré-AD).
 """
 
@@ -28,7 +28,7 @@ from app.models.settings import AuditLog
 AUTH_SOCKET_PATH = Path(
     os.environ.get("OPNSERVER_AUTH_SOCKET", "/run/opnserver-auth/auth.sock")
 )
-ALLOWED_LOCAL_ADMIN = "administrator"
+ALLOWED_LOCAL_ADMIN = "opnserver"
 BLOCKED_SYSTEM_ACCOUNTS = {
     "root",
     "apiopnserver",
@@ -284,7 +284,7 @@ def parse_login_identity(raw_username: str, ad_provisioned: bool) -> ParsedIdent
             explicit_local_prefix=True,
         )
 
-    # Antes de provisionar o Samba AD, permite `administrator` como fallback para local
+    # Antes de provisionar o Samba AD, permite `opnserver` como fallback para local
     if not ad_provisioned and "\\" not in cleaned and "@" not in cleaned:
         return ParsedIdentity(
             raw_input=cleaned,
@@ -421,7 +421,7 @@ def authenticate_samba_ad(
         detail=(
             f"Samba 4 AD DC ({domain_name or 'domínio'}) ativo, mas o conector "
             "LDAPS/Kerberos da API será habilitado no módulo Active Directory. "
-            "Use .\\administrator para acessar o painel."
+            "Use .\\opnserver para acessar o painel."
         ),
     )
 
@@ -430,7 +430,7 @@ def validate_new_password_policy(current_password: str, new_password: str) -> No
     if new_password == "opnserver":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A nova senha não pode ser igual à senha inicial padrão.",
+            detail="A nova senha não pode ser igual ao nome do usuário.",
         )
     if new_password == current_password:
         raise HTTPException(
@@ -453,7 +453,7 @@ def change_local_admin_password(
     db: Session,
     request: Request,
 ) -> None:
-    """Altera a senha real do usuário `administrator` no Ubuntu e marca troca inicial no SQLite."""
+    """Altera a senha real do usuário `opnserver` no Ubuntu e marca troca inicial no SQLite."""
     validate_new_password_policy(current_password, new_password)
 
     resp = _call_auth_daemon(
@@ -467,7 +467,7 @@ def change_local_admin_password(
     if not resp.get("ok"):
         record_auth_audit(
             db,
-            ".\\administrator",
+            ".\\opnserver",
             "change_password",
             "denied",
             request,
@@ -487,7 +487,7 @@ def change_local_admin_password(
     db.commit()
     record_auth_audit(
         db,
-        ".\\administrator",
+        ".\\opnserver",
         "change_password",
         "success",
         request,

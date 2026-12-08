@@ -9,7 +9,7 @@
 #   STEP 4: Configurações de rede (porta 8001 HTTPS externa e porta 8000 API interna)
 #   STEP 5: Preparação do banco de dados SQLite (usuários de serviço, tabelas e permissões)
 #   STEP 6: API e Painel Web (FastAPI + systemd conectado ao proxy /api/ do Nginx)
-#   STEP 7: Criação do usuário administrador local no Ubuntu (administrator / opnserver)
+#   STEP 7: Criação do usuário administrador local no Ubuntu (opnserver) e senha aleatória
 #   STEP 8: Registro completo do log em /var/log/install_opnserver_<data_hora>.log
 #   STEP 9: Resumo na tela e status final (SUCESSO / ATENCAO / ERRO por etapa)
 #
@@ -55,9 +55,9 @@ LISTEN_HOST="127.0.0.1"
 LISTEN_PORT="8000"
 HTTPS_PORT="8001"
 
-LOCAL_ADMIN_USER="administrator"
+LOCAL_ADMIN_USER="opnserver"
 LOCAL_ADMIN_GROUP="opnadmin"
-LOCAL_ADMIN_PASS="opnserver"
+LOCAL_ADMIN_PASS=""
 
 SERVER_IP=""
 
@@ -603,8 +603,37 @@ EOF
 }
 
 # ===========================================================================
-# STEP 7: Criar grupo opnadmin e usuário administrador local no Ubuntu (administrator / opnserver)
+# STEP 7: Criar grupo opnadmin e usuário administrador local no Ubuntu (opnserver)
 # ===========================================================================
+generate_initial_password() {
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - <<'PY'
+import secrets
+
+upper = "ABCDEFGHJKMNPQRSTUVWXYZ"
+lower = "abcdefghjkmnpqrstuvwxyz"
+digits = "23456789"
+pool = upper + lower + digits
+
+chars = [
+    secrets.choice(upper),
+    secrets.choice(lower),
+    secrets.choice(digits),
+]
+chars.extend(secrets.choice(pool) for _ in range(7))
+secrets.SystemRandom().shuffle(chars)
+print("".join(chars))
+PY
+    else
+        local p_up p_lo p_dg p_rest
+        p_up="$(tr -dc 'ABCDEFGHJKMNPQRSTUVWXYZ' </dev/urandom | head -c 1)"
+        p_lo="$(tr -dc 'abcdefghjkmnpqrstuvwxyz' </dev/urandom | head -c 1)"
+        p_dg="$(tr -dc '23456789' </dev/urandom | head -c 1)"
+        p_rest="$(tr -dc 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789' </dev/urandom | head -c 7)"
+        printf '%s%s%s%s\n' "${p_up}" "${p_lo}" "${p_dg}" "${p_rest}"
+    fi
+}
+
 step_7_create_local_admin() {
     if ! getent group "${LOCAL_ADMIN_GROUP}" >/dev/null 2>&1; then
         log "Criando grupo restrito '${LOCAL_ADMIN_GROUP}' no Ubuntu..."
@@ -621,6 +650,10 @@ step_7_create_local_admin() {
         useradd -m -g "${LOCAL_ADMIN_GROUP}" -s /bin/bash -c "OPNServer Local Administrator" "${LOCAL_ADMIN_USER}"
     fi
 
+    [[ -n "${LOCAL_ADMIN_PASS}" ]] || {
+        echo "Senha inicial não foi gerada em memória."
+        return 1
+    }
     printf '%s:%s\n' "${LOCAL_ADMIN_USER}" "${LOCAL_ADMIN_PASS}" | chpasswd
 
     if id -nG "${LOCAL_ADMIN_USER}" | tr ' ' '\n' | grep -qx "sudo"; then
@@ -787,7 +820,8 @@ run_step 3 "Configuração do webserver (SSL, arquivos e permissões)" step_3_co
 run_step 4 "Configurações de rede (porta 8001 HTTPS e 8000 API interna)" step_4_configure_network
 run_step 5 "Preparação do banco de dados SQLite (tabelas e ajustes)" step_5_prepare_database
 run_step 6 "API e Painel Web (FastAPI conectado ao frontend)" step_6_setup_api_and_panel
-run_step 7 "Criação do usuário administrador local (administrator)" step_7_create_local_admin
+LOCAL_ADMIN_PASS="$(generate_initial_password)"
+run_step 7 "Criação do usuário administrador local (${LOCAL_ADMIN_USER})" step_7_create_local_admin
 
 STEP_NAME[8]="Registro de log em ${LOG_FILE}"
 if step_8_write_log; then
@@ -833,7 +867,8 @@ elif [[ "${HAS_WARNING}" -ne 0 ]]; then
     done
     echo " Painel Web   : https://${FINAL_IP}:${HTTPS_PORT}"
     echo " API Interna  : http://${LISTEN_HOST}:${LISTEN_PORT}"
-    echo " Usuário      : ${LOCAL_ADMIN_USER} (senha inicial: ${LOCAL_ADMIN_PASS})"
+    echo " Usuário      : ${LOCAL_ADMIN_USER}"
+    echo " Senha        : ${LOCAL_ADMIN_PASS}"
     echo " Log completo : ${LOG_FILE}"
     echo "=========================================================================="
     exit 0
@@ -842,7 +877,8 @@ else
     echo " OPNServer instalado e validado com sucesso!"
     echo " Painel Web   : https://${FINAL_IP}:${HTTPS_PORT}"
     echo " API Interna  : http://${LISTEN_HOST}:${LISTEN_PORT} (via Nginx /api/)"
-    echo " Usuário      : ${LOCAL_ADMIN_USER} (senha inicial: ${LOCAL_ADMIN_PASS})"
+    echo " Usuário      : ${LOCAL_ADMIN_USER}"
+    echo " Senha        : ${LOCAL_ADMIN_PASS}"
     echo " Log completo : ${LOG_FILE}"
     echo "=========================================================================="
     exit 0

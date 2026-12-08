@@ -3,7 +3,7 @@
 
 Escuta exclusivamente no socket Unix /run/opnserver-auth/auth.sock (0660 root:dbopnserver)
 para que o backend FastAPI (apiopnserver, sem root e com NoNewPrivileges=yes) possa
-validar e alterar a senha apenas da conta local autorizada (`administrator`).
+validar e alterar a senha apenas da conta local autorizada (`opnserver`).
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ from pathlib import Path
 
 SOCKET_PATH = Path(os.environ.get("OPNSERVER_AUTH_SOCKET", "/run/opnserver-auth/auth.sock"))
 SOCKET_GROUP = os.environ.get("OPNSERVER_AUTH_GROUP", "dbopnserver")
-ALLOWED_LOCAL_USER = "administrator"
+ALLOWED_LOCAL_USER = "opnserver"
 ALLOWED_LOCAL_GROUP = "opnadmin"
 DISALLOWED_SHELLS = {"/usr/sbin/nologin", "/sbin/nologin", "/bin/false"}
 _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
@@ -115,7 +115,7 @@ _LIBPAM, _LIBC = _load_pam_and_libc()
 
 
 def _validate_eligible_account(username: str) -> bool:
-    """Garante defesa em profundidade: apenas `administrator` no grupo `opnadmin`, UID >= 1000 e shell válido."""
+    """Garante defesa em profundidade: apenas `opnserver` no grupo `opnadmin`, UID >= 1000 e shell válido."""
     if username.strip().lower() != ALLOWED_LOCAL_USER:
         return False
     try:

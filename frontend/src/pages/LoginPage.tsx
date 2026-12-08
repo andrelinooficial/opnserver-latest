@@ -338,7 +338,7 @@ export function LoginPage() {
 
   useEffect(() => {
     let cancelled = false;
-    fetchAppearanceSettings('administrator')
+    fetchAppearanceSettings('opnserver')
       .then((res) => {
         if (cancelled) return;
         if (res.lockWallpaperUrl) {
@@ -416,7 +416,7 @@ export function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await login(otherUserMode ? username : '.\\administrator', password);
+      await login(otherUserMode ? username : '.\\opnserver', password);
     } catch (err) {
       if (err instanceof ApiError && (err.status === 429 || err.retryAfterSeconds)) {
         const seconds = err.retryAfterSeconds ?? 60;
@@ -476,7 +476,7 @@ export function LoginPage() {
           {isEnteringDesktop && adminAvatarUrl ? (
             <img
               src={adminAvatarUrl}
-              alt={session?.username ?? 'Administrator'}
+              alt={session?.username ?? 'opnserver'}
               style={{
                 width: '100%',
                 height: '100%',
@@ -491,12 +491,12 @@ export function LoginPage() {
 
         <Text className={styles.userTitle}>
           {isEnteringDesktop
-            ? (session?.username ?? 'administrator').replace(/^\.\\/, '')
+            ? (session?.username ?? 'opnserver').replace(/^\.\\/, '')
             : mustChangePassword
             ? 'Alterar senha inicial'
             : otherUserMode
             ? 'Outro usuário'
-            : 'administrator'}
+            : 'opnserver'}
         </Text>
 
         {isEnteringDesktop ? (
@@ -533,7 +533,7 @@ export function LoginPage() {
             >
               Por segurança, defina uma nova senha forte para{' '}
               <strong>
-                {(session?.username ?? 'administrator').replace(/^\.\\/, '')}
+                {(session?.username ?? 'opnserver').replace(/^\.\\/, '')}
               </strong>{' '}
               antes
               de acessar o painel.
@@ -607,7 +607,7 @@ export function LoginPage() {
                 <input
                   type="text"
                   className={styles.inputField}
-                  placeholder="Ex.: .\\administrator ou usuario@dominio"
+                  placeholder="Ex.: .\\opnserver ou usuario@dominio"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   disabled={submitting || lockoutSeconds > 0}
@@ -672,7 +672,7 @@ export function LoginPage() {
             )}
 
             <Text size={100} className={styles.hintText}>
-              Conta local: .\administrator
+              Conta local: .\opnserver
             </Text>
           </form>
         )}
@@ -686,7 +686,7 @@ export function LoginPage() {
           }`}
           onClick={() => {
             setOtherUserMode(false);
-            setUsername('Administrator');
+            setUsername('opnserver');
             setError(null);
           }}
         >
@@ -694,7 +694,7 @@ export function LoginPage() {
             <Person20Filled />
           </span>
           <Text size={200} style={{ color: '#ffffff' }}>
-            Administrator
+            opnserver
           </Text>
         </button>
 

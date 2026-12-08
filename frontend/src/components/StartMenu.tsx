@@ -288,7 +288,7 @@ const RECOMMENDED_IDS: OpnModuleId[] = [
 
 export function StartMenu({
   menuRef,
-  username = 'Administrator',
+  username = 'opnserver',
   menuStyle = 'standard',
   desktopShortcutIds,
   pinnedModules,
@@ -305,7 +305,7 @@ export function StartMenu({
     'restart' | 'shutdown' | null
   >(null);
   const [avatarUrl, setAvatarUrl] = useState('');
-  const displayUsername = username.replace(/^\.\\/, '') || 'administrator';
+  const displayUsername = username.replace(/^\.\\/, '') || 'opnserver';
 
   useEffect(() => {
     let cancelled = false;

@@ -1478,7 +1478,7 @@ export function ExplorerView({
 
   const startInlineNewFolder = useCallback(() => {
     const parent =
-      resolvedDirectoryPath || currentPath || '/home/administrator';
+      resolvedDirectoryPath || currentPath || '/home/opnserver';
     const existingNames = new Set(entries.map((e) => e.name.toLowerCase()));
     let defaultName = 'Nova pasta';
     let counter = 2;
@@ -1527,7 +1527,7 @@ export function ExplorerView({
 
   const createNewTextFile = useCallback(async () => {
     const parent =
-      resolvedDirectoryPath || currentPath || '/home/administrator';
+      resolvedDirectoryPath || currentPath || '/home/opnserver';
     const existingNames = new Set(entries.map((e) => e.name.toLowerCase()));
     let fileName = 'Novo Documento de Texto.txt';
     let counter = 2;
@@ -2682,12 +2682,12 @@ export function ExplorerView({
           <button
             type="button"
             className={`${styles.sidebarItem} ${
-              section === 'directory' && currentPath === '/home/administrator'
+              section === 'directory' && currentPath === '/home/opnserver'
                 ? styles.sidebarItemActive
                 : ''
             }`}
             onClick={() =>
-              navigateToSection('directory', '/home/administrator')
+              navigateToSection('directory', '/home/opnserver')
             }
           >
             <Win11FolderIcon size={18} />

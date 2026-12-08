@@ -51,7 +51,7 @@ def _normalize_avatar_key(username: str) -> str:
     elif "@" in raw:
         raw = raw.split("@", 1)[0]
     cleaned = re.sub(r"[^a-zA-Z0-9._-]", "", raw.lower())
-    return cleaned or "administrator"
+    return cleaned or "opnserver"
 
 
 def _validate_image_magic_bytes(raw_bytes: bytes, ext: str) -> bool:
@@ -69,13 +69,13 @@ def _validate_image_magic_bytes(raw_bytes: bytes, ext: str) -> bool:
     return False
 
 
-def _resolve_actor_username(request: Request, fallback: str = "Administrator") -> str:
+def _resolve_actor_username(request: Request, fallback: str = "opnserver") -> str:
     """Obtém o usuário da sessão assinada quando disponível; caso contrário usa fallback."""
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
     session = verify_session_token(token)
     if session and isinstance(session.get("sub"), str) and session["sub"].strip():
         return session["sub"].strip()
-    return fallback.strip() or "Administrator"
+    return fallback.strip() or "opnserver"
 
 
 def _get_app_setting(db: Session, key: str, default: str) -> str:
@@ -108,7 +108,7 @@ def _set_app_setting(
 )
 def get_preferences(
     request: Request,
-    username: str = "Administrator",
+    username: str = "opnserver",
     db: Session = Depends(get_db),
 ) -> UserPreferenceOut:
     """Retorna as preferências visuais do usuário armazenadas no SQLite."""
@@ -147,7 +147,7 @@ def get_preferences(
 def update_preferences(
     payload: UserPreferenceUpdate,
     request: Request,
-    username: str = "Administrator",
+    username: str = "opnserver",
     db: Session = Depends(get_db),
 ) -> UserPreferenceOut:
     """Salva as preferências visuais no SQLite e registra auditoria."""
@@ -193,7 +193,7 @@ def update_preferences(
 @router.get("/appearance")
 def get_appearance(
     request: Request,
-    username: str = "administrator",
+    username: str = "opnserver",
     db: Session = Depends(get_db),
 ) -> dict[str, str | bool]:
     """Retorna as preferências visuais da interface armazenadas no SQLite."""
@@ -205,7 +205,7 @@ def get_appearance(
 
     avatar_key = _normalize_avatar_key(username)
     avatar_url = _get_app_setting(db, f"ui.avatar.{avatar_key}", "")
-    admin_avatar_url = _get_app_setting(db, "ui.avatar.administrator", "")
+    admin_avatar_url = _get_app_setting(db, "ui.avatar.opnserver", "")
 
     token = request.cookies.get(SESSION_COOKIE_NAME, "")
     if verify_session_token(token) is None:
@@ -245,7 +245,7 @@ class StartMenuStyleUpdate(BaseModel):
 def update_start_menu_style(
     payload: StartMenuStyleUpdate,
     request: Request,
-    username: str = "Administrator",
+    username: str = "opnserver",
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """Atualiza o estilo do Menu Iniciar (padrão ou minimalista) no SQLite."""
@@ -282,7 +282,7 @@ class WatermarkUpdate(BaseModel):
 def update_watermark_setting(
     payload: WatermarkUpdate,
     request: Request,
-    username: str = "Administrator",
+    username: str = "opnserver",
     db: Session = Depends(get_db),
 ) -> dict[str, bool]:
     """Ativa ou desativa a marca d'água do OPNServer na área de trabalho."""
@@ -319,7 +319,7 @@ class LockWallpaperUpdate(BaseModel):
 def update_lock_wallpaper(
     payload: LockWallpaperUpdate,
     request: Request,
-    username: str = "Administrator",
+    username: str = "opnserver",
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """Atualiza permanentemente o papel de parede da tela de logon no SQLite."""
@@ -352,7 +352,7 @@ class WallpaperUploadPayload(BaseModel):
 def upload_wallpaper(
     payload: WallpaperUploadPayload,
     request: Request,
-    username: str = "Administrator",
+    username: str = "opnserver",
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """Salva uma imagem enviada em /var/lib/opnserver/wallpapers/ e persiste no SQLite."""
@@ -434,7 +434,7 @@ class AvatarUploadPayload(BaseModel):
 def upload_avatar(
     payload: AvatarUploadPayload,
     request: Request,
-    username: str = "Administrator",
+    username: str = "opnserver",
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """Valida assinatura binária, tamanho e salva foto de perfil com nome seguro."""
@@ -507,7 +507,7 @@ def upload_avatar(
 )
 def delete_avatar(
     request: Request,
-    username: str = "Administrator",
+    username: str = "opnserver",
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """Remove a foto de perfil personalizada do usuário atual."""
@@ -639,7 +639,7 @@ def list_uploaded_wallpapers() -> list[dict[str, str]]:
 def delete_uploaded_wallpaper(
     filename: str,
     request: Request,
-    username: str = "Administrator",
+    username: str = "opnserver",
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     """Exclui uma imagem personalizada enviada; bloqueia qualquer imagem padrão do sistema."""

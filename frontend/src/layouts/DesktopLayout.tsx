@@ -432,7 +432,7 @@ export function DesktopLayout() {
   const [desktopWallpaperDialogOpen, setDesktopWallpaperDialogOpen] =
     useState(false);
   const [desktopFolderPath, setDesktopFolderPath] = useState(
-    '/home/administrator/Área de Trabalho'
+    '/home/opnserver/Área de Trabalho'
   );
   const [desktopEntries, setDesktopEntries] = useState<ExplorerEntry[]>([]);
   const [selectedEntryPaths, setSelectedEntryPaths] = useState<string[]>([]);
@@ -2014,7 +2014,7 @@ export function DesktopLayout() {
       {startMenuOpen && (
         <StartMenu
           menuRef={startMenuRef}
-          username={session?.username ?? 'Administrator'}
+          username={session?.username ?? 'opnserver'}
           menuStyle={startMenuStyle}
           desktopShortcutIds={desktopShortcutIds}
           pinnedModules={pinnedModules}
@@ -2209,7 +2209,7 @@ export function DesktopLayout() {
       >
         <DialogSurface onClick={(event) => event.stopPropagation()}>
           <DialogBody>
-            <DialogTitle>Alterar senha do usuário Administrator</DialogTitle>
+            <DialogTitle>Alterar senha do usuário opnserver</DialogTitle>
             <DialogContent>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '6px' }}>
                 <Text size={200}>

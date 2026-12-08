@@ -98,13 +98,13 @@ def _record_terminal_audit(
 
 
 def _request_pty_from_authd(cols: int, rows: int) -> tuple[dict[str, Any], int]:
-    """Solicita ao daemon opnserver-authd um PTY com privilégios rebaixados para administrator."""
+    """Solicita ao daemon opnserver-authd um PTY com privilégios rebaixados para opnserver."""
     sock_path = str(AUTH_SOCKET_PATH)
     payload = (
         json.dumps(
             {
                 "action": "open_pty",
-                "username": "administrator",
+                "username": "opnserver",
                 "cols": cols,
                 "rows": rows,
             }

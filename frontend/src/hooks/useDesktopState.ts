@@ -252,7 +252,7 @@ export function pixelsToGrid(
 
 export function useDesktopState() {
   const { session } = useAuth();
-  const username = session?.username ?? 'Administrator';
+  const username = session?.username ?? 'opnserver';
 
   const [desktopShortcutIds, setDesktopShortcutIds] =
     useState<OpnModuleId[]>(buildDefaultShortcuts);

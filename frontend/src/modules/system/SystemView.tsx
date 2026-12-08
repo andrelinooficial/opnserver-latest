@@ -121,7 +121,7 @@ const useStyles = makeStyles({
 export function SystemView() {
   const styles = useStyles();
   const { session } = useAuth();
-  const username = session?.username ?? 'Administrator';
+  const username = session?.username ?? 'opnserver';
   const [info, setInfo] = useState<SystemInfoResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

@@ -26,9 +26,9 @@ router = APIRouter(
     dependencies=[Depends(require_active_session)],
 )
 
-_ADMIN_HOME_ROOT = Path("/home/administrator")
+_ADMIN_HOME_ROOT = Path("/home/opnserver")
 _AUTHORIZED_ROOTS = [
-    "/home/administrator",
+    "/home/opnserver",
     "/",
     "/srv",
     "/opt/opnserver",
@@ -69,7 +69,7 @@ def _record_explorer_audit(
     )
     db.add(
         AuditLog(
-            username=str(session.get("sub") or ".\\administrator")[:128],
+            username=str(session.get("sub") or ".\\opnserver")[:128],
             module="explorer",
             operation=operation,
             target=target[:255],
@@ -92,7 +92,7 @@ def _format_permissions(mode: int, is_dir: bool) -> str:
 
 
 def _sanitize_username(username: str) -> str:
-    """Normaliza `.\\administrator`, `DOMINIO\\user` ou `user@dominio` para /home/<user>."""
+    """Normaliza `.\\opnserver`, `DOMINIO\\user` ou `user@dominio` para /home/<user>."""
     raw = username.strip()
     if raw.startswith(".\\"):
         raw = raw[2:]
@@ -101,18 +101,18 @@ def _sanitize_username(username: str) -> str:
     elif "@" in raw:
         raw = raw.split("@", 1)[0]
     cleaned = re.sub(r"[^a-zA-Z0-9._-]", "", raw.lower())
-    return cleaned or "administrator"
+    return cleaned or "opnserver"
 
 
 def _resolve_user_home(session: dict[str, Any]) -> Path:
     """Resolve o diretório pessoal do usuário logado.
 
-    Atualmente aponta para /home/administrator para o administrador local;
+    Atualmente aponta para /home/opnserver para o administrador local;
     quando a integração Samba/AD for ativada, resolverá automaticamente
     /home/<usuario> (ou o homeDirectory do domínio) a partir de session['sub'].
     """
-    username = _sanitize_username(str(session.get("sub") or "administrator"))
-    if username == "administrator":
+    username = _sanitize_username(str(session.get("sub") or "opnserver"))
+    if username == "opnserver":
         return _ADMIN_HOME_ROOT
     candidate = Path("/home") / username
     return candidate if candidate.exists() else _ADMIN_HOME_ROOT
@@ -132,7 +132,7 @@ def _get_fallback_trash_paths(username: str) -> tuple[Path, Path, Path]:
 
 def _get_user_trash_candidates(session: dict[str, Any]) -> list[tuple[Path, Path, Path]]:
     """Lista os diretórios de Lixeira do usuário (FreeDesktop primário + fallback do serviço)."""
-    username = _sanitize_username(str(session.get("sub") or "administrator"))
+    username = _sanitize_username(str(session.get("sub") or "opnserver"))
     user_home = _resolve_user_home(session)
     return [
         _get_user_trash_paths(user_home),
@@ -213,13 +213,13 @@ def _parse_trashinfo(info_file: Path) -> tuple[Path | None, str]:
 
 
 def _is_inside_admin_home(target: Path) -> bool:
-    """Verifica se o caminho resolvido pertence exclusivamente a /home/administrator."""
+    """Verifica se o caminho resolvido pertence exclusivamente a /home/opnserver."""
     admin_resolved = _ADMIN_HOME_ROOT.resolve() if _ADMIN_HOME_ROOT.exists() else _ADMIN_HOME_ROOT
     return target == admin_resolved or target.is_relative_to(admin_resolved)
 
 
 def _is_protected_native_folder(target: Path) -> bool:
-    """Impede renomear, mover ou excluir /home/administrator, suas 5 pastas nativas e a Lixeira."""
+    """Impede renomear, mover ou excluir /home/opnserver, suas 5 pastas nativas e a Lixeira."""
     admin_resolved = _ADMIN_HOME_ROOT.resolve() if _ADMIN_HOME_ROOT.exists() else _ADMIN_HOME_ROOT
     if target == admin_resolved:
         return True
@@ -231,7 +231,7 @@ def _is_protected_native_folder(target: Path) -> bool:
 
 
 def _ensure_writable_admin_path(raw_path: str) -> Path:
-    """Valida que a operação de escrita ocorre dentro de /home/administrator."""
+    """Valida que a operação de escrita ocorre dentro de /home/opnserver."""
     try:
         target = Path(raw_path).resolve()
     except OSError as exc:
@@ -243,7 +243,7 @@ def _ensure_writable_admin_path(raw_path: str) -> Path:
     if not _is_inside_admin_home(target):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Escrita pelo Explorer permitida apenas dentro de /home/administrator.",
+            detail="Escrita pelo Explorer permitida apenas dentro de /home/opnserver.",
         )
     return target
 
@@ -331,7 +331,7 @@ def list_directory(path: str = Query("/", description="Diretório Linux para lei
 @router.get("/user-folder")
 def get_user_folder(
     folder: UserFolderKey = Query(..., description="Pasta pessoal do usuário"),
-    username: str = Query("administrator", description="Usuário autenticado"),
+    username: str = Query("opnserver", description="Usuário autenticado"),
 ) -> dict[str, Any]:
     """Resolve e lista a pasta pessoal do usuário em /home/<usuario>/..."""
     label, candidates = _USER_FOLDER_META[folder]
@@ -391,7 +391,7 @@ def paste_entries(
     session: dict[str, Any] = Depends(require_active_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Copia ou move arquivos e pastas dentro de /home/administrator."""
+    """Copia ou move arquivos e pastas dentro de /home/opnserver."""
     dest_dir = _ensure_writable_admin_path(payload.destinationDir)
     if not dest_dir.exists() or not dest_dir.is_dir():
         raise HTTPException(
@@ -412,7 +412,7 @@ def paste_entries(
         if not _is_inside_admin_home(src):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Operação permitida apenas para itens dentro de /home/administrator.",
+                detail="Operação permitida apenas para itens dentro de /home/opnserver.",
             )
         if not src.exists():
             raise HTTPException(
@@ -555,7 +555,7 @@ def save_text_file(
     session: dict[str, Any] = Depends(require_active_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Cria ou atualiza arquivo texto UTF-8 exclusivamente dentro de /home/administrator."""
+    """Cria ou atualiza arquivo texto UTF-8 exclusivamente dentro de /home/opnserver."""
     _validate_text_file_path(payload.path)
     target = _ensure_writable_admin_path(payload.path)
 
@@ -612,7 +612,7 @@ def create_directory(
     session: dict[str, Any] = Depends(require_active_session),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
-    """Cria uma nova pasta dentro de /home/administrator."""
+    """Cria uma nova pasta dentro de /home/opnserver."""
     name = payload.folderName.strip()
     if not name or "/" in name or "\\" in name or name in {".", ".."}:
         raise HTTPException(
@@ -664,7 +664,7 @@ def rename_entry(
     session: dict[str, Any] = Depends(require_active_session),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
-    """Renomeia arquivo ou subpasta dentro de /home/administrator (protegendo pastas nativas)."""
+    """Renomeia arquivo ou subpasta dentro de /home/opnserver (protegendo pastas nativas)."""
     new_name = payload.newName.strip()
     if not new_name or "/" in new_name or "\\" in new_name or new_name in {".", ".."}:
         raise HTTPException(
@@ -931,7 +931,7 @@ def delete_or_empty_trash(
 @router.delete("/entry")
 def delete_entry(
     request: Request,
-    path: str = Query(..., min_length=1, description="Caminho do item dentro de /home/administrator"),
+    path: str = Query(..., min_length=1, description="Caminho do item dentro de /home/opnserver"),
     permanent: bool = Query(False, description="Se true, exclui definitivamente sem enviar para a Lixeira"),
     session: dict[str, Any] = Depends(require_active_session),
     db: Session = Depends(get_db),
@@ -974,7 +974,7 @@ def delete_entry(
         _write_trashinfo(info_file, target, datetime.now(timezone.utc))
     except PermissionError:
         # Se ~/.local/share/Trash falhar por permissão, usa o fallback do serviço em /var/lib/opnserver/trash
-        username = _sanitize_username(str(session.get("sub") or "administrator"))
+        username = _sanitize_username(str(session.get("sub") or "opnserver"))
         _, fb_files_dir, fb_info_dir = _get_fallback_trash_paths(username)
         try:
             fb_files_dir.mkdir(parents=True, exist_ok=True)

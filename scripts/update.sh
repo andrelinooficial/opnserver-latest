@@ -43,7 +43,7 @@ ENV_FILE="/etc/opnserver/backend.env"
 NGINX_SITE="/etc/nginx/sites-available/opnserver"
 SERVICE_NAME="opnserver-backend.service"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}"
-LOCAL_ADMIN_USER="administrator"
+LOCAL_ADMIN_USER="opnserver"
 
 HTTPS_PORT="8001"
 PREV_COMMIT="desconhecido"
@@ -405,8 +405,8 @@ EOF
 
     if [[ -f "${SERVICE_FILE}" ]]; then
         sed -i 's/^ProtectHome=yes/ProtectHome=no/' "${SERVICE_FILE}"
-        if grep -q '^ReadWritePaths=' "${SERVICE_FILE}" && ! grep -q '/home/administrator' "${SERVICE_FILE}"; then
-            sed -i "s|^ReadWritePaths=.*|ReadWritePaths=${DB_DIR} /home/administrator|" "${SERVICE_FILE}"
+        if grep -q '^ReadWritePaths=' "${SERVICE_FILE}" && ! grep -q "/home/${LOCAL_ADMIN_USER}" "${SERVICE_FILE}"; then
+            sed -i "s|^ReadWritePaths=.*|ReadWritePaths=${DB_DIR} -/home/${LOCAL_ADMIN_USER}|" "${SERVICE_FILE}"
         fi
     fi
 

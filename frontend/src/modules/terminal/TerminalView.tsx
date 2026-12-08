@@ -102,7 +102,7 @@ export function TerminalView() {
       '\x1b[36mOPNServer Terminal Interativo (PTY) • Ubuntu Server\x1b[0m'
     );
     term.writeln(
-      '\x1b[90mConectando ao shell seguro do usuário administrator...\x1b[0m'
+      '\x1b[90mConectando ao shell seguro do usuário opnserver...\x1b[0m'
     );
 
     const ws = new WebSocket(getTerminalWebSocketUrl(term.cols, term.rows));
