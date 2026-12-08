@@ -86,8 +86,13 @@ function mergeNewDefaultShortcuts(existing: OpnModuleId[]): OpnModuleId[] {
 
 function buildDefaultPositions(): DesktopPositions {
   const defaults: DesktopPositions = {};
-  buildDefaultShortcuts().forEach((id, index) => {
-    defaults[id] = { col: Math.floor(index / 6), row: index % 6 };
+  let idx = 0;
+  buildDefaultShortcuts().forEach((id) => {
+    if (id === 'trash') {
+      return;
+    }
+    defaults[id] = { col: Math.floor(idx / 6), row: idx % 6 };
+    idx += 1;
   });
   return defaults;
 }
@@ -206,7 +211,9 @@ export function resolveDesktopPositions(
   }
 
   for (const id of deferred) {
-    const raw = positions[id] ?? { col: 0, row: 0 };
+    const raw =
+      positions[id] ??
+      (id === 'trash' ? { col: 0, row: maxRow } : { col: 0, row: 0 });
     const free = findNearestFreeCell(raw, occupied, maxCol, maxRow);
     resolved[id] = free;
     occupied.add(`${free.col}:${free.row}`);

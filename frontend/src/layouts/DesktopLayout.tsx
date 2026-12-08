@@ -1063,7 +1063,11 @@ export function DesktopLayout() {
     }
 
     for (const entry of deferred) {
-      const desired = desktopEntryPositions[entry.path] ?? { col: 1, row: 0 };
+      const defaultPos =
+        entry.name === 'log-install.txt'
+          ? { col: 0, row: Math.max(0, maxRow - 1) }
+          : { col: 1, row: 0 };
+      const desired = desktopEntryPositions[entry.path] ?? defaultPos;
       const free = findNearestFreeCell(desired, occupied, maxCol, maxRow);
       resolved[entry.path] = free;
       occupied.add(`${free.col}:${free.row}`);

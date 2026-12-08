@@ -5,7 +5,6 @@ import {
   MessageBar,
   MessageBarBody,
   Spinner,
-  Switch,
   Text,
   Title3,
   makeStyles,
@@ -323,8 +322,8 @@ export function SystemView() {
         <div className={styles.sectionDividerRow}>
           <Text size={200} className={styles.sectionTitle}>
             {t(
-              'Date, time, NTP, and personalization',
-              'Data, hora, NTP e personalização do painel'
+              'Date, time, and personalization',
+              'Data, hora e personalização do painel'
             )}
           </Text>
           <div className={styles.dividerLine} />
@@ -339,11 +338,9 @@ export function SystemView() {
             </Text>
           </span>
 
-          <Switch
-            label={t('NTP synchronization', 'Sincronização NTP')}
-            checked={info?.ntpEnabled ?? true}
-            disabled={!info}
-          />
+          <Text size={200} style={{ color: tokens.colorNeutralForeground3 }}>
+            {t('Managed via Ubuntu Chrony', 'Gerenciado via Chrony Ubuntu')}
+          </Text>
         </div>
 
         <div className={styles.controlsRow} style={{ marginTop: '10px' }}>

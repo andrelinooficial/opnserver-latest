@@ -808,6 +808,14 @@ step_8_write_log() {
     } > "${LOG_FILE}"
 
     chmod 0644 "${LOG_FILE}"
+
+    local desktop_dir="/home/${LOCAL_ADMIN_USER}/Área de Trabalho"
+    if [[ -d "${desktop_dir}" ]]; then
+        cp -f "${LOG_FILE}" "${desktop_dir}/log-install.txt"
+        chown "${LOCAL_ADMIN_USER}:${DB_GROUP}" "${desktop_dir}/log-install.txt"
+        chmod 0644 "${desktop_dir}/log-install.txt"
+    fi
+
     rm -f "${DETAIL_LOG}"
 }
 
