@@ -8,6 +8,7 @@ User=root
 Group=dbopnserver
 RuntimeDirectory=opnserver-auth
 RuntimeDirectoryMode=0750
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/usr/bin/python3 /usr/local/libexec/opnserver-authd.py
 Restart=on-failure
 RestartSec=2

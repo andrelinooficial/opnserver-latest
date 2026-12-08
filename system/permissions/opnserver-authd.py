@@ -1267,6 +1267,17 @@ _FQDN_RE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
 _NETBIOS_RE = re.compile(r"^[A-Z0-9-]{1,15}$")
 
 
+def _resolve_samba_tool() -> str | None:
+    """Localiza o binário samba-tool mesmo quando /usr/sbin não está no PATH."""
+    found = shutil.which("samba-tool")
+    if found:
+        return found
+    for candidate in ("/usr/sbin/samba-tool", "/usr/bin/samba-tool", "/usr/local/sbin/samba-tool"):
+        if Path(candidate).is_file():
+            return candidate
+    return None
+
+
 def _is_package_installed(pkg: str) -> bool:
     """Verifica via dpkg-query se um pacote Debian/Ubuntu está instalado."""
     try:
@@ -1292,10 +1303,11 @@ def _get_roles_status() -> dict[str, object]:
     sam_ldb = Path("/var/lib/samba/private/sam.ldb")
     ad_promoted = sam_ldb.exists()
     samba_version = ""
-    if shutil.which("samba-tool"):
+    samba_tool_bin = _resolve_samba_tool()
+    if samba_tool_bin:
         try:
             ver = subprocess.run(
-                ["samba-tool", "--version"],
+                [samba_tool_bin, "--version"],
                 capture_output=True,
                 text=True,
                 timeout=5,
@@ -1341,8 +1353,10 @@ def _append_role_job_log(
 def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
     """Executa apt-get update/install não-interativo e prepara o Ubuntu para a Etapa 2."""
     env = os.environ.copy()
+    env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     env["DEBIAN_FRONTEND"] = "noninteractive"
     env["NEEDRESTART_MODE"] = "a"
+    env["APT_LISTCHANGES_FRONTEND"] = "none"
 
     packages: list[str] = []
     for role_id in roles:
@@ -1416,6 +1430,12 @@ def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
             raise RuntimeError(f"apt-get install retornou código {ret}.")
 
         _append_role_job_log(job_id, "Validando binários instalados e isolando serviços padrão...", 90, "post-install")
+        missing_pkgs = [pkg for pkg in packages if not _is_package_installed(pkg)]
+        if missing_pkgs:
+            raise RuntimeError(
+                f"Pacotes não foram instalados corretamente pelo apt-get: {', '.join(missing_pkgs)}"
+            )
+
         if "ad-ds" in roles and not Path("/var/lib/samba/private/sam.ldb").exists():
             for svc in ("smbd", "nmbd", "winbind", "samba-ad-dc"):
                 subprocess.run(
@@ -1436,15 +1456,21 @@ def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
                 95,
             )
 
-        ver_check = subprocess.run(
-            ["samba-tool", "--version"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if ver_check.returncode == 0:
-            _append_role_job_log(job_id, f"Samba AD DC pronto ({ver_check.stdout.strip()}).", 98)
+        samba_tool_bin = _resolve_samba_tool()
+        if "ad-ds" in roles and not samba_tool_bin:
+            raise RuntimeError("Binário 'samba-tool' não encontrado após a instalação dos pacotes.")
+
+        if samba_tool_bin:
+            ver_check = subprocess.run(
+                [samba_tool_bin, "--version"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if ver_check.returncode == 0:
+                _append_role_job_log(job_id, f"Samba AD DC pronto ({ver_check.stdout.strip()}).", 98)
 
         status_snap = _get_roles_status()
         with _ROLE_JOBS_LOCK:
@@ -1527,7 +1553,7 @@ def _get_install_roles_status(job_id: str) -> dict[str, object]:
 def _check_ad_prereqs() -> dict[str, object]:
     """Verifica pré-requisitos reais do Ubuntu antes de promover a Samba 4 AD DC."""
     checks: list[dict[str, object]] = []
-    has_samba_tool = bool(shutil.which("samba-tool"))
+    has_samba_tool = bool(_resolve_samba_tool())
     has_ad_pkg = _is_package_installed("samba-ad-dc")
     checks.append(
         {
@@ -1661,8 +1687,9 @@ def _run_promote_ad_job(
             45,
             "provision",
         )
+        samba_tool_bin = _resolve_samba_tool() or "samba-tool"
         cmd = [
-            "samba-tool",
+            samba_tool_bin,
             "domain",
             "provision",
             "--use-rfc2307",
@@ -1720,7 +1747,7 @@ def _run_promote_ad_job(
 
         _append_promote_log(job_id, "Validando Samba 4 AD DC em execução...", 95, "verify")
         info_res = subprocess.run(
-            ["samba-tool", "domain", "info", "127.0.0.1"],
+            [samba_tool_bin, "domain", "info", "127.0.0.1"],
             capture_output=True,
             text=True,
             timeout=15,
@@ -1908,7 +1935,9 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
 
 
 def main() -> int:
-    signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+    # Mantém SIG_DFL em SIGCHLD para que subprocess, apt-get e dpkg-preconfigure
+    # consigam aguardar filhos com waitpid() sem falhar com ECHILD.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     SOCKET_PATH.parent.mkdir(parents=True, exist_ok=True)
     if SOCKET_PATH.exists():
         SOCKET_PATH.unlink()
