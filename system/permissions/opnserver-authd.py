@@ -673,14 +673,21 @@ def _set_network_ipv4(req: dict) -> tuple[bool, str] | tuple[bool, str, str | No
             if ping_bin:
                 try:
                     conflict_proc = subprocess.run(
-                        [ping_bin, "-n", "-c", "1", "-W", "1", ip_addr_str],
+                        [ping_bin, "-n", "-c", "1", "-W", "1", "-I", iface, ip_addr_str],
                         text=True,
                         capture_output=True,
                         timeout=3,
                         check=False,
                     )
                     if conflict_proc.returncode == 0:
-                        return False, f"O endereço IP {ip_addr_str} já está em uso por outro dispositivo na rede. Revise as configurações de rede.", None
+                        conflict_mac = _get_neighbor_mac(ip_addr_str, iface)
+                        gw_mac = _get_neighbor_mac(gw_str, iface) if gw_str else ""
+                        if conflict_mac and conflict_mac != gw_mac:
+                            return (
+                                False,
+                                f"O endereço IP {ip_addr_str} já está em uso por outro dispositivo na rede (MAC: {conflict_mac}). Revise as configurações de rede.",
+                                None,
+                            )
                 except (subprocess.TimeoutExpired, OSError):
                     pass
 
@@ -807,6 +814,22 @@ def _set_network_ipv4(req: dict) -> tuple[bool, str] | tuple[bool, str, str | No
     )
 
 
+def _get_neighbor_mac(ip_addr: str, iface: str) -> str:
+    """Retorna o MAC na tabela ARP/neigh para um IP em uma interface específica."""
+    try:
+        proc = subprocess.run(
+            ["ip", "-4", "neigh", "show", ip_addr, "dev", iface],
+            text=True,
+            capture_output=True,
+            timeout=5,
+            check=False,
+        )
+        m = re.search(r"\blladdr\s+([0-9a-fA-F:]{17})\b", proc.stdout or "")
+        return m.group(1).lower() if m else ""
+    except (subprocess.TimeoutExpired, OSError):
+        return ""
+
+
 def _validate_and_build_netplan(req: dict) -> tuple[bool, str, dict | None]:
     """Valida parâmetros, link físico, conflito de IP e gateway sem alterar o Netplan ativo."""
     iface = str(req.get("interface", "")).strip()
@@ -885,14 +908,21 @@ def _validate_and_build_netplan(req: dict) -> tuple[bool, str, dict | None]:
             if ping_bin:
                 try:
                     conflict_proc = subprocess.run(
-                        [ping_bin, "-n", "-c", "1", "-W", "1", ip_addr_str],
+                        [ping_bin, "-n", "-c", "1", "-W", "1", "-I", iface, ip_addr_str],
                         text=True,
                         capture_output=True,
                         timeout=3,
                         check=False,
                     )
                     if conflict_proc.returncode == 0:
-                        return False, f"O endereço IP {ip_addr_str} já está em uso por outro dispositivo na rede. Revise as configurações de rede.", None
+                        conflict_mac = _get_neighbor_mac(ip_addr_str, iface)
+                        gw_mac = _get_neighbor_mac(gw_str, iface) if gw_str else ""
+                        if conflict_mac and conflict_mac != gw_mac:
+                            return (
+                                False,
+                                f"O endereço IP {ip_addr_str} já está em uso por outro dispositivo na rede (MAC: {conflict_mac}). Revise as configurações de rede.",
+                                None,
+                            )
                 except (subprocess.TimeoutExpired, OSError):
                     pass
 
