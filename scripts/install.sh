@@ -87,14 +87,15 @@ warn() {
 }
 
 wait_for_apt_locks() {
+    command -v fuser >/dev/null 2>&1 || return 0
     local waited=0
     local max_wait=300
-    while pgrep -x "unattended-upgr" >/dev/null 2>&1 || fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; do
+    while fuser /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock >/dev/null 2>&1; do
         if [[ "${waited}" -eq 0 ]]; then
-            log "Aguardando atualização automática do Ubuntu (unattended-upgr) liberar /var/lib/dpkg/lock-frontend..."
+            log "Aguardando processo em segundo plano liberar o lock de pacotes (/var/lib/dpkg/lock-frontend)..."
         fi
         if [[ "${waited}" -ge "${max_wait}" ]]; then
-            warn "Tempo limite (${max_wait}s) aguardando unattended-upgr; tentando prosseguir com DPkg::Lock::Timeout."
+            warn "Tempo limite (${max_wait}s) aguardando lock APT; tentando prosseguir com DPkg::Lock::Timeout."
             break
         fi
         sleep 5
