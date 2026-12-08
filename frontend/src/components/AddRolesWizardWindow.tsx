@@ -5,6 +5,13 @@ import {
   Subtract20Regular,
 } from '@fluentui/react-icons';
 import { useI18n } from '../i18n/I18nContext';
+import {
+  fetchRolesInstallStatus,
+  fetchRolesStatus,
+  startRolesInstallation,
+  type RoleInstallJobStatus,
+  type ServerRoleId,
+} from '../services/rolesService';
 
 export type WizardStepId =
   | 'before'
@@ -21,6 +28,7 @@ export interface AddRolesWizardWindowProps {
   ipAddress?: string;
   canPromoteAd?: boolean;
   onOpenAdPromotion?: () => void;
+  onRolesUpdated?: () => void;
   onClose: () => void;
 }
 
@@ -85,6 +93,7 @@ export function AddRolesWizardWindow({
   ipAddress = 'Local',
   canPromoteAd = false,
   onOpenAdPromotion,
+  onRolesUpdated,
   onClose,
 }: AddRolesWizardWindowProps) {
   const { language, t } = useI18n();
@@ -95,6 +104,11 @@ export function AddRolesWizardWindow({
     'dns',
     'fileserver',
   ]);
+  const [installedRoles, setInstalledRoles] = useState<string[]>([]);
+  const [installJob, setInstallJob] = useState<RoleInstallJobStatus | null>(null);
+  const [installStarting, setInstallStarting] = useState(false);
+  const [installError, setInstallError] = useState<string | null>(null);
+  const pollRef = useRef<number | null>(null);
   const [focusedRoleId, setFocusedRoleId] = useState<string>('ad-ds');
   const [skipDefault, setSkipDefault] = useState(false);
   const [autoRestart, setAutoRestart] = useState(false);
@@ -109,12 +123,96 @@ export function AddRolesWizardWindow({
   useEffect(() => {
     if (open) {
       setStep('before');
+      setInstallJob(null);
+      setInstallError(null);
+      setInstallStarting(false);
       setPosition({
         x: Math.max(24, Math.round((window.innerWidth - 780) / 2)),
         y: Math.max(24, Math.round((window.innerHeight - 540) / 2)),
       });
+      void fetchRolesStatus()
+        .then((res) => {
+          setInstalledRoles(res.installedRoles);
+        })
+        .catch(() => {
+          setInstalledRoles([]);
+        });
+    } else if (pollRef.current !== null) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = null;
     }
   }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (pollRef.current !== null) {
+        window.clearInterval(pollRef.current);
+      }
+    };
+  }, []);
+
+  async function handleStartInstall() {
+    if (selectedRoles.length === 0 || installStarting) return;
+    setInstallStarting(true);
+    setInstallError(null);
+    setStep('results');
+    try {
+      const started = await startRolesInstallation(
+        selectedRoles as ServerRoleId[]
+      );
+      const firstStatus = await fetchRolesInstallStatus(started.jobId);
+      setInstallJob(firstStatus);
+
+      if (firstStatus.status === 'completed' || firstStatus.status === 'error') {
+        setInstallStarting(false);
+        if (firstStatus.status === 'completed') {
+          setInstalledRoles(firstStatus.installedRoles);
+          onRolesUpdated?.();
+        }
+        return;
+      }
+
+      if (pollRef.current !== null) {
+        window.clearInterval(pollRef.current);
+      }
+      pollRef.current = window.setInterval(() => {
+        void fetchRolesInstallStatus(started.jobId)
+          .then((statusRes) => {
+            setInstallJob(statusRes);
+            if (statusRes.status === 'completed' || statusRes.status === 'error') {
+              if (pollRef.current !== null) {
+                window.clearInterval(pollRef.current);
+                pollRef.current = null;
+              }
+              setInstallStarting(false);
+              if (statusRes.status === 'completed') {
+                setInstalledRoles(statusRes.installedRoles);
+                onRolesUpdated?.();
+              } else if (statusRes.error) {
+                setInstallError(statusRes.error);
+              }
+            }
+          })
+          .catch((err) => {
+            if (pollRef.current !== null) {
+              window.clearInterval(pollRef.current);
+              pollRef.current = null;
+            }
+            setInstallStarting(false);
+            setInstallError(
+              err instanceof Error ? err.message : t('Failed to track installation.', 'Falha ao acompanhar a instalação.')
+            );
+          });
+      }, 900);
+    } catch (err) {
+      setInstallStarting(false);
+      setInstallError(
+        err instanceof Error
+          ? err.message
+          : t('Could not start role installation on the server.', 'Não foi possível iniciar a instalação das funções no servidor.')
+      );
+    }
+  }
 
   useEffect(() => {
     const onMove = (e: PointerEvent) => {
@@ -528,7 +626,12 @@ export function AddRolesWizardWindow({
                           );
                         }}
                       />
-                      <span>{role.label}</span>
+                      <span>
+                        {language === 'pt-BR' ? role.label : role.labelEn}
+                        {installedRoles.includes(role.id)
+                          ? ` (${t('Installed', 'Instalado')})`
+                          : ''}
+                      </span>
                     </label>
                   ))}
                 </div>
@@ -542,8 +645,10 @@ export function AddRolesWizardWindow({
                     color: '#374151',
                   }}
                 >
-                  <div style={{ fontWeight: 600, marginBottom: '4px' }}>Descrição</div>
-                  <div>{focusedRole.description}</div>
+                  <div style={{ fontWeight: 600, marginBottom: '4px' }}>
+                    {t('Description', 'Descrição')}
+                  </div>
+                  <div>{language === 'pt-BR' ? focusedRole.description : focusedRole.descriptionEn}</div>
                 </div>
               </div>
             </>
@@ -552,21 +657,23 @@ export function AddRolesWizardWindow({
           {step === 'features' && (
             <>
               <p style={{ margin: 0 }}>
-                Recursos administrativos habilitados automaticamente para gerenciar as funções
-                escolhidas:
+                {t(
+                  'Administrative features automatically enabled for the selected roles:',
+                  'Recursos administrativos habilitados automaticamente para gerenciar as funções escolhidas:'
+                )}
               </p>
               <div style={{ border: '1px solid #D1D5DB', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <input type="checkbox" checked disabled />
-                  <span>Gerenciamento de Política de Grupo (GPMC)</span>
+                  <span>{t('Group Policy Management (GPMC)', 'Gerenciamento de Política de Grupo (GPMC)')}</span>
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <input type="checkbox" checked disabled />
-                  <span>Ferramentas Administrativas do Samba AD (samba-tool / ldb)</span>
+                  <span>{t('Samba AD Administrative Tools (samba-tool / ldb)', 'Ferramentas Administrativas do Samba AD (samba-tool / ldb)')}</span>
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <input type="checkbox" checked disabled />
-                  <span>Gerenciamento de Rede Persistente (Netplan)</span>
+                  <span>{t('Persistent Network Management (Netplan)', 'Gerenciamento de Rede Persistente (Netplan)')}</span>
                 </label>
               </div>
             </>
@@ -575,8 +682,8 @@ export function AddRolesWizardWindow({
           {step === 'confirm' && (
             <>
               <p style={{ margin: 0 }}>
-                Para instalar as funções, serviços de função ou recursos a seguir, clique em{' '}
-                <strong>Instalar</strong>.
+                {t('To install the following roles, role services, or features, click', 'Para instalar as funções, serviços de função ou recursos a seguir, clique em')}{' '}
+                <strong>{t('Install', 'Instalar')}</strong>.
               </p>
               <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
                 <input
@@ -584,7 +691,7 @@ export function AddRolesWizardWindow({
                   checked={autoRestart}
                   onChange={(e) => setAutoRestart(e.target.checked)}
                 />
-                <span>Reiniciar o servidor de destino automaticamente, se necessário</span>
+                <span>{t('Restart the destination server automatically if required', 'Reiniciar o servidor de destino automaticamente, se necessário')}</span>
               </label>
               <div
                 style={{
@@ -596,12 +703,14 @@ export function AddRolesWizardWindow({
                   gap: '4px',
                 }}
               >
-                <strong>Resumo das funções selecionadas ({selectedRoles.length}):</strong>
+                <strong>
+                  {t(`Selected roles summary (${selectedRoles.length}):`, `Resumo das funções selecionadas (${selectedRoles.length}):`)}
+                </strong>
                 {SERVER_ROLES.filter((r) => selectedRoles.includes(r.id)).map((r) => (
-                  <span key={r.id}>• {r.label}</span>
+                  <span key={r.id}>• {language === 'pt-BR' ? r.label : r.labelEn}</span>
                 ))}
                 {selectedRoles.length === 0 && (
-                  <span style={{ color: '#6B7280' }}>Nenhuma função selecionada.</span>
+                  <span style={{ color: '#6B7280' }}>{t('No role selected.', 'Nenhuma função selecionada.')}</span>
                 )}
               </div>
             </>
@@ -610,24 +719,80 @@ export function AddRolesWizardWindow({
           {step === 'results' && (
             <>
               <p style={{ margin: 0 }}>
-                <strong>Seleção registrada para {hostname}.</strong>
+                <strong>
+                  {installJob?.status === 'completed'
+                    ? t(`Installation succeeded on ${hostname}.`, `Instalação concluída com sucesso em ${hostname}.`)
+                    : installJob?.status === 'error' || installError
+                      ? t(`Installation failed on ${hostname}.`, `Falha na instalação em ${hostname}.`)
+                      : t(`Installing roles on ${hostname}...`, `Instalando funções em ${hostname}...`)}
+                </strong>
               </p>
-              <div
-                style={{
-                  border: '1px solid #93C5FD',
-                  backgroundColor: '#EFF6FF',
-                  padding: '10px 12px',
-                  color: '#1E3A8A',
-                }}
-              >
-                O assistente visual de Adição de Funções e Recursos está pronto. O provisionamento
-                automatizado do Samba 4 AD DC (`samba-tool domain provision`) será conectado nesta
-                etapa na sequência do desenvolvimento.
-              </div>
-              {selectedRoles.includes('ad-ds') && canPromoteAd && onOpenAdPromotion && (
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
+                  <span>
+                    {installJob?.currentStep === 'completed'
+                      ? t('Feature installation completed', 'Instalação de recursos concluída')
+                      : t('Installing packages via opnserver-authd...', 'Instalando pacotes via opnserver-authd...')}
+                  </span>
+                  <span>{installJob?.percent ?? (installStarting ? 5 : 0)}%</span>
+                </div>
                 <div
                   style={{
-                    marginTop: '6px',
+                    width: '100%',
+                    height: '14px',
+                    backgroundColor: '#E5E7EB',
+                    border: '1px solid #BCBCBC',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${installJob?.percent ?? (installStarting ? 5 : 0)}%`,
+                      height: '100%',
+                      backgroundColor: installJob?.status === 'error' || installError ? '#DC2626' : '#06B025',
+                      transition: 'width 250ms ease',
+                    }}
+                  />
+                </div>
+              </div>
+
+              {installError && (
+                <div
+                  style={{
+                    border: '1px solid #FCA5A5',
+                    backgroundColor: '#FEF2F2',
+                    padding: '8px 10px',
+                    color: '#991B1B',
+                  }}
+                >
+                  {installError}
+                </div>
+              )}
+
+              {installJob && installJob.logs.length > 0 && (
+                <pre
+                  style={{
+                    margin: 0,
+                    padding: '8px 10px',
+                    maxHeight: '150px',
+                    overflowY: 'auto',
+                    backgroundColor: '#111827',
+                    color: '#E5E7EB',
+                    fontSize: '11px',
+                    lineHeight: '1.4',
+                    userSelect: 'text',
+                  }}
+                >
+                  {installJob.logs.join('\n')}
+                </pre>
+              )}
+
+              {(installJob?.requiresPromotion || (selectedRoles.includes('ad-ds') && canPromoteAd)) &&
+                onOpenAdPromotion && (
+                <div
+                  style={{
+                    marginTop: '4px',
                     padding: '10px 12px',
                     border: '1px solid #FCD34D',
                     backgroundColor: '#FFFBEB',
@@ -731,13 +896,13 @@ export function AddRolesWizardWindow({
           </button>
           <button
             type="button"
-            disabled={step !== 'confirm'}
-            onClick={() => setStep('results')}
+            disabled={step !== 'confirm' || selectedRoles.length === 0 || installStarting}
+            onClick={() => void handleStartInstall()}
             style={{
               ...winBtnBase,
-              borderColor: step === 'confirm' ? '#0078D7' : '#ADADAD',
-              opacity: step !== 'confirm' ? 0.55 : 1,
-              cursor: step !== 'confirm' ? 'default' : 'pointer',
+              borderColor: step === 'confirm' && selectedRoles.length > 0 ? '#0078D7' : '#ADADAD',
+              opacity: step !== 'confirm' || selectedRoles.length === 0 || installStarting ? 0.55 : 1,
+              cursor: step !== 'confirm' || selectedRoles.length === 0 || installStarting ? 'default' : 'pointer',
             }}
           >
             {t('Install', 'Instalar')}

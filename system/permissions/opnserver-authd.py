@@ -1239,6 +1239,287 @@ def _get_network_rollback_status() -> dict:
         }
 
 
+_ROLE_PACKAGES: dict[str, list[str]] = {
+    "ad-ds": [
+        "samba",
+        "samba-ad-dc",
+        "samba-dsdb-modules",
+        "samba-vfs-modules",
+        "winbind",
+        "libpam-winbind",
+        "libnss-winbind",
+        "krb5-user",
+        "krb5-config",
+        "ldb-tools",
+        "acl",
+        "attr",
+        "dnsutils",
+    ],
+    "dns": ["dnsutils", "samba-ad-dc"],
+    "fileserver": ["samba", "samba-vfs-modules", "acl", "attr"],
+    "dhcp": ["kea-dhcp4-server"],
+}
+_ROLE_JOBS_LOCK = threading.Lock()
+_ROLE_JOBS: dict[str, dict[str, object]] = {}
+
+
+def _is_package_installed(pkg: str) -> bool:
+    """Verifica via dpkg-query se um pacote Debian/Ubuntu está instalado."""
+    try:
+        res = subprocess.run(
+            ["dpkg-query", "-W", "-f=${Status}", pkg],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        return res.returncode == 0 and "install ok installed" in res.stdout
+    except Exception:
+        return False
+
+
+def _get_roles_status() -> dict[str, object]:
+    """Retorna as roles realmente instaladas no Ubuntu e o estado de promoção do Samba AD DC."""
+    installed_roles: list[str] = []
+    for role_id, pkgs in _ROLE_PACKAGES.items():
+        if all(_is_package_installed(pkg) for pkg in pkgs):
+            installed_roles.append(role_id)
+
+    sam_ldb = Path("/var/lib/samba/private/sam.ldb")
+    ad_promoted = sam_ldb.exists()
+    samba_version = ""
+    if shutil.which("samba-tool"):
+        try:
+            ver = subprocess.run(
+                ["samba-tool", "--version"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if ver.returncode == 0:
+                samba_version = ver.stdout.strip()
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "installedRoles": installed_roles,
+        "adPromoted": ad_promoted,
+        "requiresPromotion": ("ad-ds" in installed_roles) and (not ad_promoted),
+        "sambaVersion": samba_version,
+    }
+
+
+def _append_role_job_log(
+    job_id: str,
+    line: str,
+    percent: int | None = None,
+    step: str | None = None,
+) -> None:
+    clean = line.strip()
+    with _ROLE_JOBS_LOCK:
+        job = _ROLE_JOBS.get(job_id)
+        if not job:
+            return
+        if clean:
+            logs = job["logs"]
+            if isinstance(logs, list):
+                logs.append(clean)
+                if len(logs) > 200:
+                    del logs[:-200]
+        if percent is not None:
+            job["percent"] = percent
+        if step is not None:
+            job["currentStep"] = step
+
+
+def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
+    """Executa apt-get update/install não-interativo e prepara o Ubuntu para a Etapa 2."""
+    env = os.environ.copy()
+    env["DEBIAN_FRONTEND"] = "noninteractive"
+    env["NEEDRESTART_MODE"] = "a"
+
+    packages: list[str] = []
+    for role_id in roles:
+        for pkg in _ROLE_PACKAGES.get(role_id, []):
+            if pkg not in packages:
+                packages.append(pkg)
+
+    try:
+        _append_role_job_log(job_id, "Atualizando índices de pacotes (apt-get update)...", 10, "apt-update")
+        upd = subprocess.run(
+            ["apt-get", "update", "-qq"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        if upd.returncode != 0:
+            raise RuntimeError(upd.stderr.strip() or "Falha ao executar apt-get update.")
+
+        if "ad-ds" in roles and shutil.which("debconf-set-selections"):
+            _append_role_job_log(job_id, "Configurando respostas não-interativas do krb5-config...", 20, "preseed")
+            preseed = (
+                "krb5-config krb5-config/default_realm string OPNSERVER.LOCAL\n"
+                "krb5-config krb5-config/kerberos_servers string\n"
+                "krb5-config krb5-config/admin_server string\n"
+            )
+            subprocess.run(
+                ["debconf-set-selections"],
+                input=preseed,
+                text=True,
+                env=env,
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+
+        _append_role_job_log(
+            job_id,
+            f"Instalando pacotes ({len(packages)} pacotes): {', '.join(packages)}",
+            25,
+            "apt-install",
+        )
+        proc = subprocess.Popen(
+            [
+                "apt-get",
+                "install",
+                "-y",
+                "--no-install-recommends",
+                "-o",
+                "Dpkg::Options::=--force-confdef",
+                "-o",
+                "Dpkg::Options::=--force-confold",
+                *packages,
+            ],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            bufsize=1,
+        )
+        pct = 25
+        if proc.stdout is not None:
+            for raw_line in proc.stdout:
+                _append_role_job_log(job_id, raw_line)
+                if pct < 82:
+                    pct = min(82, pct + 1)
+                    _append_role_job_log(job_id, "", pct)
+        ret = proc.wait(timeout=900)
+        if ret != 0:
+            raise RuntimeError(f"apt-get install retornou código {ret}.")
+
+        _append_role_job_log(job_id, "Validando binários instalados e isolando serviços padrão...", 90, "post-install")
+        if "ad-ds" in roles and not Path("/var/lib/samba/private/sam.ldb").exists():
+            for svc in ("smbd", "nmbd", "winbind", "samba-ad-dc"):
+                subprocess.run(
+                    ["systemctl", "stop", svc],
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
+                )
+                subprocess.run(
+                    ["systemctl", "disable", svc],
+                    capture_output=True,
+                    timeout=15,
+                    check=False,
+                )
+            _append_role_job_log(
+                job_id,
+                "Serviços smbd/nmbd/winbind mantidos parados para evitar conflito antes da promoção AD DC.",
+                95,
+            )
+
+        ver_check = subprocess.run(
+            ["samba-tool", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if ver_check.returncode == 0:
+            _append_role_job_log(job_id, f"Samba AD DC pronto ({ver_check.stdout.strip()}).", 98)
+
+        status_snap = _get_roles_status()
+        with _ROLE_JOBS_LOCK:
+            job = _ROLE_JOBS.get(job_id)
+            if job:
+                job["status"] = "completed"
+                job["percent"] = 100
+                job["currentStep"] = "completed"
+                job["requiresPromotion"] = bool(status_snap.get("requiresPromotion", False))
+                job["installedRoles"] = status_snap.get("installedRoles", [])
+    except Exception as exc:
+        _append_role_job_log(job_id, f"[ERRO] {exc}", None, "error")
+        with _ROLE_JOBS_LOCK:
+            job = _ROLE_JOBS.get(job_id)
+            if job:
+                job["status"] = "error"
+                job["error"] = str(exc)
+
+
+def _start_install_roles(raw_roles: object) -> dict[str, object]:
+    """Valida e inicia a instalação assíncrona das funções selecionadas."""
+    if not isinstance(raw_roles, list) or len(raw_roles) == 0:
+        return {"ok": False, "error": "Selecione ao menos uma função válida."}
+
+    roles: list[str] = []
+    for item in raw_roles:
+        role_id = str(item).strip()
+        if role_id not in _ROLE_PACKAGES:
+            return {"ok": False, "error": f"Função não suportada: {role_id}"}
+        if role_id not in roles:
+            roles.append(role_id)
+
+    with _ROLE_JOBS_LOCK:
+        for existing_id, existing_job in _ROLE_JOBS.items():
+            if existing_job.get("status") == "running":
+                return {"ok": True, "jobId": existing_id, "alreadyRunning": True}
+
+        job_id = secrets.token_hex(12)
+        _ROLE_JOBS[job_id] = {
+            "jobId": job_id,
+            "roles": roles,
+            "status": "running",
+            "percent": 5,
+            "currentStep": "starting",
+            "logs": [f"Iniciando instalação das funções: {', '.join(roles)}"],
+            "requiresPromotion": False,
+            "installedRoles": [],
+            "error": None,
+        }
+
+    worker = threading.Thread(
+        target=_run_install_roles_job,
+        args=(job_id, roles),
+        daemon=True,
+    )
+    worker.start()
+    return {"ok": True, "jobId": job_id}
+
+
+def _get_install_roles_status(job_id: str) -> dict[str, object]:
+    """Retorna o estado atual de um job de instalação de funções."""
+    with _ROLE_JOBS_LOCK:
+        job = _ROLE_JOBS.get(job_id)
+        if not job:
+            return {"ok": False, "error": "Job de instalação não encontrado."}
+        return {
+            "ok": True,
+            "jobId": job["jobId"],
+            "roles": list(job["roles"]) if isinstance(job["roles"], list) else [],
+            "status": job["status"],
+            "percent": job["percent"],
+            "currentStep": job["currentStep"],
+            "logs": list(job["logs"]) if isinstance(job["logs"], list) else [],
+            "requiresPromotion": bool(job.get("requiresPromotion", False)),
+            "installedRoles": list(job["installedRoles"]) if isinstance(job.get("installedRoles"), list) else [],
+            "error": job.get("error"),
+        }
+
+
 def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
     try:
         req = json.loads(raw_data.decode("utf-8"))
@@ -1308,6 +1589,16 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
     if action == "cancel_prepared_network_ipv4":
         token = str(req.get("prepareToken", "")).strip()
         return _cancel_prepared_network_ipv4(token), None
+
+    if action == "get_roles_status":
+        return _get_roles_status(), None
+
+    if action == "start_install_roles":
+        return _start_install_roles(req.get("roles")), None
+
+    if action == "get_install_roles_status":
+        job_id = str(req.get("jobId", "")).strip()
+        return _get_install_roles_status(job_id), None
 
     return {"ok": False, "error": "Ação não suportada."}, None
 

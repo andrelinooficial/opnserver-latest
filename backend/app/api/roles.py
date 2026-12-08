@@ -1,0 +1,149 @@
+from __future__ import annotations
+
+import json
+import socket
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.security import require_active_session
+from app.models.settings import AuditLog
+from app.services.auth_service import AUTH_SOCKET_PATH
+
+router = APIRouter(
+    prefix="/roles",
+    tags=["roles"],
+    dependencies=[Depends(require_active_session)],
+)
+
+_ALLOWED_ADMIN_USERS = {"opnserver", ".\\opnserver"}
+RoleId = Literal["ad-ds", "dns", "fileserver", "dhcp"]
+
+
+class InstallRolesPayload(BaseModel):
+    roles: list[RoleId] = Field(..., min_length=1)
+
+
+def _call_authd(payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str, Any]:
+    """Envia comando estruturado para o daemon privilegiado opnserver-authd via socket Unix."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout_sec)
+            sock.connect(str(AUTH_SOCKET_PATH))
+            sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+            chunks: list[bytes] = []
+            while True:
+                chunk = sock.recv(8192)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                if b"\n" in chunk:
+                    break
+        raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+        if not raw:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Resposta vazia do daemon opnserver-authd.",
+            )
+        return json.loads(raw)
+    except HTTPException:
+        raise
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Daemon opnserver-authd indisponível: {exc}",
+        ) from exc
+    except json.JSONDecodeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Resposta JSON inválida do daemon opnserver-authd.",
+        ) from exc
+
+
+def _ensure_admin_user(session: dict[str, Any]) -> str:
+    sub = str(session.get("sub") or "")
+    if sub not in _ALLOWED_ADMIN_USERS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Apenas o administrador local 'opnserver' pode instalar funções do servidor.",
+        )
+    return sub
+
+
+@router.get("/status")
+def get_roles_status() -> dict[str, Any]:
+    """Retorna o estado real das funções instaladas no Ubuntu e se o Samba AD DC foi promovido."""
+    res = _call_authd({"action": "get_roles_status"})
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=str(res.get("error") or "Falha ao consultar status das funções."),
+        )
+    return {
+        "installedRoles": res.get("installedRoles", []),
+        "adPromoted": bool(res.get("adPromoted", False)),
+        "requiresPromotion": bool(res.get("requiresPromotion", False)),
+        "sambaVersion": str(res.get("sambaVersion") or ""),
+    }
+
+
+@router.post("/install")
+def start_roles_install(
+    payload: InstallRolesPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Inicia a instalação controlada de pacotes das funções selecionadas no Ubuntu."""
+    actor = _ensure_admin_user(session)
+    res = _call_authd({"action": "start_install_roles", "roles": payload.roles})
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(res.get("error") or "Não foi possível iniciar a instalação."),
+        )
+
+    client_ip = request.headers.get("x-real-ip") or (
+        request.client.host if request.client else None
+    )
+    db.add(
+        AuditLog(
+            username=actor,
+            module="roles",
+            operation="install",
+            target=",".join(payload.roles)[:255],
+            result="started",
+            source_ip=client_ip,
+        )
+    )
+    db.commit()
+
+    return {
+        "jobId": res.get("jobId"),
+        "alreadyRunning": bool(res.get("alreadyRunning", False)),
+    }
+
+
+@router.get("/install/status/{job_id}")
+def get_roles_install_status(job_id: str) -> dict[str, Any]:
+    """Retorna o progresso atual da instalação de funções iniciada via /roles/install."""
+    res = _call_authd({"action": "get_install_roles_status", "jobId": job_id})
+    if not res.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(res.get("error") or "Job de instalação não encontrado."),
+        )
+    return {
+        "jobId": res.get("jobId"),
+        "roles": res.get("roles", []),
+        "status": res.get("status"),
+        "percent": res.get("percent", 0),
+        "currentStep": res.get("currentStep", ""),
+        "logs": res.get("logs", []),
+        "requiresPromotion": bool(res.get("requiresPromotion", False)),
+        "installedRoles": res.get("installedRoles", []),
+        "error": res.get("error"),
+    }

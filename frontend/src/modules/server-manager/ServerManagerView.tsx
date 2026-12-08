@@ -30,6 +30,7 @@ import {
   CheckmarkCircle16Filled,
   DesktopPulse20Regular,
   DismissCircle16Filled,
+  Flag20Filled,
   Flag20Regular,
   Folder20Regular,
   Globe20Regular,
@@ -47,6 +48,7 @@ import {
   fetchMonitoringOverview,
   type ServerMonitoringOverview,
 } from '../../services/monitoringService';
+import { fetchRolesStatus } from '../../services/rolesService';
 import type { OpnModuleId } from '../registry';
 import { useI18n } from '../../i18n/I18nContext';
 
@@ -355,8 +357,8 @@ export function ServerManagerView({
   const [section, setSection] = useState<ServerManagerSection>(initialSection);
   const [addRolesOpen, setAddRolesOpen] = useState(false);
   const [adPromoteOpen, setAdPromoteOpen] = useState(false);
-  const [adRoleInstalled] = useState(false);
-  const [adPromoted] = useState(false);
+  const [adRoleInstalled, setAdRoleInstalled] = useState(false);
+  const [adPromoted, setAdPromoted] = useState(false);
   const [hideWelcome, setHideWelcome] = useState(false);
   const [data, setData] = useState<ServerMonitoringOverview | null>(null);
   const [loading, setLoading] = useState(false);
@@ -379,9 +381,20 @@ export function ServerManagerView({
     }
   }, []);
 
+  const loadRolesState = useCallback(async () => {
+    try {
+      const roles = await fetchRolesStatus();
+      setAdRoleInstalled(roles.installedRoles.includes('ad-ds'));
+      setAdPromoted(roles.adPromoted);
+    } catch {
+      // Mantém estado atual se backend ainda não responder
+    }
+  }, []);
+
   useEffect(() => {
     void loadOverview();
-  }, [loadOverview]);
+    void loadRolesState();
+  }, [loadOverview, loadRolesState]);
 
   function findServiceStatus(keyword: string): ServiceHealthState {
     const found = (data?.services ?? []).find(
@@ -436,15 +449,80 @@ export function ServerManagerView({
                 size="small"
                 appearance="subtle"
                 className={styles.topBarBtn}
-                icon={<Flag20Regular />}
+                style={
+                  adRoleInstalled && !adPromoted
+                    ? {
+                        backgroundColor: 'rgba(250, 204, 21, 0.22)',
+                        color: '#FACC15',
+                      }
+                    : undefined
+                }
+                icon={
+                  adRoleInstalled && !adPromoted ? (
+                    <Flag20Filled style={{ color: '#FACC15' }} />
+                  ) : (
+                    <Flag20Regular />
+                  )
+                }
                 aria-label={t('Notifications', 'Notificações')}
+                title={
+                  adRoleInstalled && !adPromoted
+                    ? t(
+                        'Post-deployment Configuration required',
+                        'Configuração pós-implantação necessária'
+                      )
+                    : t('Notifications', 'Notificações')
+                }
               />
             </PopoverTrigger>
             <PopoverSurface>
-              <div style={{ maxWidth: '280px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <div style={{ maxWidth: '300px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <Text weight="semibold" size={200}>
                   {t('Server Notifications', 'Notificações do Servidor')}
                 </Text>
+                {adRoleInstalled && !adPromoted && (
+                  <div
+                    style={{
+                      padding: '8px 10px',
+                      border: '1px solid #FCD34D',
+                      backgroundColor: '#FFFBEB',
+                      borderRadius: '4px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                    }}
+                  >
+                    <Text weight="semibold" size={200} style={{ color: '#92400E' }}>
+                      {t('Post-deployment Configuration', 'Configuração pós-implantação')}
+                    </Text>
+                    <Text size={200} style={{ color: '#78350F' }}>
+                      {t(
+                        `Configuration required for Active Directory Domain Services at ${data?.hostname ?? 'SRV-OPNSERVER'}.`,
+                        `Configuração necessária para Serviços de Domínio Active Directory em ${data?.hostname ?? 'SRV-OPNSERVER'}.`
+                      )}
+                    </Text>
+                    <button
+                      type="button"
+                      onClick={() => setAdPromoteOpen(true)}
+                      style={{
+                        border: 'none',
+                        backgroundColor: 'transparent',
+                        color: '#0067C0',
+                        textDecoration: 'underline',
+                        cursor: 'pointer',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        textAlign: 'left',
+                        padding: 0,
+                      }}
+                    >
+                      {t(
+                        'Promote this server to a domain controller',
+                        'Promover este servidor a um controlador de domínio'
+                      )}
+                    </button>
+                  </div>
+                )}
                 <Text size={200}>
                   {t(
                     'Kea DHCP remains disabled by default until a scope is created and validated.',
@@ -947,6 +1025,10 @@ export function ServerManagerView({
         open={addRolesOpen}
         hostname={data?.hostname ?? 'SRV-OPNSERVER'}
         canPromoteAd={adRoleInstalled && !adPromoted}
+        onRolesUpdated={() => {
+          void loadRolesState();
+          void loadOverview();
+        }}
         onOpenAdPromotion={() => {
           setAddRolesOpen(false);
           setAdPromoteOpen(true);
