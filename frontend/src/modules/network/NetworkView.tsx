@@ -1320,17 +1320,7 @@ export function NetworkView() {
             )}
 
             {ipv4Error && (
-              <div
-                style={{
-                  padding: '6px 8px',
-                  backgroundColor: '#FEF2F2',
-                  border: '1px solid #FCA5A5',
-                  color: '#991B1B',
-                  fontSize: '12px',
-                }}
-              >
-                {ipv4Error}
-              </div>
+              <div style={{ display: 'none' }} />
             )}
 
             <div className={styles.winFooter}>
@@ -1562,17 +1552,7 @@ export function NetworkView() {
             )}
 
             {ipv4Error && (
-              <div
-                style={{
-                  padding: '6px 8px',
-                  backgroundColor: '#FEF2F2',
-                  border: '1px solid #FCA5A5',
-                  color: '#991B1B',
-                  fontSize: '12px',
-                }}
-              >
-                {ipv4Error}
-              </div>
+              <div style={{ display: 'none' }} />
             )}
 
             <div className={styles.winFooter}>
@@ -1593,6 +1573,58 @@ export function NetworkView() {
               </button>
             </div>
           </div>
+      </DraggableWinWindow>
+
+      {/* JANELA DE ERRO (estilo caixa de diálogo clássica do Windows) */}
+      <DraggableWinWindow
+        open={Boolean(ipv4Error)}
+        title="Propriedades de TCP/IPv4 — Erro"
+        zIndex={1320}
+        initialOffset={36}
+        onFocus={() => undefined}
+        onClose={() => setIpv4Error(null)}
+      >
+        <div className={styles.winBody}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', maxWidth: '380px' }}>
+            <div
+              style={{
+                width: '32px',
+                height: '32px',
+                borderRadius: '50%',
+                backgroundColor: '#DC2626',
+                border: '1px solid #991B1B',
+                color: '#FFFFFF',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontWeight: 700,
+                fontSize: '16px',
+                lineHeight: 1,
+                flexShrink: 0,
+              }}
+            >
+              ✕
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+              <span style={{ fontSize: '13px', fontWeight: 600, color: '#111827' }}>
+                Configuração de rede inválida
+              </span>
+              <span className={styles.winLabel} style={{ lineHeight: 1.45 }}>
+                {ipv4Error}
+              </span>
+            </div>
+          </div>
+
+          <div className={styles.winFooter}>
+            <button
+              type="button"
+              className={`${styles.winBtn} ${styles.winBtnPrimary}`}
+              onClick={() => setIpv4Error(null)}
+            >
+              OK
+            </button>
+          </div>
+        </div>
       </DraggableWinWindow>
 
       {/* JANELA 3A: Validação concluída — Confirmação prévia de 60s antes de aplicar */}
