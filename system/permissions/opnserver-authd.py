@@ -1305,14 +1305,17 @@ def _is_package_installed(pkg: str) -> bool:
 def _get_roles_status() -> dict[str, object]:
     """Retorna as roles realmente instaladas no Ubuntu e o estado de promoção do Samba AD DC."""
     installed_roles: list[str] = []
+    samba_tool_bin = _resolve_samba_tool()
     for role_id, pkgs in _ROLE_PACKAGES.items():
         if all(_is_package_installed(pkg) for pkg in pkgs):
             installed_roles.append(role_id)
 
+    if "ad-ds" not in installed_roles and _is_package_installed("samba-ad-dc") and bool(samba_tool_bin):
+        installed_roles.append("ad-ds")
+
     sam_ldb = Path("/var/lib/samba/private/sam.ldb")
     ad_promoted = sam_ldb.exists()
     samba_version = ""
-    samba_tool_bin = _resolve_samba_tool()
     if samba_tool_bin:
         try:
             ver = subprocess.run(

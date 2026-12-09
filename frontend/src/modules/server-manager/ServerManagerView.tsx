@@ -359,6 +359,7 @@ export function ServerManagerView({
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [adRoleInstalled, setAdRoleInstalled] = useState(false);
   const [adPromoted, setAdPromoted] = useState(false);
+  const [adRequiresPromotion, setAdRequiresPromotion] = useState(false);
   const [hideWelcome, setHideWelcome] = useState(false);
   const [data, setData] = useState<ServerMonitoringOverview | null>(null);
   const [loading, setLoading] = useState(false);
@@ -384,8 +385,10 @@ export function ServerManagerView({
   const loadRolesState = useCallback(async () => {
     try {
       const roles = await fetchRolesStatus();
-      setAdRoleInstalled(roles.installedRoles.includes('ad-ds'));
+      const installed = roles.installedRoles.includes('ad-ds') || roles.requiresPromotion;
+      setAdRoleInstalled(installed);
       setAdPromoted(roles.adPromoted);
+      setAdRequiresPromotion(roles.requiresPromotion || (installed && !roles.adPromoted));
     } catch {
       // Mantém estado atual se backend ainda não responder
     }
@@ -409,6 +412,7 @@ export function ServerManagerView({
   const activeServicesCount = servicesList.filter(
     (s) => s.status === 'Ativo'
   ).length;
+  const adPendingPromotion = adRequiresPromotion || (adRoleInstalled && !adPromoted);
 
   return (
     <div className={styles.root}>
@@ -440,7 +444,10 @@ export function ServerManagerView({
             className={styles.topBarBtn}
             icon={loading ? <Spinner size="tiny" /> : <ArrowClockwise20Regular />}
             aria-label={t('Refresh', 'Atualizar')}
-            onClick={() => void loadOverview()}
+            onClick={() => {
+              void loadOverview();
+              void loadRolesState();
+            }}
           />
 
           <Popover
@@ -460,39 +467,40 @@ export function ServerManagerView({
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
-                      width: '22px',
-                      height: '22px',
+                      width: '26px',
+                      height: '24px',
                     }}
                   >
                     <Flag20Regular style={{ color: '#F3F4F6' }} />
-                    {adRoleInstalled && !adPromoted && (
+                    {adPendingPromotion && (
                       <svg
-                        width="12"
-                        height="11"
-                        viewBox="0 0 12 11"
+                        width="17"
+                        height="16"
+                        viewBox="0 0 16 15"
                         aria-hidden="true"
                         style={{
                           position: 'absolute',
-                          right: '-2px',
-                          bottom: '-1px',
-                          filter: 'drop-shadow(0 0 1px rgba(0,0,0,0.45))',
+                          right: '-4px',
+                          bottom: '-3px',
+                          filter: 'drop-shadow(0 1px 1.5px rgba(0,0,0,0.7))',
                         }}
                       >
                         <path
-                          d="M6 0.6L11.4 10.4H0.6L6 0.6Z"
+                          d="M8 0.8L15.1 14.1H0.9L8 0.8Z"
                           fill="#FACC15"
                           stroke="#78350F"
-                          strokeWidth="0.7"
+                          strokeWidth="1"
+                          strokeLinejoin="round"
                         />
-                        <rect x="5.45" y="3.8" width="1.1" height="3.4" fill="#111827" />
-                        <rect x="5.45" y="8.1" width="1.1" height="1.1" fill="#111827" />
+                        <rect x="7.2" y="4.6" width="1.6" height="5.1" rx="0.5" fill="#111827" />
+                        <rect x="7.2" y="10.8" width="1.6" height="1.6" rx="0.5" fill="#111827" />
                       </svg>
                     )}
                   </span>
                 }
                 aria-label={t('Notifications', 'Notificações')}
                 title={
-                  adRoleInstalled && !adPromoted
+                  adPendingPromotion
                     ? t(
                         'Post-deployment Configuration required',
                         'Configuração pós-implantação necessária'
@@ -503,7 +511,7 @@ export function ServerManagerView({
             </PopoverTrigger>
             <PopoverSurface style={{ padding: '12px', borderRadius: '0px', border: '1px solid #BDBDBD' }}>
               <div style={{ width: '310px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {adRoleInstalled && !adPromoted && (
+                {adPendingPromotion && (
                   <div
                     style={{
                       display: 'flex',
@@ -1168,7 +1176,7 @@ export function ServerManagerView({
       <AddRolesWizardWindow
         open={addRolesOpen}
         hostname={data?.hostname ?? 'SRV-OPNSERVER'}
-        canPromoteAd={adRoleInstalled && !adPromoted}
+        canPromoteAd={adPendingPromotion}
         onRolesUpdated={() => {
           void loadRolesState();
           void loadOverview();
@@ -1177,18 +1185,24 @@ export function ServerManagerView({
           setAddRolesOpen(false);
           setAdPromoteOpen(true);
         }}
-        onClose={() => setAddRolesOpen(false)}
+        onClose={() => {
+          setAddRolesOpen(false);
+          void loadRolesState();
+        }}
       />
 
       <AdPromotionWizardWindow
         open={adPromoteOpen}
-        canPromote={adRoleInstalled && !adPromoted}
+        canPromote={adPendingPromotion}
         hostname={data?.hostname ?? 'SRV-OPNSERVER'}
         onPromoted={() => {
           void loadRolesState();
           void loadOverview();
         }}
-        onClose={() => setAdPromoteOpen(false)}
+        onClose={() => {
+          setAdPromoteOpen(false);
+          void loadRolesState();
+        }}
       />
     </div>
   );

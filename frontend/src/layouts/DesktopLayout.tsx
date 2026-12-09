@@ -210,7 +210,7 @@ const useStyles = makeStyles({
     },
   },
   taskbar: {
-    height: '42px',
+    height: '46px',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -252,7 +252,7 @@ const useStyles = makeStyles({
   },
   taskbarAppButton: {
     position: 'relative',
-    height: '34px',
+    height: '36px',
     minWidth: '38px',
     display: 'flex',
     alignItems: 'center',
@@ -285,6 +285,11 @@ const useStyles = makeStyles({
     height: '22px',
     objectFit: 'contain',
   },
+  startIcon: {
+    width: '25px',
+    height: '25px',
+    objectFit: 'contain',
+  },
   taskbarRight: {
     display: 'flex',
     alignItems: 'center',
@@ -314,7 +319,7 @@ const useStyles = makeStyles({
   },
   taskbarContextMenu: {
     position: 'fixed',
-    bottom: '46px',
+    bottom: '50px',
     minWidth: '230px',
     backgroundColor: tokens.colorNeutralBackground1,
     border: `1px solid ${tokens.colorNeutralStroke1}`,
@@ -336,7 +341,7 @@ const useStyles = makeStyles({
   securityAlertToast: {
     position: 'fixed',
     right: '14px',
-    bottom: '56px',
+    bottom: '60px',
     width: '350px',
     backgroundColor: 'rgba(255, 255, 255, 0.96)',
     backdropFilter: 'blur(14px)',
@@ -2408,9 +2413,9 @@ export function DesktopLayout() {
             onClick={() => setStartMenuOpen((prev) => !prev)}
           >
             <img
-              src="/images/icons/icon-menu-opnserver.png"
+              src="/icons/icon-logo/icon-logo-solid.svg"
               alt={t('Start', 'Iniciar')}
-              className={styles.taskbarIcon}
+              className={styles.startIcon}
               draggable={false}
             />
           </button>
@@ -2519,7 +2524,7 @@ export function DesktopLayout() {
                   }}
                 >
                   <img
-                    src="/icons/Network/network-switch.svg"
+                    src="/icons/interface/ethernet-connected.svg"
                     alt={t('Network', 'Rede')}
                     className={styles.taskbarIcon}
                     draggable={false}

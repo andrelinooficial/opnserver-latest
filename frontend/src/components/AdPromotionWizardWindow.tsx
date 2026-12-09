@@ -983,86 +983,166 @@ export function AdPromotionWizardWindow({
             </>
           )}
 
-          {step === 'install' && (
-            <>
-              <p style={{ margin: 0, fontWeight: 600 }}>
-                {promoteJob?.status === 'completed'
-                  ? t(
-                      `This server was successfully configured as a domain controller (${normalizedDomain}).`,
-                      `Este servidor foi configurado com sucesso como controlador de domínio (${normalizedDomain}).`
-                    )
-                  : promoteJob?.status === 'error' || promoteError
-                    ? t(
-                        `Domain controller promotion failed (${normalizedDomain}).`,
-                        `Falha na promoção a controlador de domínio (${normalizedDomain}).`
-                      )
-                    : t(
-                        `Promoting ${hostname} to Active Directory Domain Controller (${normalizedDomain})...`,
-                        `Promovendo ${hostname} a Controlador de Domínio Active Directory (${normalizedDomain})...`
-                      )}
-              </p>
+          {step === 'install' && (() => {
+            const pct = promoteJob?.percent ?? (promoteStarting ? 5 : 0);
+            const hasError = promoteJob?.status === 'error' || Boolean(promoteError);
+            const isCompleted = promoteJob?.status === 'completed';
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
-                  <span>
-                    {promoteJob?.currentStep === 'completed'
-                      ? t('Active Directory promotion completed', 'Promoção do Active Directory concluída')
-                      : t('Provisioning Samba 4 AD DC via opnserver-authd...', 'Provisionando Samba 4 AD DC via opnserver-authd...')}
-                  </span>
-                  <span>{promoteJob?.percent ?? (promoteStarting ? 5 : 0)}%</span>
+            return (
+              <>
+                <div style={{ fontSize: '13px', color: '#1E293B', marginBottom: '2px' }}>
+                  {t('View promotion progress', 'Exibir progresso da promoção')}
                 </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: '18px',
+                          height: '18px',
+                          borderRadius: '50%',
+                          backgroundColor: hasError ? '#DC2626' : '#0078D4',
+                          color: '#FFFFFF',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                          fontFamily: 'Georgia, serif',
+                        }}
+                      >
+                        {hasError ? '!' : 'i'}
+                      </span>
+                      <span style={{ fontSize: '12px', fontWeight: 500, color: '#1E293B' }}>
+                        {t(
+                          'Active Directory Domain Services promotion',
+                          'Promoção do Active Directory Domain Services'
+                        )}
+                      </span>
+                    </div>
+                    <span style={{ fontSize: '11px', color: '#475569', fontVariantNumeric: 'tabular-nums' }}>
+                      {pct}%
+                    </span>
+                  </div>
+
+                  {/* Barra de progresso fina estilo Windows Server */}
+                  <div
+                    style={{
+                      width: '100%',
+                      height: '7px',
+                      backgroundColor: '#E5E7EB',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: `${pct}%`,
+                        height: '100%',
+                        backgroundColor: hasError ? '#DC2626' : '#00729B',
+                        transition: 'width 250ms ease',
+                      }}
+                    />
+                  </div>
+
+                  <div style={{ fontSize: '12px', color: hasError ? '#991B1B' : '#334155' }}>
+                    {isCompleted
+                      ? t(
+                          `This server was successfully configured as a domain controller (${normalizedDomain}).`,
+                          `Este servidor foi configurado com sucesso como controlador de domínio (${normalizedDomain}).`
+                        )
+                      : hasError
+                        ? t(
+                            `Domain controller promotion failed (${normalizedDomain}).`,
+                            `Falha na promoção a controlador de domínio (${normalizedDomain}).`
+                          )
+                        : t(
+                            `Promoting ${hostname} to Active Directory Domain Controller (${normalizedDomain})...`,
+                            `Promovendo ${hostname} a Controlador de Domínio Active Directory (${normalizedDomain})...`
+                          )}
+                  </div>
+                </div>
+
+                {promoteError && (
+                  <div
+                    style={{
+                      border: '1px solid #FCA5A5',
+                      backgroundColor: '#FEF2F2',
+                      padding: '8px 10px',
+                      color: '#991B1B',
+                      fontSize: '12px',
+                    }}
+                  >
+                    {promoteError}
+                  </div>
+                )}
+
+                {/* Área clara estilo Windows Server com resumo + log de execução */}
                 <div
                   style={{
-                    width: '100%',
-                    height: '14px',
-                    backgroundColor: '#E5E7EB',
-                    border: '1px solid #BCBCBC',
-                    overflow: 'hidden',
+                    border: '1px solid #BDBDBD',
+                    backgroundColor: '#FFFFFF',
+                    padding: '10px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
                   }}
                 >
                   <div
                     style={{
-                      width: `${promoteJob?.percent ?? (promoteStarting ? 5 : 0)}%`,
-                      height: '100%',
-                      backgroundColor: promoteJob?.status === 'error' || promoteError ? '#DC2626' : '#06B025',
-                      transition: 'width 250ms ease',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '3px',
+                      paddingBottom: promoteJob && promoteJob.logs.length > 0 ? '8px' : 0,
+                      borderBottom:
+                        promoteJob && promoteJob.logs.length > 0 ? '1px solid #E5E7EB' : 'none',
                     }}
-                  />
-                </div>
-              </div>
+                  >
+                    <div style={{ fontSize: '12px', fontWeight: 700, color: '#111827' }}>
+                      Active Directory Domain Services ({normalizedDomain})
+                    </div>
+                    <div style={{ fontSize: '12px', color: '#334155', paddingLeft: '12px' }}>
+                      {isCompleted
+                        ? t(
+                            'Samba 4 AD DC provisioned and active on this server.',
+                            'Samba 4 AD DC provisionado e ativo neste servidor.'
+                          )
+                        : hasError
+                          ? t(
+                              'Review the execution log below to inspect the promotion error.',
+                              'Revise o log de execução abaixo para analisar o erro da promoção.'
+                            )
+                          : t(
+                              'Provisioning Samba 4 AD DC, Kerberos, and internal DNS via opnserver-authd...',
+                              'Provisionando Samba 4 AD DC, Kerberos e DNS interno via opnserver-authd...'
+                            )}
+                    </div>
+                  </div>
 
-              {promoteError && (
-                <div
-                  style={{
-                    border: '1px solid #FCA5A5',
-                    backgroundColor: '#FEF2F2',
-                    padding: '8px 10px',
-                    color: '#991B1B',
-                  }}
-                >
-                  {promoteError}
+                  {promoteJob && promoteJob.logs.length > 0 && (
+                    <pre
+                      style={{
+                        margin: 0,
+                        padding: '8px 10px',
+                        maxHeight: '165px',
+                        overflowY: 'auto',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px solid #E2E8F0',
+                        color: '#1E293B',
+                        fontSize: '11px',
+                        lineHeight: '1.45',
+                        userSelect: 'text',
+                      }}
+                    >
+                      {promoteJob.logs.join('\n')}
+                    </pre>
+                  )}
                 </div>
-              )}
-
-              {promoteJob && promoteJob.logs.length > 0 && (
-                <pre
-                  style={{
-                    margin: 0,
-                    padding: '8px 10px',
-                    maxHeight: '160px',
-                    overflowY: 'auto',
-                    backgroundColor: '#111827',
-                    color: '#E5E7EB',
-                    fontSize: '11px',
-                    lineHeight: '1.4',
-                    userSelect: 'text',
-                  }}
-                >
-                  {promoteJob.logs.join('\n')}
-                </pre>
-              )}
-            </>
-          )}
+              </>
+            );
+          })()}
         </div>
       </div>
 
