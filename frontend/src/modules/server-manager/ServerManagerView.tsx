@@ -158,7 +158,7 @@ const useStyles = makeStyles({
   },
   welcomeTab1: {
     flex: 1,
-    backgroundColor: '#f26522',
+    backgroundColor: '#0086EC',
     color: '#ffffff',
     display: 'flex',
     alignItems: 'flex-end',
@@ -169,7 +169,7 @@ const useStyles = makeStyles({
   },
   welcomeTab2: {
     flex: 1,
-    backgroundColor: '#f7941d',
+    backgroundColor: '#2CB39B',
     color: '#ffffff',
     display: 'flex',
     alignItems: 'flex-end',
@@ -180,7 +180,7 @@ const useStyles = makeStyles({
   },
   welcomeTab3: {
     flex: 1,
-    backgroundColor: '#fbb040',
+    backgroundColor: '#62BDFE',
     color: '#ffffff',
     display: 'flex',
     alignItems: 'flex-end',
@@ -219,7 +219,7 @@ const useStyles = makeStyles({
     width: '22px',
     height: '22px',
     borderRadius: '50%',
-    backgroundColor: '#f26522',
+    backgroundColor: '#017FE1',
     color: '#ffffff',
     display: 'inline-flex',
     alignItems: 'center',

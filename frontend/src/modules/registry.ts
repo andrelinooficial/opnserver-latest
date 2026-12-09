@@ -52,7 +52,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Domínio, usuários, grupos, OUs e computadores (Samba 4 AD DC)',
     descriptionEn: 'Domain, users, groups, OUs, and computers (Samba 4 AD DC)',
     category: 'core',
-    iconSrc: '/images/icons/icon-ad-opnserver.svg',
+    iconSrc: '/icons/Identity/domain-controller.svg',
   },
   {
     id: 'group-policy',
@@ -61,7 +61,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Gerenciamento de Política de Grupo (GPOs) do domínio Samba 4 AD DC',
     descriptionEn: 'Manage Group Policy Objects (GPOs) in Samba 4 AD DC domain',
     category: 'core',
-    iconSrc: '/images/icons/icon-gpo-opnserver.svg',
+    iconSrc: '/icons/Identity/hierarchy.svg',
   },
   {
     id: 'dns',
@@ -70,7 +70,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Administração de zonas e registros (Samba Internal DNS)',
     descriptionEn: 'Manage DNS zones and resource records (Samba Internal DNS)',
     category: 'core',
-    iconSrc: '/images/icons/icon-dns-opnserver.svg',
+    iconSrc: '/icons/Network/dns-server.svg',
   },
   {
     id: 'dhcp',
@@ -79,7 +79,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Escopos, reservas e concessões (Kea DHCP)',
     descriptionEn: 'Scopes, reservations, and leases (Kea DHCP)',
     category: 'core',
-    iconSrc: '/images/icons/icon-dhcp-opnserver.svg',
+    iconSrc: '/icons/Network/dhcp-server.svg',
   },
   {
     id: 'fileserver',
@@ -88,6 +88,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Compartilhamentos SMB/CIFS e permissões integradas ao domínio',
     descriptionEn: 'SMB/CIFS shares and domain-integrated permissions',
     category: 'core',
+    iconSrc: '/icons/Files/shared-folder.svg',
   },
   {
     id: 'network',
@@ -96,7 +97,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Interfaces e configuração IPv4 com rollback automático',
     descriptionEn: 'Network adapters and persistent IPv4 configuration',
     category: 'core',
-    iconSrc: '/images/icons/icon-rede-opnserver.svg',
+    iconSrc: '/icons/Network/network-switch.svg',
   },
 
   // Recursos do sistema (Utilitários Desktop)
@@ -107,7 +108,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Navegação e gerenciamento controlado de diretórios autorizados',
     descriptionEn: 'Browse and manage authorized server directories',
     category: 'system-program',
-    iconSrc: '/images/icons/icon-files-opnserver.svg',
+    iconSrc: '/icons/Files/folder.svg',
   },
   {
     id: 'trash',
@@ -126,7 +127,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Editor de texto simples estilo Notepad para arquivos de configuração e textos no servidor',
     descriptionEn: 'Lightweight text editor for server configuration and text files',
     category: 'system-program',
-    iconSrc: '/images/icons/icon-notepad-opnserver.svg',
+    iconSrc: '/icons/Tools/notepad.svg',
   },
   {
     id: 'calculator',
@@ -135,7 +136,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Utilitário rápido de cálculo para apoio operacional no desktop',
     descriptionEn: 'Quick operational calculator utility',
     category: 'system-program',
-    iconSrc: '/images/icons/icon-calculator-opnserver.svg',
+    iconSrc: '/icons/Tools/calculator.svg',
   },
 
   // Apoio operacional e administração
@@ -146,7 +147,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Monitoramento e controle de serviços systemd autorizados',
     descriptionEn: 'Monitor and control authorized systemd services',
     category: 'infra-support',
-    iconSrc: '/images/icons/icon-services-opnserver.svg',
+    iconSrc: '/icons/System/settings-gear.svg',
   },
   {
     id: 'terminal',
@@ -155,7 +156,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Terminal Linux para administração controlada do servidor Ubuntu Server 26.04',
     descriptionEn: 'Controlled Linux shell for Ubuntu Server 26.04 administration',
     category: 'infra-support',
-    iconSrc: '/images/icons/icon-terminal-opnserver.svg',
+    iconSrc: '/icons/System/terminal.svg',
   },
   {
     id: 'dashboard',
@@ -164,7 +165,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Visão geral do servidor e saúde dos serviços',
     descriptionEn: 'Server overview, roles, and service health',
     category: 'infra-support',
-    iconSrc: '/images/icons/icon-gerenciamento-opnserver.svg',
+    iconSrc: '/icons/System/server-rack.svg',
   },
   {
     id: 'system',
@@ -173,6 +174,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Configurações gerais, data/hora, NTP e papel de parede',
     descriptionEn: 'System settings, time, NTP, and personalization',
     category: 'infra-support',
+    iconSrc: '/icons/System/window-settings.svg',
   },
   {
     id: 'security',
@@ -181,6 +183,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Autenticação, RBAC e registros de auditoria',
     descriptionEn: 'Authentication, RBAC, and audit logs',
     category: 'infra-support',
+    iconSrc: '/icons/Security/shield-check-blue.svg',
   },
   {
     id: 'task-manager',
@@ -189,6 +192,7 @@ export const OPN_MODULES: OpnModuleDefinition[] = [
     description: 'Desempenho real de CPU, memória, armazenamento, rede e serviços',
     descriptionEn: 'Real-time CPU, memory, storage, network, and service performance',
     category: 'infra-support',
+    iconSrc: '/icons/System/performance-chart.svg',
   },
 ];
 

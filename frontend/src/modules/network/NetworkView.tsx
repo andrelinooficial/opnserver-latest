@@ -1078,7 +1078,7 @@ export function NetworkView() {
 
         <div className={styles.addressBar}>
           <img
-            src="/images/icons/icon-rede-opnserver.png"
+            src="/icons/Network/network-switch.svg"
             alt={t('Network', 'Rede')}
             style={{ width: '16px', height: '16px' }}
           />

@@ -399,7 +399,7 @@ export function ModuleWindow({
         }}
       >
         <img
-          src="/images/icons/icon-gerenciamento-opnserver.svg"
+          src="/icons/System/server-rack.svg"
           alt={localizedTitle}
           style={{ width: '48px', height: '48px', flexShrink: 0 }}
           draggable={false}

@@ -418,7 +418,7 @@ export function AdPromotionWizardWindow({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <img
-            src="/images/icons/icon-ad-opnserver.svg"
+            src="/icons/Identity/domain-controller.svg"
             alt=""
             style={{ width: '16px', height: '16px' }}
             draggable={false}

@@ -2519,7 +2519,7 @@ export function DesktopLayout() {
                   }}
                 >
                   <img
-                    src="/images/icons/icon-rede-opnserver.svg"
+                    src="/icons/Network/network-switch.svg"
                     alt={t('Network', 'Rede')}
                     className={styles.taskbarIcon}
                     draggable={false}

@@ -322,7 +322,7 @@ export function AddRolesWizardWindow({
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <img
-            src="/images/icons/icon-gerenciamento-opnserver.svg"
+            src="/icons/System/server-rack.svg"
             alt=""
             style={{ width: '16px', height: '16px' }}
             draggable={false}
