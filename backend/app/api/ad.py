@@ -115,6 +115,11 @@ class DeleteOuPayload(BaseModel):
     forceSubtree: bool = True
 
 
+class MoveComputerPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+    targetOuDn: str = Field(..., min_length=3, max_length=512)
+
+
 def _call_authd(payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str, Any]:
     """Envia comando estruturado para o daemon opnserver-authd via socket Unix."""
     try:
@@ -439,3 +444,59 @@ def delete_ad_ou_post(
 ) -> dict[str, Any]:
     """Exclui uma Unidade Organizacional via POST (compatível com proxies que restringem corpo em DELETE)."""
     return _execute_delete_ad_ou(payload, request, session, db)
+
+
+@router.post("/computer/move")
+def move_ad_computer(
+    payload: MoveComputerPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Move um computador real do Samba 4 AD DC para uma Unidade Organizacional (OU)."""
+    try:
+        actor = _ensure_admin_user(session)
+        res = _call_authd(
+            {
+                "action": "move_ad_computer",
+                "dn": payload.dn,
+                "targetOuDn": payload.targetOuDn,
+            },
+            timeout_sec=25.0,
+        )
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(
+                    res.get("error")
+                    or res.get("detail")
+                    or "Não foi possível mover o computador para a Unidade Organizacional."
+                ),
+            )
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="move_computer",
+            target=f"{payload.dn} -> {payload.targetOuDn}",
+            result="success",
+            source_ip=client_ip,
+        )
+
+        return {
+            "ok": True,
+            "oldDn": str(res.get("oldDn") or payload.dn),
+            "newDn": str(res.get("newDn") or ""),
+            "targetOuDn": str(res.get("targetOuDn") or payload.targetOuDn),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em POST /api/ad/computer/move")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao mover computador: {exc}",
+        ) from exc

@@ -44,6 +44,7 @@ import {
   deleteAdOu,
   fetchAdObjects,
   fetchAdOverview,
+  moveAdComputer,
   setAdOuProtection,
   type AdContainerNode,
   type AdDirectoryObject,
@@ -386,6 +387,30 @@ export function ActiveDirectoryView() {
   } | null>(null);
   const [deleteOuSubmitting, setDeleteOuSubmitting] = useState<boolean>(false);
   const [deleteOuError, setDeleteOuError] = useState<string | null>(null);
+  const [draggedComputer, setDraggedComputer] = useState<{
+    dn: string;
+    name: string;
+  } | null>(null);
+  const [dropTargetOuDn, setDropTargetOuDn] = useState<string | null>(null);
+  const [moveConfirmTarget, setMoveConfirmTarget] = useState<{
+    computerDn: string;
+    computerName: string;
+    targetOuDn: string;
+    targetOuLabel: string;
+  } | null>(null);
+  const [movePickerComputer, setMovePickerComputer] = useState<{
+    dn: string;
+    name: string;
+  } | null>(null);
+  const [selectedMoveOuDn, setSelectedMoveOuDn] = useState<string>('');
+  const [moveSubmitting, setMoveSubmitting] = useState<boolean>(false);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const [computerContextMenu, setComputerContextMenu] = useState<{
+    x: number;
+    y: number;
+    dn: string;
+    name: string;
+  } | null>(null);
 
   function isOuCreatableDn(dn: string): boolean {
     if (!dn) return false;
@@ -541,13 +566,14 @@ export function ActiveDirectoryView() {
   }, [selectedNodeDn, loadNodeObjects]);
 
   useEffect(() => {
-    if (!treeContextMenu) return;
+    if (!treeContextMenu && !computerContextMenu) return;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (treeMenuRef.current && target && treeMenuRef.current.contains(target)) {
         return;
       }
       setTreeContextMenu(null);
+      setComputerContextMenu(null);
     };
     const handleContextMenu = (event: MouseEvent) => {
       const target = event.target as Node | null;
@@ -555,13 +581,18 @@ export function ActiveDirectoryView() {
         return;
       }
       setTreeContextMenu(null);
+      setComputerContextMenu(null);
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setTreeContextMenu(null);
+        setComputerContextMenu(null);
       }
     };
-    const handleBlur = () => setTreeContextMenu(null);
+    const handleBlur = () => {
+      setTreeContextMenu(null);
+      setComputerContextMenu(null);
+    };
 
     window.addEventListener('pointerdown', handlePointerDown, true);
     window.addEventListener('contextmenu', handleContextMenu, true);
@@ -573,7 +604,7 @@ export function ActiveDirectoryView() {
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('blur', handleBlur);
     };
-  }, [treeContextMenu]);
+  }, [treeContextMenu, computerContextMenu]);
 
   async function handleCreateOuSubmit() {
     const trimmed = ouName.trim();
@@ -654,6 +685,61 @@ export function ActiveDirectoryView() {
       );
     } finally {
       setDeleteOuSubmitting(false);
+    }
+  }
+
+  function flattenMovableOus(list: AdContainerNode[], depth = 0): Array<{ dn: string; name: string; label: string; depth: number }> {
+    const result: Array<{ dn: string; name: string; label: string; depth: number }> = [];
+    for (const node of list) {
+      if (isDeletableOuDn(node.dn)) {
+        result.push({
+          dn: node.dn,
+          name: node.name,
+          label: formatDnBreadcrumb(node.dn),
+          depth,
+        });
+      }
+      if (node.children && node.children.length > 0) {
+        result.push(...flattenMovableOus(node.children, depth + 1));
+      }
+    }
+    return result;
+  }
+
+  function requestMoveComputer(computerDn: string, computerName: string, targetOuDn: string) {
+    if (!isDeletableOuDn(targetOuDn)) return;
+    const currentParent = computerDn.includes(',') ? computerDn.split(',', 2)[1] : '';
+    if (currentParent.toLowerCase() === targetOuDn.toLowerCase()) return;
+    setMoveError(null);
+    setMoveConfirmTarget({
+      computerDn,
+      computerName,
+      targetOuDn,
+      targetOuLabel: formatDnBreadcrumb(targetOuDn),
+    });
+  }
+
+  async function handleConfirmMoveComputer() {
+    if (!moveConfirmTarget || moveSubmitting) return;
+    setMoveSubmitting(true);
+    setMoveError(null);
+    try {
+      await moveAdComputer(moveConfirmTarget.computerDn, moveConfirmTarget.targetOuDn);
+      const targetOuDn = moveConfirmTarget.targetOuDn;
+      setMoveConfirmTarget(null);
+      setMovePickerComputer(null);
+      setSelectedObjectDn(null);
+      setExpandedOus((prev) => ({ ...prev, [targetOuDn]: true }));
+      await loadOverview();
+      await loadNodeObjects(selectedNodeDn);
+    } catch (err) {
+      setMoveError(
+        err instanceof Error
+          ? err.message
+          : t('Could not move computer to the selected OU.', 'Não foi possível mover o computador para a OU selecionada.')
+      );
+    } finally {
+      setMoveSubmitting(false);
     }
   }
 
@@ -984,6 +1070,8 @@ export function ActiveDirectoryView() {
                 (() => {
                   const renderContainerNode = (node: AdContainerNode, depth: number) => {
                     const isOu = node.kind === 'dc' || node.dn.toUpperCase().startsWith('OU=');
+                    const canDropHere = Boolean(draggedComputer) && isDeletableOuDn(node.dn);
+                    const isDropHovered = canDropHere && dropTargetOuDn === node.dn;
                     const hasChildren = Boolean(node.children && node.children.length > 0);
                     const isExpanded = Boolean(expandedOus[node.dn]);
                     return (
@@ -993,7 +1081,15 @@ export function ActiveDirectoryView() {
                           className={`${styles.treeRow} ${
                             selectedNodeDn === node.dn ? styles.treeRowSelected : ''
                           }`}
-                          style={{ paddingLeft: `${36 + depth * 16}px` }}
+                          style={{
+                            paddingLeft: `${36 + depth * 16}px`,
+                            ...(isDropHovered
+                              ? {
+                                  backgroundColor: '#DBEAFE',
+                                  outline: '1px dashed #2563EB',
+                                }
+                              : {}),
+                          }}
                           onClick={() => {
                             setSelectedNodeDn(node.dn);
                             if (hasChildren) {
@@ -1002,6 +1098,28 @@ export function ActiveDirectoryView() {
                                 [node.dn]: !prev[node.dn],
                               }));
                             }
+                          }}
+                          onDragOver={(event) => {
+                            if (!canDropHere) return;
+                            event.preventDefault();
+                            event.dataTransfer.dropEffect = 'move';
+                            if (dropTargetOuDn !== node.dn) {
+                              setDropTargetOuDn(node.dn);
+                            }
+                          }}
+                          onDragLeave={() => {
+                            if (dropTargetOuDn === node.dn) {
+                              setDropTargetOuDn(null);
+                            }
+                          }}
+                          onDrop={(event) => {
+                            if (!canDropHere || !draggedComputer) return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setDropTargetOuDn(null);
+                            const comp = draggedComputer;
+                            setDraggedComputer(null);
+                            requestMoveComputer(comp.dn, comp.name, node.dn);
                           }}
                           onContextMenu={(event) => {
                             if (!isOu) return;
@@ -1118,15 +1236,69 @@ export function ActiveDirectoryView() {
                 </tr>
               </thead>
               <tbody>
-                {filteredObjects.map((obj) => (
+                {filteredObjects.map((obj) => {
+                  const isComputer = obj.type === 'Computador';
+                  const isRowDropOu =
+                    Boolean(draggedComputer) &&
+                    obj.type === 'Unidade Organizacional' &&
+                    isDeletableOuDn(obj.dn);
+                  const isRowDropHovered = isRowDropOu && dropTargetOuDn === obj.dn;
+                  return (
                   <tr
                     key={obj.dn}
+                    draggable={isComputer}
+                    onDragStart={(event) => {
+                      if (!isComputer) return;
+                      setDraggedComputer({ dn: obj.dn, name: obj.name });
+                      event.dataTransfer.effectAllowed = 'move';
+                      event.dataTransfer.setData('text/plain', obj.dn);
+                    }}
+                    onDragEnd={() => {
+                      setDraggedComputer(null);
+                      setDropTargetOuDn(null);
+                    }}
+                    onDragOver={(event) => {
+                      if (!isRowDropOu) return;
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = 'move';
+                      if (dropTargetOuDn !== obj.dn) {
+                        setDropTargetOuDn(obj.dn);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dropTargetOuDn === obj.dn) {
+                        setDropTargetOuDn(null);
+                      }
+                    }}
+                    onDrop={(event) => {
+                      if (!isRowDropOu || !draggedComputer) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setDropTargetOuDn(null);
+                      const comp = draggedComputer;
+                      setDraggedComputer(null);
+                      requestMoveComputer(comp.dn, comp.name, obj.dn);
+                    }}
                     onClick={() => setSelectedObjectDn(obj.dn)}
                     onContextMenu={(event) => {
+                      if (obj.type === 'Computador') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setSelectedObjectDn(obj.dn);
+                        setTreeContextMenu(null);
+                        setComputerContextMenu({
+                          x: event.clientX,
+                          y: event.clientY,
+                          dn: obj.dn,
+                          name: obj.name,
+                        });
+                        return;
+                      }
                       if (obj.type !== 'Unidade Organizacional') return;
                       event.preventDefault();
                       event.stopPropagation();
                       setSelectedObjectDn(obj.dn);
+                      setComputerContextMenu(null);
                       setTreeContextMenu({
                         x: event.clientX,
                         y: event.clientY,
@@ -1147,6 +1319,15 @@ export function ActiveDirectoryView() {
                     className={`${styles.mmcTr} ${
                       selectedObjectDn === obj.dn ? styles.mmcTrSelected : ''
                     }`}
+                    style={{
+                      cursor: isComputer ? 'grab' : 'default',
+                      ...(isRowDropHovered
+                        ? {
+                            backgroundColor: '#DBEAFE',
+                            outline: '1px dashed #2563EB',
+                          }
+                        : {}),
+                    }}
                   >
                     <td className={styles.mmcTd}>
                       <span
@@ -1176,7 +1357,8 @@ export function ActiveDirectoryView() {
                     </td>
                     <td className={styles.mmcTd}>{obj.description || ''}</td>
                   </tr>
-                ))}
+                  );
+                })}
                 {filteredObjects.length === 0 && (
                   <tr>
                     <td
@@ -1271,6 +1453,317 @@ export function ActiveDirectoryView() {
           </div>
         );
       })()}
+
+      {computerContextMenu && (
+        <div
+          ref={treeMenuRef}
+          onClick={(event) => event.stopPropagation()}
+          style={{
+            position: 'fixed',
+            left: `${computerContextMenu.x}px`,
+            top: `${computerContextMenu.y}px`,
+            minWidth: '210px',
+            backgroundColor: '#FFFFFF',
+            border: '1px solid #D1D5DB',
+            borderRadius: '2px',
+            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.12)',
+            padding: '4px 0',
+            zIndex: 2500,
+            display: 'flex',
+            flexDirection: 'column',
+          }}
+        >
+          <button
+            type="button"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              const target = computerContextMenu;
+              const movableOus = flattenMovableOus(containers);
+              setComputerContextMenu(null);
+              setMoveError(null);
+              setSelectedMoveOuDn(movableOus[0]?.dn ?? '');
+              setMovePickerComputer({ dn: target.dn, name: target.name });
+            }}
+          >
+            {t('Move...', 'Mover para Unidade Organizacional...')}
+          </button>
+        </div>
+      )}
+
+      {/* Janela de seleção de OU destino ao clicar em Mover... */}
+      <Dialog
+        open={movePickerComputer !== null}
+        onOpenChange={(_, data) => {
+          if (!data.open && !moveSubmitting) {
+            setMovePickerComputer(null);
+          }
+        }}
+      >
+        <DialogSurface
+          onClick={(event) => event.stopPropagation()}
+          style={{
+            width: '410px',
+            maxWidth: '94vw',
+            padding: 0,
+            borderRadius: 0,
+            border: '1px solid #9CA3AF',
+            backgroundColor: '#F0F0F0',
+            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.2)',
+            overflow: 'hidden',
+          }}
+        >
+          {movePickerComputer && (() => {
+            const movableOus = flattenMovableOus(containers);
+            return (
+              <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+                <div
+                  style={{
+                    height: '30px',
+                    backgroundColor: '#FFFFFF',
+                    padding: '0 8px 0 12px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    fontSize: '12px',
+                    color: '#111827',
+                  }}
+                >
+                  <span>{t('Move', 'Mover')}</span>
+                  <button
+                    type="button"
+                    onClick={() => setMovePickerComputer(null)}
+                    aria-label={t('Close', 'Fechar')}
+                    style={{
+                      width: '28px',
+                      height: '24px',
+                      border: 'none',
+                      backgroundColor: 'transparent',
+                      cursor: 'pointer',
+                      fontSize: '15px',
+                      lineHeight: 1,
+                      color: '#374151',
+                    }}
+                  >
+                    ×
+                  </button>
+                </div>
+
+                <div style={{ padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ fontSize: '12px', color: '#111827' }}>
+                    {t(
+                      `Move "${movePickerComputer.name}" to Organizational Unit:`,
+                      `Mover "${movePickerComputer.name}" para a Unidade Organizacional:`
+                    )}
+                  </div>
+
+                  <div
+                    style={{
+                      border: '1px solid #BDBDBD',
+                      backgroundColor: '#FFFFFF',
+                      maxHeight: '190px',
+                      overflowY: 'auto',
+                      padding: '4px 0',
+                    }}
+                  >
+                    {movableOus.length === 0 ? (
+                      <div style={{ padding: '10px', fontSize: '12px', color: '#6B7280' }}>
+                        {t(
+                          'No Organizational Units created yet.',
+                          'Nenhuma Unidade Organizacional criada ainda.'
+                        )}
+                      </div>
+                    ) : (
+                      movableOus.map((ou) => (
+                        <button
+                          key={ou.dn}
+                          type="button"
+                          onClick={() => setSelectedMoveOuDn(ou.dn)}
+                          style={{
+                            width: '100%',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: `4px 10px 4px ${10 + ou.depth * 16}px`,
+                            border: 'none',
+                            backgroundColor:
+                              selectedMoveOuDn === ou.dn ? '#CCE8FF' : 'transparent',
+                            cursor: 'pointer',
+                            fontSize: '12px',
+                            color: '#111827',
+                            textAlign: 'left',
+                          }}
+                        >
+                          <MmcFolderIcon isOu />
+                          <span>{ou.name}</span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+                    <button
+                      type="button"
+                      disabled={!selectedMoveOuDn}
+                      onClick={() => {
+                        const target = movePickerComputer;
+                        setMovePickerComputer(null);
+                        requestMoveComputer(target.dn, target.name, selectedMoveOuDn);
+                      }}
+                      style={{
+                        minWidth: '80px',
+                        height: '24px',
+                        fontSize: '12px',
+                        backgroundColor: '#E1E1E1',
+                        border: selectedMoveOuDn ? '1px solid #0078D4' : '1px solid #CCCCCC',
+                        color: selectedMoveOuDn ? '#111827' : '#9CA3AF',
+                        cursor: selectedMoveOuDn ? 'pointer' : 'default',
+                      }}
+                    >
+                      OK
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMovePickerComputer(null)}
+                      style={{
+                        minWidth: '80px',
+                        height: '24px',
+                        fontSize: '12px',
+                        backgroundColor: '#E1E1E1',
+                        border: '1px solid #ADADAD',
+                        color: '#111827',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {t('Cancel', 'Cancelar')}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+        </DialogSurface>
+      </Dialog>
+
+      {/* Janela de confirmação de movimentação estilo Windows Server ADUC */}
+      <Dialog
+        open={moveConfirmTarget !== null}
+        onOpenChange={(_, data) => {
+          if (!data.open && !moveSubmitting) {
+            setMoveConfirmTarget(null);
+          }
+        }}
+      >
+        <DialogSurface
+          onClick={(event) => event.stopPropagation()}
+          style={{
+            width: '420px',
+            maxWidth: '94vw',
+            padding: 0,
+            borderRadius: 0,
+            border: '1px solid #9CA3AF',
+            backgroundColor: '#F0F0F0',
+            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.2)',
+            overflow: 'hidden',
+          }}
+        >
+          {moveConfirmTarget && (
+            <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+              <div
+                style={{
+                  height: '30px',
+                  backgroundColor: '#FFFFFF',
+                  padding: '0 8px 0 12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: '12px',
+                  color: '#111827',
+                }}
+              >
+                <span>{t('Active Directory Users and Computers', 'Usuários e Computadores do Active Directory')}</span>
+                <button
+                  type="button"
+                  disabled={moveSubmitting}
+                  onClick={() => setMoveConfirmTarget(null)}
+                  aria-label={t('Close', 'Fechar')}
+                  style={{
+                    width: '28px',
+                    height: '24px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    cursor: moveSubmitting ? 'default' : 'pointer',
+                    fontSize: '15px',
+                    lineHeight: 1,
+                    color: '#374151',
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', color: '#111827', lineHeight: 1.45 }}>
+                  <div>
+                    {t(
+                      `Move computer "${moveConfirmTarget.computerName}" to "${moveConfirmTarget.targetOuLabel}"?`,
+                      `Mover o computador "${moveConfirmTarget.computerName}" para "${moveConfirmTarget.targetOuLabel}"?`
+                    )}
+                  </div>
+                  <div style={{ color: '#4B5563' }}>
+                    {t(
+                      'Moving objects in Active Directory may affect Group Policy (GPO) application for this computer.',
+                      'A movimentação de objetos no Active Directory pode alterar a aplicação de Diretivas de Grupo (GPOs) para este computador.'
+                    )}
+                  </div>
+                </div>
+
+                {moveError && (
+                  <MessageBar intent="error">
+                    <MessageBarBody>{moveError}</MessageBarBody>
+                  </MessageBar>
+                )}
+
+                <div style={{ height: '1px', backgroundColor: '#D1D5DB', marginTop: '4px' }} />
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                  <button
+                    type="button"
+                    disabled={moveSubmitting}
+                    onClick={() => void handleConfirmMoveComputer()}
+                    style={{
+                      minWidth: '80px',
+                      height: '24px',
+                      fontSize: '12px',
+                      backgroundColor: '#E1E1E1',
+                      border: '1px solid #0078D4',
+                      color: '#111827',
+                      cursor: moveSubmitting ? 'default' : 'pointer',
+                    }}
+                  >
+                    {moveSubmitting ? t('Moving...', 'Movendo...') : t('Yes', 'Sim')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={moveSubmitting}
+                    onClick={() => setMoveConfirmTarget(null)}
+                    style={{
+                      minWidth: '80px',
+                      height: '24px',
+                      fontSize: '12px',
+                      backgroundColor: '#E1E1E1',
+                      border: '1px solid #ADADAD',
+                      color: '#111827',
+                      cursor: moveSubmitting ? 'default' : 'pointer',
+                    }}
+                  >
+                    {t('No', 'Não')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </DialogSurface>
+      </Dialog>
 
       {/* Janela de confirmação sobria para exclusão irreversível de OU */}
       <Dialog

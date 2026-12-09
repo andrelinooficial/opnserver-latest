@@ -75,3 +75,15 @@ export function deleteAdOu(dn: string, forceSubtree = true) {
     body: JSON.stringify({ dn, forceSubtree }),
   });
 }
+
+export function moveAdComputer(dn: string, targetOuDn: string) {
+  return apiRequest<{
+    ok: boolean;
+    oldDn: string;
+    newDn: string;
+    targetOuDn: string;
+  }>('/ad/computer/move', {
+    method: 'POST',
+    body: JSON.stringify({ dn, targetOuDn }),
+  });
+}

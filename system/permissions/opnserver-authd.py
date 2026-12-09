@@ -2084,6 +2084,12 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
             bool(req.get("forceSubtree", True)),
         ), None
 
+    if action == "move_ad_computer":
+        return _move_ad_computer(
+            str(req.get("dn", "")),
+            str(req.get("targetOuDn", "")),
+        ), None
+
     return {"ok": False, "error": "Ação não suportada."}, None
 
 
@@ -2487,6 +2493,81 @@ def _delete_ad_ou(raw_dn: str, force_subtree: bool = True) -> dict[str, object]:
                 }
 
         return {"ok": True, "deletedDn": clean_dn}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _move_ad_computer(raw_dn: str, raw_target_ou_dn: str) -> dict[str, object]:
+    """Move um computador real no Samba 4 AD DC para uma Unidade Organizacional (OU)."""
+    try:
+        _, _, base_dn = _get_ad_domain_info()
+        clean_dn = raw_dn.strip()
+        target_ou = raw_target_ou_dn.strip()
+
+        if not clean_dn or not clean_dn.lower().endswith(f",{base_dn.lower()}"):
+            return {"ok": False, "error": "Distinguished Name do computador fora do domínio."}
+        if not target_ou.upper().startswith("OU=") or not target_ou.lower().endswith(f",{base_dn.lower()}"):
+            return {
+                "ok": False,
+                "error": "O destino deve ser uma Unidade Organizacional (OU=...) válida dentro do domínio.",
+            }
+        if target_ou.lower() == f"ou=domain controllers,{base_dn.lower()}":
+            return {
+                "ok": False,
+                "error": "Não é permitido mover estações diretamente para a OU crítica 'Domain Controllers'.",
+            }
+
+        comp_entries = _run_ldbsearch(
+            ["-b", clean_dn, "-s", "base", "(objectClass=computer)", "dn", "cn", "sAMAccountName"]
+        )
+        if not comp_entries:
+            return {"ok": False, "error": "Computador não encontrado no Samba 4 AD DC."}
+
+        ou_entries = _run_ldbsearch(
+            ["-b", target_ou, "-s", "base", "(objectClass=organizationalUnit)", "dn"]
+        )
+        if not ou_entries:
+            return {"ok": False, "error": "Unidade Organizacional de destino não encontrada."}
+
+        current_parent = clean_dn.split(",", 1)[1].strip() if "," in clean_dn else ""
+        if current_parent.lower() == target_ou.lower():
+            return {"ok": False, "error": "O computador já está nesta Unidade Organizacional."}
+
+        rdn = clean_dn.split(",", 1)[0].strip()
+        new_dn = f"{rdn},{target_ou}"
+        comp_cn = (
+            (comp_entries[0].get("cn") or [""])[0]
+            or (comp_entries[0].get("samaccountname") or [""])[0].rstrip("$")
+        ).strip()
+
+        samba_tool_bin = _resolve_samba_tool()
+        if samba_tool_bin and comp_cn:
+            res = subprocess.run(
+                [samba_tool_bin, "computer", "move", comp_cn, target_ou],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if res.returncode == 0:
+                return {"ok": True, "oldDn": clean_dn, "newDn": new_dn, "targetOuDn": target_ou}
+
+        ldbrename_bin = shutil.which("ldbrename") or "/usr/bin/ldbrename"
+        if not Path(ldbrename_bin).is_file():
+            return {"ok": False, "error": "Falha ao mover computador: samba-tool/ldbrename indisponível."}
+
+        ren_res = subprocess.run(
+            [ldbrename_bin, "-H", "/var/lib/samba/private/sam.ldb", clean_dn, new_dn],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        if ren_res.returncode != 0:
+            err_msg = (ren_res.stderr or ren_res.stdout or "").strip()
+            return {"ok": False, "error": err_msg or f"ldbrename falhou com código {ren_res.returncode}."}
+
+        return {"ok": True, "oldDn": clean_dn, "newDn": new_dn, "targetOuDn": target_ou}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
