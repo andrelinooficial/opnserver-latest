@@ -1243,6 +1243,7 @@ _ROLE_PACKAGES: dict[str, list[str]] = {
     "ad-ds": [
         "samba",
         "samba-ad-dc",
+        "samba-ad-provision",
         "samba-dsdb-modules",
         "samba-vfs-modules",
         "winbind",
@@ -1694,6 +1695,49 @@ def _run_promote_ad_job(
                 encoding="utf-8",
             )
             subprocess.run(["systemctl", "restart", "systemd-resolved"], capture_output=True, timeout=20, check=False)
+
+        schema_ldif = Path("/usr/share/samba/setup/ad-schema/AD_DS_Attributes_Windows_Server_v1903.ldf")
+        if (not _is_package_installed("samba-ad-provision")) or (not schema_ldif.exists()):
+            _append_promote_log(
+                job_id,
+                "Instalando pacote obrigatório de esquema AD (samba-ad-provision)...",
+                35,
+                "ad-provision-pkg",
+            )
+            apt_env = os.environ.copy()
+            apt_env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            apt_env["DEBIAN_FRONTEND"] = "noninteractive"
+            apt_env["NEEDRESTART_MODE"] = "a"
+            apt_env["APT_LISTCHANGES_FRONTEND"] = "none"
+            subprocess.run(
+                ["apt-get", "-o", "DPkg::Lock::Timeout=120", "update", "-qq"],
+                env=apt_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            pkg_res = subprocess.run(
+                [
+                    "apt-get",
+                    "-o",
+                    "DPkg::Lock::Timeout=120",
+                    "install",
+                    "-y",
+                    "--no-install-recommends",
+                    "samba-ad-provision",
+                ],
+                env=apt_env,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+            if pkg_res.returncode != 0 or not schema_ldif.exists():
+                raise RuntimeError(
+                    (pkg_res.stderr or pkg_res.stdout or "").strip()
+                    or "Falha ao instalar o pacote obrigatório samba-ad-provision."
+                )
 
         _append_promote_log(
             job_id,
