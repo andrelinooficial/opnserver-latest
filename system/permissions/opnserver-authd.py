@@ -1671,6 +1671,7 @@ def _run_promote_ad_job(
     admin_password: str,
     dns_backend: str,
     dns_forwarder: str,
+    function_level: str = "2016",
 ) -> None:
     """Executa a promoção real do servidor para Samba 4 AD DC."""
     try:
@@ -1743,7 +1744,7 @@ def _run_promote_ad_job(
 
         _append_promote_log(
             job_id,
-            f"Provisionando domínio AD DC: realm={realm.upper()}, netbios={netbios}, dns={dns_backend}...",
+            f"Provisionando domínio AD DC: realm={realm.upper()}, netbios={netbios}, level={function_level}, dns={dns_backend}...",
             45,
             "provision",
         )
@@ -1756,6 +1757,7 @@ def _run_promote_ad_job(
             f"--realm={realm.upper()}",
             f"--domain={netbios}",
             "--server-role=dc",
+            f"--function-level={function_level}",
             f"--dns-backend={dns_backend}",
             f"--adminpass={admin_password}",
         ]
@@ -1838,6 +1840,7 @@ def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
     admin_password = str(req.get("adminPassword", ""))
     dns_backend = str(req.get("dnsBackend", "SAMBA_INTERNAL")).strip().upper()
     dns_forwarder = str(req.get("dnsForwarder", "1.1.1.1")).strip()
+    function_level = str(req.get("functionLevel", "2016")).strip()
 
     if not _FQDN_RE.match(realm):
         return {"ok": False, "error": "Nome de domínio raiz (FQDN) inválido."}
@@ -1847,6 +1850,8 @@ def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
         return {"ok": False, "error": "A senha de administrador/DSRM deve ter ao menos 8 caracteres."}
     if dns_backend not in ("SAMBA_INTERNAL", "NONE"):
         return {"ok": False, "error": "Backend DNS inválido."}
+    if function_level not in ("2016", "2012_R2"):
+        return {"ok": False, "error": "Nível funcional inválido (use 2016 ou 2012_R2)."}
     if dns_forwarder:
         try:
             ipaddress.IPv4Address(dns_forwarder)
@@ -1875,7 +1880,7 @@ def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
 
     worker = threading.Thread(
         target=_run_promote_ad_job,
-        args=(job_id, realm, netbios, admin_password, dns_backend, dns_forwarder),
+        args=(job_id, realm, netbios, admin_password, dns_backend, dns_forwarder, function_level),
         daemon=True,
     )
     worker.start()

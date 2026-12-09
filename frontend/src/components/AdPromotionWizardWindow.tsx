@@ -118,8 +118,8 @@ export function AdPromotionWizardWindow({
   const [rootDomain, setRootDomain] = useState('opnserver.local');
   const [netbiosName, setNetbiosName] = useState('OPNSERVER');
   const [netbiosEdited, setNetbiosEdited] = useState(false);
-  const [forestLevel, setForestLevel] = useState('2016');
-  const [domainLevel, setDomainLevel] = useState('2016');
+  const [forestLevel, setForestLevel] = useState<'2016' | '2012_R2'>('2016');
+  const [domainLevel, setDomainLevel] = useState<'2016' | '2012_R2'>('2016');
   const [installDns, setInstallDns] = useState(true);
   const [dnsForwarder, setDnsForwarder] = useState('1.1.1.1');
   const [dsrmPassword, setDsrmPassword] = useState('');
@@ -266,6 +266,7 @@ export function AdPromotionWizardWindow({
         adminPassword: dsrmPassword,
         dnsBackend: installDns ? 'SAMBA_INTERNAL' : 'NONE',
         dnsForwarder: dnsForwarder.trim() || '1.1.1.1',
+        functionLevel: forestLevel,
       });
       const firstStatus = await fetchAdPromoteStatus(started.jobId);
       setPromoteJob(firstStatus);
@@ -363,6 +364,7 @@ export function AdPromotionWizardWindow({
     `  --realm=${normalizedDomain.toUpperCase()} \\`,
     `  --domain=${netbiosName.trim().toUpperCase()} \\`,
     '  --server-role=dc \\',
+    `  --function-level=${forestLevel} \\`,
     `  --dns-backend=${installDns ? 'SAMBA_INTERNAL' : 'NONE'} \\`,
     '  --adminpass=********',
   ].join('\n');
@@ -676,7 +678,13 @@ export function AdPromotionWizardWindow({
                 <select
                   id="opn-ad-forest-lvl"
                   value={forestLevel}
-                  onChange={(e) => setForestLevel(e.target.value)}
+                  onChange={(e) => {
+                    const next = e.target.value as '2016' | '2012_R2';
+                    setForestLevel(next);
+                    if (next === '2016') {
+                      setDomainLevel('2016');
+                    }
+                  }}
                   style={fieldInputStyle}
                 >
                   <option value="2016">Windows Server 2016 (Samba 4 AD DC)</option>
@@ -689,11 +697,13 @@ export function AdPromotionWizardWindow({
                 <select
                   id="opn-ad-domain-lvl"
                   value={domainLevel}
-                  onChange={(e) => setDomainLevel(e.target.value)}
+                  onChange={(e) => setDomainLevel(e.target.value as '2016' | '2012_R2')}
                   style={fieldInputStyle}
                 >
                   <option value="2016">Windows Server 2016 (Samba 4 AD DC)</option>
-                  <option value="2012_R2">Windows Server 2012 R2</option>
+                  {forestLevel === '2012_R2' && (
+                    <option value="2012_R2">Windows Server 2012 R2</option>
+                  )}
                 </select>
               </div>
 

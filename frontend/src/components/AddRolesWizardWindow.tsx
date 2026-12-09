@@ -134,7 +134,6 @@ export function AddRolesWizardWindow({
   const pollRef = useRef<number | null>(null);
   const [focusedRoleId, setFocusedRoleId] = useState<string>('ad-ds');
   const [skipDefault, setSkipDefault] = useState(false);
-  const [autoRestart, setAutoRestart] = useState(false);
   const [showScript, setShowScript] = useState(false);
   const [position, setPosition] = useState({ x: 110, y: 42 });
   const dragRef = useRef<{
@@ -740,14 +739,6 @@ export function AddRolesWizardWindow({
                   {t('To install the following roles, role services, or features, click', 'Para instalar as funções, serviços de função ou recursos a seguir, clique em')}{' '}
                   <strong>{t('Install', 'Instalar')}</strong>.
                 </p>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={autoRestart}
-                    onChange={(e) => setAutoRestart(e.target.checked)}
-                  />
-                  <span>{t('Restart the destination server automatically if required', 'Reiniciar o servidor de destino automaticamente, se necessário')}</span>
-                </label>
                 <div
                   style={{
                     border: '1px solid #D1D5DB',
