@@ -1790,6 +1790,8 @@ def _run_promote_ad_job(
             f"--dns-backend={dns_backend}",
             f"--adminpass={admin_password}",
         ]
+        if function_level in ("2012_R2", "2016"):
+            cmd.append(f"--option=ad dc functional level = {function_level}")
         if dns_backend == "SAMBA_INTERNAL" and dns_forwarder:
             cmd.append(f"--option=dns forwarder = {dns_forwarder}")
 
@@ -1905,8 +1907,8 @@ def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
         return {"ok": False, "error": "A senha de administrador/DSRM deve ter ao menos 8 caracteres."}
     if dns_backend not in ("SAMBA_INTERNAL", "NONE"):
         return {"ok": False, "error": "Backend DNS inválido."}
-    if function_level not in ("2016", "2012_R2"):
-        return {"ok": False, "error": "Nível funcional inválido (use 2016 ou 2012_R2)."}
+    if function_level not in ("2008_R2", "2012_R2", "2016"):
+        return {"ok": False, "error": "Nível funcional inválido (use 2008_R2, 2012_R2 ou 2016)."}
 
     forwarder_list: list[str] = []
     if raw_forwarder:

@@ -57,7 +57,7 @@ export interface AdPromotePayload {
   adminPassword: string;
   dnsBackend: 'SAMBA_INTERNAL' | 'NONE';
   dnsForwarder: string;
-  functionLevel?: '2016' | '2012_R2';
+  functionLevel?: '2008_R2' | '2012_R2' | '2016';
 }
 
 export interface AdPromoteJobStatus {

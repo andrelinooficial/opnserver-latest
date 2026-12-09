@@ -118,8 +118,8 @@ export function AdPromotionWizardWindow({
   const [rootDomain, setRootDomain] = useState('opnserver.local');
   const [netbiosName, setNetbiosName] = useState('OPNSERVER');
   const [netbiosEdited, setNetbiosEdited] = useState(false);
-  const [forestLevel, setForestLevel] = useState<'2016' | '2012_R2'>('2016');
-  const [domainLevel, setDomainLevel] = useState<'2016' | '2012_R2'>('2016');
+  const [forestLevel, setForestLevel] = useState<'2008_R2' | '2012_R2' | '2016'>('2016');
+  const [domainLevel, setDomainLevel] = useState<'2008_R2' | '2012_R2' | '2016'>('2016');
   const [installDns, setInstallDns] = useState(true);
   const [dnsForwarder, setDnsForwarder] = useState('1.1.1.1');
   const [dnsForwarderSecondary, setDnsForwarderSecondary] = useState('');
@@ -380,6 +380,7 @@ export function AdPromotionWizardWindow({
     `  --domain=${netbiosName.trim().toUpperCase()} \\`,
     '  --server-role=dc \\',
     `  --function-level=${forestLevel} \\`,
+    ...(forestLevel !== '2008_R2' ? [`  --option="ad dc functional level = ${forestLevel}" \\`] : []),
     `  --dns-backend=${installDns ? 'SAMBA_INTERNAL' : 'NONE'} \\`,
     ...(installDns ? [`  --option="dns forwarder = ${combinedForwarders}" \\`] : []),
     '  --adminpass=********',
@@ -695,16 +696,19 @@ export function AdPromotionWizardWindow({
                   id="opn-ad-forest-lvl"
                   value={forestLevel}
                   onChange={(e) => {
-                    const next = e.target.value as '2016' | '2012_R2';
+                    const next = e.target.value as '2008_R2' | '2012_R2' | '2016';
                     setForestLevel(next);
                     if (next === '2016') {
                       setDomainLevel('2016');
+                    } else if (next === '2012_R2' && domainLevel === '2008_R2') {
+                      setDomainLevel('2012_R2');
                     }
                   }}
                   style={fieldInputStyle}
                 >
                   <option value="2016">Windows Server 2016 (Samba 4 AD DC)</option>
                   <option value="2012_R2">Windows Server 2012 R2</option>
+                  <option value="2008_R2">Windows Server 2008 R2 (Samba Classic)</option>
                 </select>
 
                 <label htmlFor="opn-ad-domain-lvl">
@@ -713,12 +717,15 @@ export function AdPromotionWizardWindow({
                 <select
                   id="opn-ad-domain-lvl"
                   value={domainLevel}
-                  onChange={(e) => setDomainLevel(e.target.value as '2016' | '2012_R2')}
+                  onChange={(e) => setDomainLevel(e.target.value as '2008_R2' | '2012_R2' | '2016')}
                   style={fieldInputStyle}
                 >
                   <option value="2016">Windows Server 2016 (Samba 4 AD DC)</option>
-                  {forestLevel === '2012_R2' && (
+                  {(forestLevel === '2012_R2' || forestLevel === '2008_R2') && (
                     <option value="2012_R2">Windows Server 2012 R2</option>
+                  )}
+                  {forestLevel === '2008_R2' && (
+                    <option value="2008_R2">Windows Server 2008 R2 (Samba Classic)</option>
                   )}
                 </select>
               </div>
@@ -1134,11 +1141,14 @@ export function AdPromotionWizardWindow({
                 {promoteError && (
                   <div
                     style={{
+                      flexShrink: 0,
                       border: '1px solid #FCA5A5',
                       backgroundColor: '#FEF2F2',
                       padding: '8px 10px',
                       color: '#991B1B',
                       fontSize: '12px',
+                      lineHeight: '1.45',
+                      minHeight: '54px',
                       maxHeight: '140px',
                       overflowY: 'auto',
                       whiteSpace: 'pre-wrap',

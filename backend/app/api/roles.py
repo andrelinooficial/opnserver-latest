@@ -35,7 +35,7 @@ class AdPromotePayload(BaseModel):
     adminPassword: str = Field(..., min_length=8, max_length=128)
     dnsBackend: Literal["SAMBA_INTERNAL", "NONE"] = "SAMBA_INTERNAL"
     dnsForwarder: str = Field(default="1.1.1.1", max_length=64)
-    functionLevel: Literal["2016", "2012_R2"] = "2016"
+    functionLevel: Literal["2008_R2", "2012_R2", "2016"] = "2016"
 
 
 def _call_authd(payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str, Any]:
