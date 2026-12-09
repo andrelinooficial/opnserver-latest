@@ -32,7 +32,6 @@ import {
   Filter20Regular,
   FolderAdd20Regular,
   KeyReset20Regular,
-  LockClosed16Regular,
   PanelLeft20Regular,
   PeopleAdd20Regular,
   PersonAdd20Regular,
@@ -376,6 +375,7 @@ export function ActiveDirectoryView() {
   const [ouParentLabel, setOuParentLabel] = useState<string>('');
   const [ouName, setOuName] = useState<string>('');
   const [ouProtectDeletion, setOuProtectDeletion] = useState<boolean>(true);
+  const [showProtectionOption, setShowProtectionOption] = useState<boolean>(false);
   const [ouSubmitting, setOuSubmitting] = useState<boolean>(false);
   const [ouError, setOuError] = useState<string | null>(null);
   const [deleteOuTarget, setDeleteOuTarget] = useState<{
@@ -831,6 +831,16 @@ export function ActiveDirectoryView() {
               >
                 {t('New Organizational Unit (OU)', 'Nova Unidade Organizacional (OU)')}
               </MenuItem>
+              <MenuItem
+                icon={
+                  <span style={{ display: 'inline-block', width: '16px', textAlign: 'center' }}>
+                    {showProtectionOption ? '✓' : ''}
+                  </span>
+                }
+                onClick={() => setShowProtectionOption((prev) => !prev)}
+              >
+                {t('Enable/Disable OU Protection', 'Habilitar/Desabilitar Proteção de OUs')}
+              </MenuItem>
             </MenuList>
           </MenuPopover>
         </Menu>
@@ -1145,12 +1155,6 @@ export function ActiveDirectoryView() {
                           )}
                           <MmcFolderIcon isOu={isOu} />
                           <span>{node.name}</span>
-                          {node.protected && (
-                            <LockClosed16Regular
-                              style={{ color: '#D97706', marginLeft: 'auto', flexShrink: 0 }}
-                              title={t('Protected against accidental deletion', 'Protegida contra exclusão acidental')}
-                            />
-                          )}
                         </button>
                         {hasChildren &&
                           isExpanded &&
@@ -1432,15 +1436,30 @@ export function ActiveDirectoryView() {
             {isOuNode && (
               <>
                 <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 0' }} />
+                {showProtectionOption && (
                 <button
                   type="button"
                   className={styles.contextMenuItem}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                  }}
+                  disabled={treeContextMenu.dn.toLowerCase().startsWith('ou=domain controllers,')}
+                  title={
+                    isProtected
+                      ? t('Click to unprotect this OU', 'Clique para remover a proteção desta OU')
+                      : t('Click to protect this OU', 'Clique para proteger esta OU')
+                  }
                   onClick={() => void handleToggleOuProtection(treeContextMenu.dn, !isProtected)}
                 >
-                  {isProtected
-                    ? t('Unprotect from accidental deletion', 'Desproteger contra exclusão acidental')
-                    : t('Protect from accidental deletion', 'Proteger contra exclusão acidental')}
+                  <span>{t('Protect from accidental deletion', 'Proteger contra exclusão acidental')}</span>
+                  <span style={{ width: '14px', textAlign: 'center', color: '#111827' }}>
+                    {isProtected ? '✓' : ''}
+                  </span>
                 </button>
+                )}
                 <button
                   type="button"
                   className={styles.contextMenuItem}
@@ -1851,42 +1870,17 @@ export function ActiveDirectoryView() {
                       color: '#374151',
                     }}
                   >
-                    <div style={{ fontWeight: 600, color: '#111827' }}>
-                      {t(
-                        'Protected against accidental deletion',
-                        'Protegida contra exclusão acidental'
-                      )}
-                    </div>
                     <span>
                       {deleteOuTarget.protected
                         ? t(
-                            'Unprotect this OU before confirming deletion.',
-                            'Desproteja esta OU antes de confirmar a exclusão.'
+                            'This OU cannot be deleted because protection mode is enabled.',
+                            'Esta OU não pode ser excluída porque está com o modo de proteção habilitado.'
                           )
                         : t(
-                            'One or more child OUs inside this container are protected. Unprotect all child OUs before deleting.',
-                            'Uma ou mais sub-OUs dentro deste contêiner estão protegidas. Desproteja as sub-OUs filhas antes de excluir.'
+                            'This OU cannot be deleted because one or more child OUs have protection mode enabled.',
+                            'Esta OU não pode ser excluída porque uma ou mais sub-OUs estão com o modo de proteção habilitado.'
                           )}
                     </span>
-                    {deleteOuTarget.protected && (
-                      <div style={{ paddingTop: '2px' }}>
-                        <button
-                          type="button"
-                          disabled={deleteOuSubmitting}
-                          onClick={() => void handleToggleOuProtection(deleteOuTarget.dn, false)}
-                          style={{
-                            padding: '3px 10px',
-                            fontSize: '12px',
-                            backgroundColor: '#E1E1E1',
-                            border: '1px solid #ADADAD',
-                            color: '#111827',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          {t('Unprotect OU', 'Desproteger OU')}
-                        </button>
-                      </div>
-                    )}
                   </div>
                 )}
 
