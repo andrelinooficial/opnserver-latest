@@ -1819,8 +1819,8 @@ def _run_promote_ad_job(
             except OSError:
                 pass
         resolv_lines = [f"search {realm.lower()}", "nameserver 127.0.0.1"]
-        if dns_forwarder:
-            resolv_lines.append(f"nameserver {dns_forwarder}")
+        for fwd_ip in dns_forwarder.split():
+            resolv_lines.append(f"nameserver {fwd_ip}")
         resolv_path.write_text("\n".join(resolv_lines) + "\n", encoding="utf-8")
 
         _append_promote_log(job_id, "Habilitando e iniciando serviço samba-ad-dc...", 88, "start-service")
@@ -1868,7 +1868,7 @@ def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
     netbios = str(req.get("netbios", "")).strip().upper()
     admin_password = str(req.get("adminPassword", ""))
     dns_backend = str(req.get("dnsBackend", "SAMBA_INTERNAL")).strip().upper()
-    dns_forwarder = str(req.get("dnsForwarder", "1.1.1.1")).strip()
+    raw_forwarder = str(req.get("dnsForwarder", "1.1.1.1")).strip()
     function_level = str(req.get("functionLevel", "2016")).strip()
 
     if not _FQDN_RE.match(realm):
@@ -1881,11 +1881,22 @@ def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
         return {"ok": False, "error": "Backend DNS inválido."}
     if function_level not in ("2016", "2012_R2"):
         return {"ok": False, "error": "Nível funcional inválido (use 2016 ou 2012_R2)."}
-    if dns_forwarder:
-        try:
-            ipaddress.IPv4Address(dns_forwarder)
-        except ValueError:
-            return {"ok": False, "error": "IP do encaminhador DNS inválido."}
+
+    forwarder_list: list[str] = []
+    if raw_forwarder:
+        for token in re.split(r"[\s,;]+", raw_forwarder):
+            ip_tok = token.strip()
+            if not ip_tok:
+                continue
+            try:
+                ipaddress.IPv4Address(ip_tok)
+            except ValueError:
+                return {"ok": False, "error": f"IP do encaminhador DNS inválido: {ip_tok}"}
+            if ip_tok not in forwarder_list:
+                forwarder_list.append(ip_tok)
+        if len(forwarder_list) > 2:
+            return {"ok": False, "error": "Informe no máximo 2 IPs de encaminhador DNS."}
+    dns_forwarder = " ".join(forwarder_list)
 
     if Path("/var/lib/samba/private/sam.ldb").exists():
         return {"ok": False, "error": "Este servidor já foi promovido a Controlador de Domínio."}

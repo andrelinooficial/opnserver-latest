@@ -122,6 +122,7 @@ export function AdPromotionWizardWindow({
   const [domainLevel, setDomainLevel] = useState<'2016' | '2012_R2'>('2016');
   const [installDns, setInstallDns] = useState(true);
   const [dnsForwarder, setDnsForwarder] = useState('1.1.1.1');
+  const [dnsForwarderSecondary, setDnsForwarderSecondary] = useState('');
   const [dsrmPassword, setDsrmPassword] = useState('');
   const [dsrmConfirm, setDsrmConfirm] = useState('');
   const [showScript, setShowScript] = useState(false);
@@ -239,13 +240,26 @@ export function AdPromotionWizardWindow({
   const domainValid = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(normalizedDomain);
   const passwordValid = dsrmPassword.length >= 8 && dsrmPassword === dsrmConfirm;
   const netbiosValid = /^[A-Z0-9-]{1,15}$/.test(netbiosName.trim().toUpperCase());
+  const ipv4Re = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+  const primaryFwdTrimmed = dnsForwarder.trim();
+  const secondaryFwdTrimmed = dnsForwarderSecondary.trim();
+  const forwardersValid =
+    (!primaryFwdTrimmed || ipv4Re.test(primaryFwdTrimmed)) &&
+    (!secondaryFwdTrimmed || ipv4Re.test(secondaryFwdTrimmed));
+  const combinedForwarders = [
+    primaryFwdTrimmed || '1.1.1.1',
+    secondaryFwdTrimmed,
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   const canAdvanceCurrent = useMemo(() => {
     if (step === 'deployment') return domainValid;
     if (step === 'options') return passwordValid;
+    if (step === 'dns') return forwardersValid;
     if (step === 'additional') return netbiosValid;
     return true;
-  }, [step, domainValid, passwordValid, netbiosValid]);
+  }, [step, domainValid, passwordValid, forwardersValid, netbiosValid]);
 
   // Nunca exibe fora do fluxo pós-Etapa 1
   if (!open || !canPromote) {
@@ -266,7 +280,7 @@ export function AdPromotionWizardWindow({
         netbios: netbiosName.trim().toUpperCase(),
         adminPassword: dsrmPassword,
         dnsBackend: installDns ? 'SAMBA_INTERNAL' : 'NONE',
-        dnsForwarder: dnsForwarder.trim() || '1.1.1.1',
+        dnsForwarder: combinedForwarders,
         functionLevel: forestLevel,
       });
       const firstStatus = await fetchAdPromoteStatus(started.jobId);
@@ -367,6 +381,7 @@ export function AdPromotionWizardWindow({
     '  --server-role=dc \\',
     `  --function-level=${forestLevel} \\`,
     `  --dns-backend=${installDns ? 'SAMBA_INTERNAL' : 'NONE'} \\`,
+    ...(installDns ? [`  --option="dns forwarder = ${combinedForwarders}" \\`] : []),
     '  --adminpass=********',
   ].join('\n');
 
@@ -798,22 +813,48 @@ export function AdPromotionWizardWindow({
                 </span>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '6px' }}>
-                <label htmlFor="opn-ad-dns-fwd" style={{ fontWeight: 600 }}>
-                  {t('DNS Forwarder (upstream resolution):', 'Encaminhador DNS (resolução externa):')}
-                </label>
-                <input
-                  id="opn-ad-dns-fwd"
-                  type="text"
-                  value={dnsForwarder}
-                  onChange={(e) => setDnsForwarder(e.target.value)}
-                  placeholder="1.1.1.1"
-                  style={fieldInputStyle}
-                />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '6px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label htmlFor="opn-ad-dns-fwd" style={{ fontWeight: 600 }}>
+                    {t('Primary DNS Forwarder:', 'Forwarder Primário:')}
+                  </label>
+                  <input
+                    id="opn-ad-dns-fwd"
+                    type="text"
+                    value={dnsForwarder}
+                    onChange={(e) => setDnsForwarder(e.target.value)}
+                    placeholder="1.1.1.1"
+                    style={fieldInputStyle}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label htmlFor="opn-ad-dns-fwd2" style={{ fontWeight: 600 }}>
+                    {t('Secondary DNS Forwarder (optional):', 'Forwarder Secundário (opcional):')}
+                  </label>
+                  <input
+                    id="opn-ad-dns-fwd2"
+                    type="text"
+                    value={dnsForwarderSecondary}
+                    onChange={(e) => setDnsForwarderSecondary(e.target.value)}
+                    placeholder={t('e.g. 8.8.8.8 (optional)', 'ex.: 8.8.8.8 (opcional)')}
+                    style={fieldInputStyle}
+                  />
+                </div>
+
+                {!forwardersValid && (
+                  <span style={{ color: '#DC2626', fontSize: '11.5px' }}>
+                    {t(
+                      'Enter valid IPv4 addresses for DNS forwarders (e.g., 1.1.1.1).',
+                      'Informe endereços IPv4 válidos para os encaminhadores DNS (ex.: 1.1.1.1).'
+                    )}
+                  </span>
+                )}
+
                 <span style={{ color: '#6B7280', fontSize: '11.5px' }}>
                   {t(
-                    'External queries not belonging to the internal Active Directory zone will be forwarded to this IP.',
-                    'Consultas externas fora da zona interna do Active Directory serão encaminhadas para este IP.'
+                    'External queries not belonging to the internal Active Directory zone will be forwarded to these IPs.',
+                    'Consultas externas fora da zona interna do Active Directory serão encaminhadas para estes IPs.'
                   )}
                 </span>
               </div>
@@ -891,7 +932,7 @@ export function AdPromotionWizardWindow({
                 <span>• {t('New domain name:', 'Novo nome de domínio:')} <strong>{normalizedDomain}</strong></span>
                 <span>• {t('NetBIOS domain name:', 'Nome de domínio NetBIOS:')} <strong>{netbiosName}</strong></span>
                 <span>• {t('Forest / Domain Functional Level:', 'Nível Funcional Floresta / Domínio:')} Windows Server {forestLevel.replace('_', ' ')}</span>
-                <span>• {t('DNS Server:', 'Servidor DNS:')} {installDns ? 'Samba Internal DNS' : 'None'} ({t('Forwarder', 'Encaminhador')}: {dnsForwarder || '—'})</span>
+                <span>• {t('DNS Server:', 'Servidor DNS:')} {installDns ? 'Samba Internal DNS' : 'None'} ({t('Forwarders', 'Encaminhadores')}: {combinedForwarders})</span>
                 <span>• {t('Global Catalog:', 'Catálogo Global:')} {t('Yes', 'Sim')}</span>
                 <span>• {t('Database / SYSVOL:', 'Banco de dados / SYSVOL:')} /var/lib/samba/private • /var/lib/samba/sysvol</span>
               </div>
