@@ -146,6 +146,7 @@ export function AdPromotionWizardWindow({
       setStep('deployment');
       setDeploymentMode('new-forest');
       setNetbiosEdited(false);
+      setInstallDns(true);
       setShowScript(false);
       setPrereqs(null);
       setPrereqsError(null);
@@ -716,11 +717,25 @@ export function AdPromotionWizardWindow({
                     type="checkbox"
                     checked={installDns}
                     onChange={(e) => setInstallDns(e.target.checked)}
+                    style={{ width: '14px', height: '14px', accentColor: '#0078D4', margin: 0 }}
                   />
                   <span>{t('Domain Name System (DNS) server (Samba Internal DNS)', 'Servidor DNS (Samba Internal DNS)')}</span>
                 </label>
+                {!installDns && (
+                  <div style={{ fontSize: '11.5px', color: '#B45309', paddingLeft: '22px' }}>
+                    {t(
+                      'Warning: without Samba Internal DNS, Windows clients will not locate the AD DC unless an external DNS server with AD SRV records is configured.',
+                      'Atenção: sem o Samba Internal DNS, as estações Windows não localizarão o AD DC a menos que exista um servidor DNS externo configurado com os registros SRV do domínio.'
+                    )}
+                  </div>
+                )}
                 <label style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#4B5563' }}>
-                  <input type="checkbox" checked disabled />
+                  <input
+                    type="checkbox"
+                    checked
+                    disabled
+                    style={{ width: '14px', height: '14px', accentColor: '#0078D4', margin: 0 }}
+                  />
                   <span>{t('Global Catalog (GC)', 'Catálogo Global (GC)')}</span>
                 </label>
               </div>
