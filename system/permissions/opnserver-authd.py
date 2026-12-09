@@ -1998,6 +1998,13 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
         dn = str(req.get("dn", "")).strip()
         return _get_ad_objects(dn), None
 
+    if action == "create_ad_ou":
+        return _create_ad_ou(
+            str(req.get("name", "")),
+            str(req.get("parentDn", "")),
+            str(req.get("description", "")),
+        ), None
+
     return {"ok": False, "error": "Ação não suportada."}, None
 
 
@@ -2129,6 +2136,7 @@ def _get_ad_overview() -> dict[str, object]:
             "users": 5,
         }
         containers: list[dict[str, object]] = []
+        ou_nodes_by_dn: dict[str, dict[str, object]] = {}
         for entry in entries:
             dn = (entry.get("dn") or [""])[0].strip()
             if not dn or dn.lower() == base_dn.lower():
@@ -2148,8 +2156,43 @@ def _get_ad_overview() -> dict[str, object]:
                 kind = "ou"
             else:
                 kind = "container"
-            containers.append({"dn": dn, "name": name, "kind": kind})
+            node: dict[str, object] = {"dn": dn, "name": name, "kind": kind, "children": []}
+            containers.append(node)
+            if kind in ("ou", "dc"):
+                ou_nodes_by_dn[dn.lower()] = node
 
+        # Popula recursivamente OUs filhas (OU=... dentro de outra OU=...)
+        all_ous = _run_ldbsearch(
+            ["-b", base_dn, "-s", "sub", "(objectClass=organizationalUnit)", "dn", "ou", "name"]
+        )
+        for entry in all_ous:
+            dn = (entry.get("dn") or [""])[0].strip()
+            if not dn or dn.lower() == base_dn.lower() or dn.lower() in ou_nodes_by_dn:
+                continue
+            name = (
+                (entry.get("name") or [""])[0]
+                or (entry.get("ou") or [""])[0]
+                or dn.split(",", 1)[0]
+            ).strip()
+            ou_nodes_by_dn[dn.lower()] = {"dn": dn, "name": name, "kind": "ou", "children": []}
+
+        for dn_lower, node in ou_nodes_by_dn.items():
+            if "," not in dn_lower:
+                continue
+            parent_dn_lower = dn_lower.split(",", 1)[1].strip()
+            if parent_dn_lower != base_dn.lower() and parent_dn_lower in ou_nodes_by_dn:
+                parent_children = ou_nodes_by_dn[parent_dn_lower].get("children")
+                if isinstance(parent_children, list):
+                    parent_children.append(node)
+
+        def _sort_children(node_list: list[dict[str, object]]) -> None:
+            for n in node_list:
+                ch = n.get("children")
+                if isinstance(ch, list) and ch:
+                    ch.sort(key=lambda item: str(item.get("name", "")).lower())
+                    _sort_children(ch)
+
+        _sort_children(containers)
         containers.sort(key=lambda c: (priority_order.get(str(c["name"]).lower(), 50), str(c["name"]).lower()))
         return {
             "ok": True,
@@ -2250,6 +2293,55 @@ def _get_ad_objects(raw_dn: str) -> dict[str, object]:
 
         objects.sort(key=lambda o: (type_rank.get(str(o["type"]), 9), str(o["name"]).lower()))
         return {"ok": True, "objects": objects}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+_OU_INVALID_CHARS_RE = re.compile(r'[,=\\/"<>#;+\x00-\x1f]')
+
+
+def _create_ad_ou(raw_name: str, raw_parent_dn: str, raw_description: str = "") -> dict[str, object]:
+    """Cria uma Unidade Organizacional real no Samba 4 AD DC (apenas na raiz ou dentro de outra OU)."""
+    try:
+        _, _, base_dn = _get_ad_domain_info()
+        ou_name = raw_name.strip()
+        if not ou_name or len(ou_name) > 64:
+            return {"ok": False, "error": "Nome da Unidade Organizacional inválido (1 a 64 caracteres)."}
+        if _OU_INVALID_CHARS_RE.search(ou_name):
+            return {
+                "ok": False,
+                "error": "O nome da OU não pode conter os caracteres , = \\ / \" < > # ; +",
+            }
+
+        clean_parent = raw_parent_dn.strip()
+        if not clean_parent or clean_parent == "domain-root":
+            target_parent = base_dn
+        else:
+            if not clean_parent.upper().startswith("OU="):
+                return {
+                    "ok": False,
+                    "error": "Unidades Organizacionais só podem ser criadas na raiz da floresta ou dentro de outra OU (nunca em contêineres padrão como Users/Computers/Builtin).",
+                }
+            if not clean_parent.lower().endswith(f",{base_dn.lower()}"):
+                return {"ok": False, "error": "OU pai fora do domínio provisionado."}
+            target_parent = clean_parent
+
+        samba_tool_bin = _resolve_samba_tool()
+        if not samba_tool_bin:
+            return {"ok": False, "error": "Binário 'samba-tool' não encontrado no servidor."}
+
+        new_ou_dn = f"OU={ou_name},{target_parent}"
+        cmd = [samba_tool_bin, "ou", "create", new_ou_dn]
+        desc = raw_description.strip()
+        if desc:
+            cmd.append(f"--description={desc[:255]}")
+
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+        if res.returncode != 0:
+            err_msg = (res.stderr or res.stdout or "").strip()
+            return {"ok": False, "error": err_msg or f"samba-tool ou create falhou (código {res.returncode})."}
+
+        return {"ok": True, "dn": new_ou_dn, "name": ou_name}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 

@@ -6,6 +6,7 @@ import socket
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 
 from app.core.security import require_active_session
 from app.services.auth_service import AUTH_SOCKET_PATH
@@ -17,6 +18,12 @@ router = APIRouter(
 )
 
 logger = logging.getLogger(__name__)
+
+
+class CreateOuPayload(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    parentDn: str = Field(default="domain-root", max_length=512)
+    description: str = Field(default="", max_length=255)
 
 
 def _call_authd(payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str, Any]:
@@ -110,4 +117,40 @@ def get_ad_objects(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro interno ao listar objetos do Active Directory: {exc}",
+        ) from exc
+
+
+@router.post("/ou")
+def create_ad_ou(payload: CreateOuPayload) -> dict[str, Any]:
+    """Cria uma Unidade Organizacional real na raiz do domínio ou dentro de outra OU."""
+    try:
+        res = _call_authd(
+            {
+                "action": "create_ad_ou",
+                "name": payload.name,
+                "parentDn": payload.parentDn,
+                "description": payload.description,
+            }
+        )
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(
+                    res.get("error")
+                    or res.get("detail")
+                    or "Não foi possível criar a Unidade Organizacional."
+                ),
+            )
+        return {
+            "ok": True,
+            "dn": str(res.get("dn") or ""),
+            "name": str(res.get("name") or payload.name),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em POST /api/ad/ou")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao criar Unidade Organizacional: {exc}",
         ) from exc

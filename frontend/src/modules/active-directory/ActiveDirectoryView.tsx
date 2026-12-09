@@ -39,6 +39,7 @@ import {
   Search20Regular,
 } from '@fluentui/react-icons';
 import {
+  createAdOu,
   fetchAdObjects,
   fetchAdOverview,
   type AdContainerNode,
@@ -345,6 +346,56 @@ export function ActiveDirectoryView() {
   const [createDialog, setCreateDialog] = useState<
     'user' | 'group' | 'ou' | null
   >(null);
+  const [expandedOus, setExpandedOus] = useState<Record<string, boolean>>({});
+  const [treeContextMenu, setTreeContextMenu] = useState<{
+    x: number;
+    y: number;
+    dn: string;
+    label: string;
+  } | null>(null);
+  const [ouParentDn, setOuParentDn] = useState<string>('domain-root');
+  const [ouParentLabel, setOuParentLabel] = useState<string>('');
+  const [ouName, setOuName] = useState<string>('');
+  const [ouDescription, setOuDescription] = useState<string>('');
+  const [ouSubmitting, setOuSubmitting] = useState<boolean>(false);
+  const [ouError, setOuError] = useState<string | null>(null);
+
+  function isOuCreatableDn(dn: string): boolean {
+    if (!dn) return false;
+    return dn === 'domain-root' || dn.toUpperCase().startsWith('OU=');
+  }
+
+  function formatDnBreadcrumb(dn: string): string {
+    if (!dn || dn === 'domain-root') return domainName || 'domain';
+    const ouParts = dn
+      .split(',')
+      .filter((p) => p.trim().toUpperCase().startsWith('OU='))
+      .map((p) => p.split('=', 2)[1]?.trim() ?? '')
+      .filter(Boolean)
+      .reverse();
+    return ouParts.length > 0 ? `${domainName}/${ouParts.join('/')}` : domainName;
+  }
+
+  function openCreateOuDialog(parentDn: string, label?: string) {
+    if (!isOuCreatableDn(parentDn)) return;
+    setTreeContextMenu(null);
+    setOuParentDn(parentDn);
+    setOuParentLabel(label || formatDnBreadcrumb(parentDn));
+    setOuName('');
+    setOuDescription('');
+    setOuError(null);
+    setCreateDialog('ou');
+  }
+
+  function nodeExistsInTree(list: AdContainerNode[], dn: string): boolean {
+    for (const item of list) {
+      if (item.dn === dn) return true;
+      if (item.children && item.children.length > 0 && nodeExistsInTree(item.children, dn)) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -353,7 +404,7 @@ export function ActiveDirectoryView() {
       setDomainName(overview.domainName);
       setContainers(overview.containers);
       setSelectedNodeDn((prev) => {
-        if (prev && (prev === 'domain-root' || prev === 'savestates' || overview.containers.some((c) => c.dn === prev))) {
+        if (prev && (prev === 'domain-root' || prev === 'savestates' || nodeExistsInTree(overview.containers, prev))) {
           return prev;
         }
         const usersNode = overview.containers.find((c) => c.name.toLowerCase() === 'users');
@@ -414,6 +465,47 @@ export function ActiveDirectoryView() {
   useEffect(() => {
     void loadNodeObjects(selectedNodeDn);
   }, [selectedNodeDn, loadNodeObjects]);
+
+  useEffect(() => {
+    if (!treeContextMenu) return;
+    const closeMenu = () => setTreeContextMenu(null);
+    window.addEventListener('click', closeMenu);
+    return () => window.removeEventListener('click', closeMenu);
+  }, [treeContextMenu]);
+
+  async function handleCreateOuSubmit() {
+    const trimmed = ouName.trim();
+    if (!trimmed || ouSubmitting) return;
+    setOuSubmitting(true);
+    setOuError(null);
+    try {
+      const res = await createAdOu({
+        name: trimmed,
+        parentDn: ouParentDn,
+        description: ouDescription.trim(),
+      });
+      if (ouParentDn !== 'domain-root') {
+        setExpandedOus((prev) => ({ ...prev, [ouParentDn]: true }));
+      } else {
+        setDomainExpanded(true);
+      }
+      setCreateDialog(null);
+      await loadOverview();
+      if (res.dn) {
+        setSelectedNodeDn(res.dn);
+      } else {
+        await loadNodeObjects(ouParentDn);
+      }
+    } catch (err) {
+      setOuError(
+        err instanceof Error
+          ? err.message
+          : t('Could not create Organizational Unit.', 'Não foi possível criar a Unidade Organizacional.')
+      );
+    } finally {
+      setOuSubmitting(false);
+    }
+  }
 
   useEffect(() => {
     if (!resizing) {
@@ -623,10 +715,18 @@ export function ActiveDirectoryView() {
           size="small"
           appearance="subtle"
           className={styles.toolbarBtn}
-          icon={<FolderAdd20Regular style={{ color: '#CA8A04' }} />}
-          title={t('Create a new Organizational Unit', 'Criar nova Unidade Organizacional')}
+          icon={<FolderAdd20Regular style={{ color: isOuCreatableDn(selectedNodeDn) ? '#CA8A04' : '#9CA3AF' }} />}
+          title={
+            isOuCreatableDn(selectedNodeDn)
+              ? t('Create a new Organizational Unit', 'Criar nova Unidade Organizacional')
+              : t(
+                  'OUs can only be created at the forest root or inside another OU',
+                  'OUs só podem ser criadas na raiz da floresta ou dentro de outra OU'
+                )
+          }
           aria-label={t('New OU', 'Nova OU')}
-          onClick={() => setCreateDialog('ou')}
+          disabled={!isOuCreatableDn(selectedNodeDn)}
+          onClick={() => openCreateOuDialog(selectedNodeDn)}
         />
         <Button
           size="small"
@@ -696,6 +796,17 @@ export function ActiveDirectoryView() {
                     setDomainExpanded((prev) => !prev);
                     setSelectedNodeDn('domain-root');
                   }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setSelectedNodeDn('domain-root');
+                    setTreeContextMenu({
+                      x: event.clientX,
+                      y: event.clientY,
+                      dn: 'domain-root',
+                      label: domainName,
+                    });
+                  }}
                 >
                   {domainExpanded ? (
                     <ChevronDown16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
@@ -708,20 +819,61 @@ export function ActiveDirectoryView() {
               )}
 
               {domainExpanded &&
-                containers.map((node) => (
-                  <button
-                    key={node.dn}
-                    type="button"
-                    className={`${styles.treeRow} ${styles.treeSubChildRow} ${
-                      selectedNodeDn === node.dn ? styles.treeRowSelected : ''
-                    }`}
-                    onClick={() => setSelectedNodeDn(node.dn)}
-                  >
-                    <ChevronRight16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
-                    <MmcFolderIcon isOu={node.kind === 'dc' || node.dn.startsWith('OU=')} />
-                    <span>{node.name}</span>
-                  </button>
-                ))}
+                (() => {
+                  const renderContainerNode = (node: AdContainerNode, depth: number) => {
+                    const isOu = node.kind === 'dc' || node.dn.toUpperCase().startsWith('OU=');
+                    const hasChildren = Boolean(node.children && node.children.length > 0);
+                    const isExpanded = Boolean(expandedOus[node.dn]);
+                    return (
+                      <div key={node.dn}>
+                        <button
+                          type="button"
+                          className={`${styles.treeRow} ${
+                            selectedNodeDn === node.dn ? styles.treeRowSelected : ''
+                          }`}
+                          style={{ paddingLeft: `${36 + depth * 16}px` }}
+                          onClick={() => {
+                            setSelectedNodeDn(node.dn);
+                            if (hasChildren) {
+                              setExpandedOus((prev) => ({
+                                ...prev,
+                                [node.dn]: !prev[node.dn],
+                              }));
+                            }
+                          }}
+                          onContextMenu={(event) => {
+                            if (!isOu) return;
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setSelectedNodeDn(node.dn);
+                            setTreeContextMenu({
+                              x: event.clientX,
+                              y: event.clientY,
+                              dn: node.dn,
+                              label: formatDnBreadcrumb(node.dn),
+                            });
+                          }}
+                        >
+                          {hasChildren ? (
+                            isExpanded ? (
+                              <ChevronDown16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
+                            ) : (
+                              <ChevronRight16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
+                            )
+                          ) : (
+                            <span style={{ width: '16px', flexShrink: 0 }} />
+                          )}
+                          <MmcFolderIcon isOu={isOu} />
+                          <span>{node.name}</span>
+                        </button>
+                        {hasChildren &&
+                          isExpanded &&
+                          node.children!.map((child) => renderContainerNode(child, depth + 1))}
+                      </div>
+                    );
+                  };
+                  return containers.map((node) => renderContainerNode(node, 0));
+                })()}
             </aside>
 
             <div
@@ -789,6 +941,16 @@ export function ActiveDirectoryView() {
                   <tr
                     key={obj.dn}
                     onClick={() => setSelectedObjectDn(obj.dn)}
+                    onDoubleClick={() => {
+                      if (obj.type === 'Unidade Organizacional' || obj.type === 'Contêiner') {
+                        if (selectedNodeDn !== 'domain-root') {
+                          setExpandedOus((prev) => ({ ...prev, [selectedNodeDn]: true }));
+                        } else {
+                          setDomainExpanded(true);
+                        }
+                        setSelectedNodeDn(obj.dn);
+                      }
+                    }}
                     className={`${styles.mmcTr} ${
                       selectedObjectDn === obj.dn ? styles.mmcTrSelected : ''
                     }`}
@@ -860,10 +1022,50 @@ export function ActiveDirectoryView() {
         <Text size={100}>Samba 4 AD DC • {selectedNodeDn}</Text>
       </div>
 
+      {treeContextMenu && (
+        <div
+          onClick={(event) => event.stopPropagation()}
+          style={{
+            position: 'fixed',
+            left: `${treeContextMenu.x}px`,
+            top: `${treeContextMenu.y}px`,
+            minWidth: '220px',
+            backgroundColor: '#FFFFFF',
+            border: '1px solid #D1D5DB',
+            boxShadow: '0 8px 20px rgba(0,0,0,0.18)',
+            padding: '4px',
+            zIndex: 2500,
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => openCreateOuDialog(treeContextMenu.dn, treeContextMenu.label)}
+            style={{
+              width: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '6px 10px',
+              border: 'none',
+              backgroundColor: 'transparent',
+              cursor: 'pointer',
+              fontSize: '12px',
+              color: '#111827',
+              textAlign: 'left',
+            }}
+          >
+            <FolderAdd20Regular style={{ color: '#CA8A04', flexShrink: 0 }} />
+            <span>
+              {t('New Organizational Unit...', 'Nova Unidade Organizacional...')}
+            </span>
+          </button>
+        </div>
+      )}
+
       <Dialog
         open={createDialog !== null}
         onOpenChange={(_, data) => {
-          if (!data.open) {
+          if (!data.open && !ouSubmitting) {
             setCreateDialog(null);
           }
         }}
@@ -876,21 +1078,83 @@ export function ActiveDirectoryView() {
               {createDialog === 'group' &&
                 t('New Security Group', 'Novo Grupo de Segurança')}
               {createDialog === 'ou' &&
-                t('New Organizational Unit (OU)', 'Nova Unidade Organizacional (OU)')}
+                t('New Object - Organizational Unit', 'Novo Objeto - Unidade Organizacional')}
             </DialogTitle>
             <DialogContent>
-              {t(
-                'Form ready to submit to the FastAPI backend (`/api/ad/`), integrating directly with Samba 4 AD DC.',
-                'Formulário pronto para envio ao backend FastAPI (`/api/ad/`), integrando diretamente com o Samba 4 AD DC.'
+              {createDialog === 'ou' ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '4px' }}>
+                  <div style={{ fontSize: '12px', color: '#4B5563' }}>
+                    {t('Create in:', 'Criar em:')}{' '}
+                    <strong style={{ color: '#111827' }}>{ouParentLabel}</strong>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <label style={{ fontSize: '12px', fontWeight: 500, color: '#111827' }}>
+                      {t('Name:', 'Nome:')}
+                    </label>
+                    <Input
+                      size="small"
+                      value={ouName}
+                      onChange={(_, d) => setOuName(d.value)}
+                      placeholder={t('e.g. TI, Financeiro, Servidores', 'ex.: TI, Financeiro, Servidores')}
+                      autoFocus
+                      disabled={ouSubmitting}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && ouName.trim()) {
+                          void handleCreateOuSubmit();
+                        }
+                      }}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <label style={{ fontSize: '12px', fontWeight: 500, color: '#111827' }}>
+                      {t('Description (optional):', 'Descrição (opcional):')}
+                    </label>
+                    <Input
+                      size="small"
+                      value={ouDescription}
+                      onChange={(_, d) => setOuDescription(d.value)}
+                      disabled={ouSubmitting}
+                    />
+                  </div>
+                  {ouError && (
+                    <MessageBar intent="error">
+                      <MessageBarBody>{ouError}</MessageBarBody>
+                    </MessageBar>
+                  )}
+                </div>
+              ) : (
+                t(
+                  'Form ready to submit to the FastAPI backend (`/api/ad/`), integrating directly with Samba 4 AD DC.',
+                  'Formulário pronto para envio ao backend FastAPI (`/api/ad/`), integrando diretamente com o Samba 4 AD DC.'
+                )
               )}
             </DialogContent>
             <DialogActions>
-              <Button
-                appearance="secondary"
-                onClick={() => setCreateDialog(null)}
-              >
-                {t('Close', 'Fechar')}
-              </Button>
+              {createDialog === 'ou' ? (
+                <>
+                  <Button
+                    appearance="secondary"
+                    disabled={ouSubmitting}
+                    onClick={() => setCreateDialog(null)}
+                  >
+                    {t('Cancel', 'Cancelar')}
+                  </Button>
+                  <Button
+                    appearance="primary"
+                    disabled={!ouName.trim() || ouSubmitting}
+                    onClick={() => void handleCreateOuSubmit()}
+                  >
+                    {ouSubmitting ? t('Creating...', 'Criando...') : t('OK', 'Criar')}
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  appearance="secondary"
+                  onClick={() => setCreateDialog(null)}
+                >
+                  {t('Close', 'Fechar')}
+                </Button>
+              )}
             </DialogActions>
           </DialogBody>
         </DialogSurface>
