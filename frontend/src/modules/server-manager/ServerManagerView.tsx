@@ -399,6 +399,12 @@ export function ServerManagerView({
     void loadRolesState();
   }, [loadOverview, loadRolesState]);
 
+  useEffect(() => {
+    if (addRolesOpen || adPromoteOpen) {
+      void loadOverview();
+    }
+  }, [addRolesOpen, adPromoteOpen, loadOverview]);
+
   function findServiceStatus(keyword: string): ServiceHealthState {
     const found = (data?.services ?? []).find(
       (svc) =>
@@ -413,6 +419,10 @@ export function ServerManagerView({
     (s) => s.status === 'Ativo'
   ).length;
   const adPendingPromotion = adRequiresPromotion || (adRoleInstalled && !adPromoted);
+  const primaryIp =
+    data?.interfaces?.find(
+      (iface) => iface.ipAddress && !iface.ipAddress.startsWith('127.') && iface.ipAddress !== '—'
+    )?.ipAddress ?? 'Local';
 
   return (
     <div className={styles.root}>
@@ -1176,6 +1186,7 @@ export function ServerManagerView({
       <AddRolesWizardWindow
         open={addRolesOpen}
         hostname={data?.hostname ?? 'SRV-OPNSERVER'}
+        ipAddress={primaryIp}
         canPromoteAd={adPendingPromotion}
         onRolesUpdated={() => {
           void loadRolesState();

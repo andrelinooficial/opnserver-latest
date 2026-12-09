@@ -90,8 +90,16 @@ def get_os_version() -> str:
 
 
 def get_hostname_and_fqdn() -> tuple[str, str]:
-    """Retorna hostname e FQDN do servidor."""
-    hostname = socket.gethostname()
+    """Retorna hostname e FQDN atuais do servidor."""
+    hostname = ""
+    etc_hostname = Path("/etc/hostname")
+    if etc_hostname.is_file():
+        try:
+            hostname = etc_hostname.read_text(encoding="utf-8", errors="ignore").strip().splitlines()[0].strip()
+        except Exception:
+            hostname = ""
+    if not hostname:
+        hostname = socket.gethostname()
     fqdn = socket.getfqdn() or hostname
     return hostname, fqdn
 
