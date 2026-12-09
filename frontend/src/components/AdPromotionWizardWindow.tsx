@@ -1139,6 +1139,10 @@ export function AdPromotionWizardWindow({
                       padding: '8px 10px',
                       color: '#991B1B',
                       fontSize: '12px',
+                      maxHeight: '140px',
+                      overflowY: 'auto',
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
                     }}
                   >
                     {promoteError}

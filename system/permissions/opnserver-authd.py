@@ -1802,8 +1802,34 @@ def _run_promote_ad_job(
         )
         for line in (prov.stdout or "").splitlines():
             _append_promote_log(job_id, line)
+        for line in (prov.stderr or "").splitlines():
+            _append_promote_log(job_id, line)
         if prov.returncode != 0:
-            err_out = (prov.stderr or prov.stdout or "").strip()
+            # Limpa artefatos parciais de provisionamento para permitir nova tentativa limpa pela UI
+            for partial_file in ("sam.ldb", "secrets.ldb", "share.ldb", "privilege.ldb", "idmap.ldb"):
+                p_path = Path("/var/lib/samba/private") / partial_file
+                if p_path.exists():
+                    try:
+                        p_path.unlink()
+                    except OSError:
+                        pass
+            sam_d = Path("/var/lib/samba/private/sam.ldb.d")
+            if sam_d.is_dir():
+                shutil.rmtree(sam_d, ignore_errors=True)
+
+            combined_lines = [
+                ln.strip()
+                for ln in ((prov.stderr or "") + "\n" + (prov.stdout or "")).splitlines()
+                if ln.strip()
+            ]
+            error_lines = [
+                ln
+                for ln in combined_lines
+                if "ERROR" in ln or "Exception" in ln or "ProvisioningError" in ln
+            ]
+            tail_lines = combined_lines[-12:]
+            summary_lines = error_lines if error_lines else tail_lines
+            err_out = "\n".join(summary_lines)
             raise RuntimeError(err_out or f"samba-tool domain provision falhou (código {prov.returncode}).")
 
         _append_promote_log(job_id, "Configurando /etc/krb5.conf e /etc/resolv.conf...", 75, "krb5-dns")
