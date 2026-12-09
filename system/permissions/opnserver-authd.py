@@ -288,6 +288,52 @@ def _read_samba_realm() -> str:
     return ""
 
 
+def _detect_primary_global_ipv4() -> str | None:
+    """Detecta o IPv4 global principal do servidor (preferindo rota padrão, depois interfaces globais)."""
+    try:
+        route_res = subprocess.run(
+            ["ip", "-4", "route", "get", "1.1.1.1"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        tokens = route_res.stdout.split()
+        if "src" in tokens:
+            idx = tokens.index("src")
+            if idx + 1 < len(tokens):
+                cand = tokens[idx + 1].strip()
+                addr = ipaddress.IPv4Address(cand)
+                if not addr.is_loopback:
+                    return cand
+    except Exception:
+        pass
+
+    try:
+        ip_res = subprocess.run(
+            ["ip", "-4", "-o", "addr", "show", "scope", "global"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        for line in ip_res.stdout.splitlines():
+            parts = line.split()
+            if "inet" in parts:
+                idx = parts.index("inet")
+                if idx + 1 < len(parts):
+                    cand = parts[idx + 1].split("/")[0].strip()
+                    try:
+                        addr = ipaddress.IPv4Address(cand)
+                        if not addr.is_loopback:
+                            return cand
+                    except ValueError:
+                        continue
+    except Exception:
+        pass
+    return None
+
+
 def _read_existing_managed_static_ip() -> str | None:
     """Retorna o IPv4 estático atualmente registrado na linha gerenciada de /etc/hosts."""
     hosts_path = Path("/etc/hosts")
@@ -368,7 +414,7 @@ def _set_system_hostname(new_hostname: str) -> tuple[bool, str]:
         Path("/etc/hostname").write_text(f"{cleaned}\n", encoding="utf-8")
         subprocess.run(["hostname", cleaned], check=False, timeout=5)
 
-    current_static_ip = _read_existing_managed_static_ip()
+    current_static_ip = _read_existing_managed_static_ip() or _detect_primary_global_ipv4()
     _sync_etc_hosts(cleaned, current_static_ip)
 
     return True, f"Hostname alterado para '{cleaned}'."
@@ -1603,24 +1649,7 @@ def _check_ad_prereqs() -> dict[str, object]:
         }
     )
 
-    primary_ip = ""
-    try:
-        ip_res = subprocess.run(
-            ["ip", "-4", "-o", "addr", "show", "scope", "global"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            check=False,
-        )
-        for line in ip_res.stdout.splitlines():
-            parts = line.split()
-            if "inet" in parts:
-                idx = parts.index("inet")
-                if idx + 1 < len(parts):
-                    primary_ip = parts[idx + 1].split("/")[0]
-                    break
-    except Exception:
-        pass
+    primary_ip = _detect_primary_global_ipv4() or ""
     checks.append(
         {
             "id": "ipv4",
