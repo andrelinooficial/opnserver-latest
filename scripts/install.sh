@@ -436,7 +436,7 @@ EOF
 step_4_configure_network() {
     if command -v ufw >/dev/null 2>&1; then
         if ufw status | grep -q "Status: active"; then
-            log "UFW ativo. Liberando porta ${HTTPS_PORT}/tcp (HTTPS) para acesso ao painel..."
+            log "UFW ativo. Aplicando regras mínimas de menor privilégio..."
             ufw allow "${HTTPS_PORT}/tcp" comment "OPNServer HTTPS Web Panel" >/dev/null
 
             log "Restringindo porta ${LISTEN_PORT}/tcp (API FastAPI) exclusivamente ao loopback interno..."
@@ -444,6 +444,63 @@ step_4_configure_network() {
             if ufw status numbered | grep -qE "\b${LISTEN_PORT}/tcp\b.*ALLOW IN" && ! ufw status | grep -qE "${LISTEN_PORT}/tcp.*on lo"; then
                 warn "Verifique as regras do UFW para garantir que a porta ${LISTEN_PORT} não esteja exposta externamente."
             fi
+
+            # Detecta interface e sub-rede LAN para restringir portas AD/DNS/SMB/DHCP apenas à rede local
+            local primary_iface=""
+            local iface_cidr=""
+            local lan_cidr=""
+            primary_iface="$(ip -4 route show default 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+            if [[ -n "${primary_iface}" ]]; then
+                iface_cidr="$(ip -4 -o addr show dev "${primary_iface}" scope global 2>/dev/null | awk '{print $4; exit}')"
+            fi
+            if [[ -n "${iface_cidr}" ]] && command -v python3 >/dev/null 2>&1; then
+                lan_cidr="$(python3 -c "import ipaddress, sys; print(ipaddress.ip_interface(sys.argv[1]).network)" "${iface_cidr}" 2>/dev/null || true)"
+            fi
+
+            local allowed_nets=()
+            if [[ -n "${lan_cidr}" ]]; then
+                allowed_nets=("${lan_cidr}")
+            else
+                allowed_nets=("10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16")
+            fi
+
+            local ad_ports=(
+                "53/tcp:OPNServer Samba DNS TCP"
+                "53/udp:OPNServer Samba DNS UDP"
+                "88/tcp:OPNServer Kerberos TCP"
+                "88/udp:OPNServer Kerberos UDP"
+                "123/udp:OPNServer NTP/W32Time"
+                "135/tcp:OPNServer RPC Endpoint Mapper"
+                "137/udp:OPNServer NetBIOS Name"
+                "138/udp:OPNServer NetBIOS Datagram"
+                "139/tcp:OPNServer NetBIOS Session"
+                "389/tcp:OPNServer LDAP TCP"
+                "389/udp:OPNServer CLDAP UDP"
+                "445/tcp:OPNServer SMB/CIFS"
+                "464/tcp:OPNServer Kerberos kpasswd TCP"
+                "464/udp:OPNServer Kerberos kpasswd UDP"
+                "636/tcp:OPNServer LDAPS"
+                "3268/tcp:OPNServer Global Catalog"
+                "3269/tcp:OPNServer Global Catalog SSL"
+                "49152:65535/tcp:OPNServer AD RPC Dynamic"
+                "67/udp:OPNServer Kea DHCPv4"
+            )
+
+            log "Liberando portas necessárias do AD DC/DNS/SMB/DHCP apenas para sub-rede local (${allowed_nets[*]})..."
+            local net_cidr entry spec proto port comment
+            for net_cidr in "${allowed_nets[@]}"; do
+                for entry in "${ad_ports[@]}"; do
+                    spec="${entry%%:*}"
+                    comment="${entry#*:}"
+                    port="${spec%/*}"
+                    proto="${spec#*/}"
+                    if [[ -n "${primary_iface}" && -n "${lan_cidr}" ]]; then
+                        ufw allow in on "${primary_iface}" from "${net_cidr}" to any port "${port}" proto "${proto}" comment "${comment}" >/dev/null
+                    else
+                        ufw allow from "${net_cidr}" to any port "${port}" proto "${proto}" comment "${comment}" >/dev/null
+                    fi
+                done
+            done
         else
             log "UFW instalado, porém inativo. Regra aplicada apenas quando ativado; porta ${LISTEN_PORT} vinculada a ${LISTEN_HOST}."
         fi
