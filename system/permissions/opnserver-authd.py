@@ -2005,6 +2005,12 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
             str(req.get("description", "")),
         ), None
 
+    if action == "delete_ad_ou":
+        return _delete_ad_ou(
+            str(req.get("dn", "")),
+            bool(req.get("forceSubtree", True)),
+        ), None
+
     return {"ok": False, "error": "Ação não suportada."}, None
 
 
@@ -2342,6 +2348,72 @@ def _create_ad_ou(raw_name: str, raw_parent_dn: str, raw_description: str = "") 
             return {"ok": False, "error": err_msg or f"samba-tool ou create falhou (código {res.returncode})."}
 
         return {"ok": True, "dn": new_ou_dn, "name": ou_name}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _delete_ad_ou(raw_dn: str, force_subtree: bool = True) -> dict[str, object]:
+    """Exclui uma OU real no Samba 4 AD DC (inclusive com sub-OUs e objetos internos)."""
+    try:
+        _, _, base_dn = _get_ad_domain_info()
+        clean_dn = raw_dn.strip()
+        if not clean_dn.upper().startswith("OU=") or not clean_dn.lower().endswith(f",{base_dn.lower()}"):
+            return {
+                "ok": False,
+                "error": "Apenas Unidades Organizacionais (OU=...) dentro do domínio provisionado podem ser excluídas.",
+            }
+
+        if clean_dn.lower() == f"ou=domain controllers,{base_dn.lower()}":
+            return {
+                "ok": False,
+                "error": "A OU crítica 'Domain Controllers' não pode ser excluída.",
+            }
+
+        existing = _run_ldbsearch(["-b", clean_dn, "-s", "base", "(objectClass=organizationalUnit)", "dn"])
+        if not existing:
+            return {"ok": False, "error": "Unidade Organizacional não encontrada no Samba 4 AD DC."}
+
+        samba_tool_bin = _resolve_samba_tool()
+        if samba_tool_bin:
+            cmd = [samba_tool_bin, "ou", "delete", clean_dn]
+            if force_subtree:
+                cmd.append("--force-subtree-delete")
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+            if res.returncode == 0:
+                return {"ok": True, "deletedDn": clean_dn}
+            # Se --force-subtree-delete não for suportado ou falhar por filhos, faz fallback bottom-up com ldbdel
+            err_text = (res.stderr or res.stdout or "").strip()
+            if not force_subtree:
+                return {"ok": False, "error": err_text or f"samba-tool ou delete falhou (código {res.returncode})."}
+
+        ldbdel_bin = shutil.which("ldbdel") or "/usr/bin/ldbdel"
+        if not Path(ldbdel_bin).is_file():
+            return {"ok": False, "error": "Utilitário 'ldbdel' não encontrado para remoção recursiva da OU."}
+
+        descendants = _run_ldbsearch(["-b", clean_dn, "-s", "sub", "(objectClass=*)", "dn"])
+        dns_to_delete = [
+            (entry.get("dn") or [""])[0].strip()
+            for entry in descendants
+            if (entry.get("dn") or [""])[0].strip()
+        ]
+        # Ordena do mais profundo para a raiz da OU para remover filhos antes dos pais
+        dns_to_delete.sort(key=lambda d: len(d.split(",")), reverse=True)
+        for target_dn in dns_to_delete:
+            del_res = subprocess.run(
+                [ldbdel_bin, "-H", "/var/lib/samba/private/sam.ldb", target_dn],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if del_res.returncode != 0:
+                err_out = (del_res.stderr or del_res.stdout or "").strip()
+                return {
+                    "ok": False,
+                    "error": err_out or f"Falha ao remover objeto '{target_dn}' durante exclusão da OU.",
+                }
+
+        return {"ok": True, "deletedDn": clean_dn}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 

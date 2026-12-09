@@ -11,6 +11,7 @@ export interface AdContainerNode {
   dn: string;
   name: string;
   kind: 'domain' | 'ou' | 'container' | 'builtin' | 'dc';
+  protected?: boolean;
   children?: AdContainerNode[];
 }
 
@@ -20,6 +21,7 @@ export interface AdDirectoryObject {
   type: AdObjectType;
   description: string;
   enabled?: boolean;
+  protected?: boolean;
 }
 
 export interface AdOverviewResponse {
@@ -41,7 +43,7 @@ export function fetchAdObjects(containerDn: string) {
 export interface CreateAdOuPayload {
   name: string;
   parentDn: string;
-  description?: string;
+  protectFromDeletion?: boolean;
 }
 
 export interface CreateAdOuResponse {
@@ -54,5 +56,22 @@ export function createAdOu(payload: CreateAdOuPayload) {
   return apiRequest<CreateAdOuResponse>('/ad/ou', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export function setAdOuProtection(dn: string, protectedFlag: boolean) {
+  return apiRequest<{ ok: boolean; dn: string; protected: boolean }>(
+    '/ad/ou/protection',
+    {
+      method: 'PATCH',
+      body: JSON.stringify({ dn, protected: protectedFlag }),
+    }
+  );
+}
+
+export function deleteAdOu(dn: string, forceSubtree = true) {
+  return apiRequest<{ ok: boolean; deletedDn: string }>('/ad/ou', {
+    method: 'DELETE',
+    body: JSON.stringify({ dn, forceSubtree }),
   });
 }

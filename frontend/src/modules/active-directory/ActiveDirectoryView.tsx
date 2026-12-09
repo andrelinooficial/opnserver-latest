@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Dialog,
@@ -32,6 +32,7 @@ import {
   Filter20Regular,
   FolderAdd20Regular,
   KeyReset20Regular,
+  LockClosed16Regular,
   PanelLeft20Regular,
   PeopleAdd20Regular,
   PersonAdd20Regular,
@@ -40,8 +41,10 @@ import {
 } from '@fluentui/react-icons';
 import {
   createAdOu,
+  deleteAdOu,
   fetchAdObjects,
   fetchAdOverview,
+  setAdOuProtection,
   type AdContainerNode,
   type AdDirectoryObject,
   type AdObjectType,
@@ -151,6 +154,20 @@ const useStyles = makeStyles({
   },
   treeSubChildRow: {
     paddingLeft: '36px',
+  },
+  contextMenuItem: {
+    width: '100%',
+    display: 'block',
+    padding: '6px 14px',
+    border: 'none',
+    backgroundColor: 'transparent',
+    cursor: 'pointer',
+    fontSize: '12px',
+    color: '#111827',
+    textAlign: 'left',
+    ':hover': {
+      backgroundColor: '#F3F4F6',
+    },
   },
   listPane: {
     flex: 1,
@@ -353,16 +370,73 @@ export function ActiveDirectoryView() {
     dn: string;
     label: string;
   } | null>(null);
+  const treeMenuRef = useRef<HTMLDivElement | null>(null);
   const [ouParentDn, setOuParentDn] = useState<string>('domain-root');
   const [ouParentLabel, setOuParentLabel] = useState<string>('');
   const [ouName, setOuName] = useState<string>('');
-  const [ouDescription, setOuDescription] = useState<string>('');
+  const [ouProtectDeletion, setOuProtectDeletion] = useState<boolean>(true);
   const [ouSubmitting, setOuSubmitting] = useState<boolean>(false);
   const [ouError, setOuError] = useState<string | null>(null);
+  const [deleteOuTarget, setDeleteOuTarget] = useState<{
+    dn: string;
+    name: string;
+    protected: boolean;
+    hasProtectedChild: boolean;
+    hasChildren: boolean;
+  } | null>(null);
+  const [deleteOuSubmitting, setDeleteOuSubmitting] = useState<boolean>(false);
+  const [deleteOuError, setDeleteOuError] = useState<string | null>(null);
 
   function isOuCreatableDn(dn: string): boolean {
     if (!dn) return false;
     return dn === 'domain-root' || dn.toUpperCase().startsWith('OU=');
+  }
+
+  function isDeletableOuDn(dn: string): boolean {
+    if (!dn) return false;
+    const upper = dn.toUpperCase();
+    return upper.startsWith('OU=') && !upper.startsWith('OU=DOMAIN CONTROLLERS,');
+  }
+
+  function findNodeInTree(list: AdContainerNode[], dn: string): AdContainerNode | null {
+    for (const item of list) {
+      if (item.dn.toLowerCase() === dn.toLowerCase()) return item;
+      if (item.children && item.children.length > 0) {
+        const found = findNodeInTree(item.children, dn);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  function hasProtectedChildOu(node: AdContainerNode | null): boolean {
+    if (!node || !node.children) return false;
+    for (const child of node.children) {
+      if (child.protected || hasProtectedChildOu(child)) return true;
+    }
+    return false;
+  }
+
+  function openDeleteOuDialog(dn: string, fallbackName?: string) {
+    if (!isDeletableOuDn(dn)) return;
+    setTreeContextMenu(null);
+    const treeNode = findNodeInTree(containers, dn);
+    const listObj = objects.find((o) => o.dn.toLowerCase() === dn.toLowerCase());
+    const name =
+      treeNode?.name ||
+      listObj?.name ||
+      fallbackName ||
+      dn.split(',', 1)[0].replace(/^OU=/i, '');
+    const isProtected = Boolean(treeNode?.protected ?? listObj?.protected);
+    const hasChildren = Boolean(treeNode?.children && treeNode.children.length > 0);
+    setDeleteOuTarget({
+      dn,
+      name,
+      protected: isProtected,
+      hasProtectedChild: hasProtectedChildOu(treeNode),
+      hasChildren,
+    });
+    setDeleteOuError(null);
   }
 
   function formatDnBreadcrumb(dn: string): string {
@@ -382,7 +456,7 @@ export function ActiveDirectoryView() {
     setOuParentDn(parentDn);
     setOuParentLabel(label || formatDnBreadcrumb(parentDn));
     setOuName('');
-    setOuDescription('');
+    setOuProtectDeletion(true);
     setOuError(null);
     setCreateDialog('ou');
   }
@@ -468,9 +542,37 @@ export function ActiveDirectoryView() {
 
   useEffect(() => {
     if (!treeContextMenu) return;
-    const closeMenu = () => setTreeContextMenu(null);
-    window.addEventListener('click', closeMenu);
-    return () => window.removeEventListener('click', closeMenu);
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (treeMenuRef.current && target && treeMenuRef.current.contains(target)) {
+        return;
+      }
+      setTreeContextMenu(null);
+    };
+    const handleContextMenu = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (treeMenuRef.current && target && treeMenuRef.current.contains(target)) {
+        return;
+      }
+      setTreeContextMenu(null);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setTreeContextMenu(null);
+      }
+    };
+    const handleBlur = () => setTreeContextMenu(null);
+
+    window.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('contextmenu', handleContextMenu, true);
+    window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('blur', handleBlur);
+    return () => {
+      window.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('contextmenu', handleContextMenu, true);
+      window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('blur', handleBlur);
+    };
   }, [treeContextMenu]);
 
   async function handleCreateOuSubmit() {
@@ -482,7 +584,7 @@ export function ActiveDirectoryView() {
       const res = await createAdOu({
         name: trimmed,
         parentDn: ouParentDn,
-        description: ouDescription.trim(),
+        protectFromDeletion: ouProtectDeletion,
       });
       if (ouParentDn !== 'domain-root') {
         setExpandedOus((prev) => ({ ...prev, [ouParentDn]: true }));
@@ -504,6 +606,54 @@ export function ActiveDirectoryView() {
       );
     } finally {
       setOuSubmitting(false);
+    }
+  }
+
+  async function handleToggleOuProtection(dn: string, nextProtected: boolean) {
+    setTreeContextMenu(null);
+    try {
+      await setAdOuProtection(dn, nextProtected);
+      await loadOverview();
+      if (deleteOuTarget && deleteOuTarget.dn.toLowerCase() === dn.toLowerCase()) {
+        setDeleteOuTarget((prev) => (prev ? { ...prev, protected: nextProtected } : null));
+        setDeleteOuError(null);
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : t('Could not update OU protection.', 'Não foi possível atualizar a proteção da OU.');
+      if (deleteOuTarget) {
+        setDeleteOuError(msg);
+      } else {
+        setError(msg);
+      }
+    }
+  }
+
+  async function handleConfirmDeleteOu() {
+    if (!deleteOuTarget || deleteOuSubmitting) return;
+    setDeleteOuSubmitting(true);
+    setDeleteOuError(null);
+    try {
+      await deleteAdOu(deleteOuTarget.dn, true);
+      const deletedDn = deleteOuTarget.dn;
+      const parentDn = deletedDn.includes(',') ? deletedDn.split(',', 2)[1] : 'domain-root';
+      setDeleteOuTarget(null);
+      setSelectedObjectDn(null);
+      if (selectedNodeDn.toLowerCase() === deletedDn.toLowerCase()) {
+        setSelectedNodeDn(parentDn.toUpperCase().startsWith('OU=') ? parentDn : 'domain-root');
+      }
+      await loadOverview();
+      await loadNodeObjects(selectedNodeDn);
+    } catch (err) {
+      setDeleteOuError(
+        err instanceof Error
+          ? err.message
+          : t('Could not delete Organizational Unit.', 'Não foi possível excluir a Unidade Organizacional.')
+      );
+    } finally {
+      setDeleteOuSubmitting(false);
     }
   }
 
@@ -654,9 +804,21 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<Delete20Regular style={{ color: '#DC2626' }} />}
-          title={t('Delete selected object', 'Excluir objeto selecionado')}
+          title={t('Delete selected Organizational Unit', 'Excluir Unidade Organizacional selecionada')}
           aria-label={t('Delete', 'Excluir')}
-          disabled={!selectedObjectDn}
+          disabled={
+            !(
+              (selectedObjectDn && isDeletableOuDn(selectedObjectDn)) ||
+              isDeletableOuDn(selectedNodeDn)
+            )
+          }
+          onClick={() => {
+            const target =
+              selectedObjectDn && isDeletableOuDn(selectedObjectDn)
+                ? selectedObjectDn
+                : selectedNodeDn;
+            openDeleteOuDialog(target);
+          }}
         />
         <Button
           size="small"
@@ -865,6 +1027,12 @@ export function ActiveDirectoryView() {
                           )}
                           <MmcFolderIcon isOu={isOu} />
                           <span>{node.name}</span>
+                          {node.protected && (
+                            <LockClosed16Regular
+                              style={{ color: '#D97706', marginLeft: 'auto', flexShrink: 0 }}
+                              title={t('Protected against accidental deletion', 'Protegida contra exclusão acidental')}
+                            />
+                          )}
                         </button>
                         {hasChildren &&
                           isExpanded &&
@@ -888,7 +1056,20 @@ export function ActiveDirectoryView() {
           </>
         )}
 
-        <main className={styles.listPane}>
+        <main
+          className={styles.listPane}
+          onContextMenu={(event) => {
+            if (!isOuCreatableDn(selectedNodeDn)) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setTreeContextMenu({
+              x: event.clientX,
+              y: event.clientY,
+              dn: selectedNodeDn,
+              label: formatDnBreadcrumb(selectedNodeDn),
+            });
+          }}
+        >
           {searchOpen && (
             <div className={styles.filterBar}>
               <Input
@@ -941,6 +1122,18 @@ export function ActiveDirectoryView() {
                   <tr
                     key={obj.dn}
                     onClick={() => setSelectedObjectDn(obj.dn)}
+                    onContextMenu={(event) => {
+                      if (obj.type !== 'Unidade Organizacional') return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setSelectedObjectDn(obj.dn);
+                      setTreeContextMenu({
+                        x: event.clientX,
+                        y: event.clientY,
+                        dn: obj.dn,
+                        label: formatDnBreadcrumb(obj.dn),
+                      });
+                    }}
                     onDoubleClick={() => {
                       if (obj.type === 'Unidade Organizacional' || obj.type === 'Contêiner') {
                         if (selectedNodeDn !== 'domain-root') {
@@ -1022,45 +1215,256 @@ export function ActiveDirectoryView() {
         <Text size={100}>Samba 4 AD DC • {selectedNodeDn}</Text>
       </div>
 
-      {treeContextMenu && (
-        <div
-          onClick={(event) => event.stopPropagation()}
-          style={{
-            position: 'fixed',
-            left: `${treeContextMenu.x}px`,
-            top: `${treeContextMenu.y}px`,
-            minWidth: '220px',
-            backgroundColor: '#FFFFFF',
-            border: '1px solid #D1D5DB',
-            boxShadow: '0 8px 20px rgba(0,0,0,0.18)',
-            padding: '4px',
-            zIndex: 2500,
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => openCreateOuDialog(treeContextMenu.dn, treeContextMenu.label)}
+      {treeContextMenu && (() => {
+        const ctxNode = findNodeInTree(containers, treeContextMenu.dn);
+        const ctxListObj = objects.find((o) => o.dn.toLowerCase() === treeContextMenu.dn.toLowerCase());
+        const isOuNode = isDeletableOuDn(treeContextMenu.dn);
+        const isProtected = Boolean(ctxNode?.protected ?? ctxListObj?.protected);
+        return (
+          <div
+            ref={treeMenuRef}
+            onClick={(event) => event.stopPropagation()}
             style={{
-              width: '100%',
+              position: 'fixed',
+              left: `${treeContextMenu.x}px`,
+              top: `${treeContextMenu.y}px`,
+              minWidth: '220px',
+              backgroundColor: '#FFFFFF',
+              border: '1px solid #D1D5DB',
+              borderRadius: '2px',
+              boxShadow: '0 4px 12px rgba(0, 0, 0, 0.12)',
+              padding: '4px 0',
+              zIndex: 2500,
               display: 'flex',
-              alignItems: 'center',
-              gap: '8px',
-              padding: '6px 10px',
-              border: 'none',
-              backgroundColor: 'transparent',
-              cursor: 'pointer',
-              fontSize: '12px',
-              color: '#111827',
-              textAlign: 'left',
+              flexDirection: 'column',
             }}
           >
-            <FolderAdd20Regular style={{ color: '#CA8A04', flexShrink: 0 }} />
-            <span>
+            <button
+              type="button"
+              className={styles.contextMenuItem}
+              onClick={() => openCreateOuDialog(treeContextMenu.dn, treeContextMenu.label)}
+            >
               {t('New Organizational Unit...', 'Nova Unidade Organizacional...')}
-            </span>
-          </button>
-        </div>
-      )}
+            </button>
+
+            {isOuNode && (
+              <>
+                <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 0' }} />
+                <button
+                  type="button"
+                  className={styles.contextMenuItem}
+                  onClick={() => void handleToggleOuProtection(treeContextMenu.dn, !isProtected)}
+                >
+                  {isProtected
+                    ? t('Unprotect from accidental deletion', 'Desproteger contra exclusão acidental')
+                    : t('Protect from accidental deletion', 'Proteger contra exclusão acidental')}
+                </button>
+                <button
+                  type="button"
+                  className={styles.contextMenuItem}
+                  onClick={() => openDeleteOuDialog(treeContextMenu.dn)}
+                >
+                  {t('Delete Organizational Unit...', 'Excluir Unidade Organizacional...')}
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Janela de confirmação sobria para exclusão irreversível de OU */}
+      <Dialog
+        open={deleteOuTarget !== null}
+        onOpenChange={(_, data) => {
+          if (!data.open && !deleteOuSubmitting) {
+            setDeleteOuTarget(null);
+          }
+        }}
+      >
+        <DialogSurface
+          onClick={(event) => event.stopPropagation()}
+          style={{
+            width: '420px',
+            maxWidth: '94vw',
+            padding: 0,
+            borderRadius: 0,
+            border: '1px solid #9CA3AF',
+            backgroundColor: '#F0F0F0',
+            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.2)',
+            overflow: 'hidden',
+          }}
+        >
+          {deleteOuTarget && (
+            <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+              <div
+                style={{
+                  height: '30px',
+                  backgroundColor: '#FFFFFF',
+                  padding: '0 8px 0 12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: '12px',
+                  color: '#111827',
+                }}
+              >
+                <span>{t('Active Directory Users and Computers', 'Usuários e Computadores do Active Directory')}</span>
+                <button
+                  type="button"
+                  disabled={deleteOuSubmitting}
+                  onClick={() => setDeleteOuTarget(null)}
+                  aria-label={t('Close', 'Fechar')}
+                  style={{
+                    width: '28px',
+                    height: '24px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    cursor: deleteOuSubmitting ? 'default' : 'pointer',
+                    fontSize: '15px',
+                    lineHeight: 1,
+                    color: '#374151',
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', color: '#111827', lineHeight: 1.45 }}>
+                  <div>
+                    {t(
+                      `Are you sure you want to permanently delete the Organizational Unit "${deleteOuTarget.name}"?`,
+                      `Tem certeza de que deseja excluir permanentemente a Unidade Organizacional "${deleteOuTarget.name}"?`
+                    )}
+                  </div>
+                  <div style={{ color: '#4B5563' }}>
+                    {t(
+                      'This action is irreversible and will permanently remove this OU and any child OUs or objects inside it from Samba 4 AD DC.',
+                      'Esta ação é irreversível e removerá definitivamente esta OU e eventuais sub-OUs ou objetos internos do Samba 4 AD DC.'
+                    )}
+                  </div>
+                </div>
+
+                {(deleteOuTarget.protected || deleteOuTarget.hasProtectedChild) && (
+                  <div
+                    style={{
+                      border: '1px solid #D1D5DB',
+                      backgroundColor: '#FFFFFF',
+                      padding: '10px 12px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                      fontSize: '12px',
+                      color: '#374151',
+                    }}
+                  >
+                    <div style={{ fontWeight: 600, color: '#111827' }}>
+                      {t(
+                        'Protected against accidental deletion',
+                        'Protegida contra exclusão acidental'
+                      )}
+                    </div>
+                    <span>
+                      {deleteOuTarget.protected
+                        ? t(
+                            'Unprotect this OU before confirming deletion.',
+                            'Desproteja esta OU antes de confirmar a exclusão.'
+                          )
+                        : t(
+                            'One or more child OUs inside this container are protected. Unprotect all child OUs before deleting.',
+                            'Uma ou mais sub-OUs dentro deste contêiner estão protegidas. Desproteja as sub-OUs filhas antes de excluir.'
+                          )}
+                    </span>
+                    {deleteOuTarget.protected && (
+                      <div style={{ paddingTop: '2px' }}>
+                        <button
+                          type="button"
+                          disabled={deleteOuSubmitting}
+                          onClick={() => void handleToggleOuProtection(deleteOuTarget.dn, false)}
+                          style={{
+                            padding: '3px 10px',
+                            fontSize: '12px',
+                            backgroundColor: '#E1E1E1',
+                            border: '1px solid #ADADAD',
+                            color: '#111827',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {t('Unprotect OU', 'Desproteger OU')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {deleteOuError && (
+                  <MessageBar intent="error">
+                    <MessageBarBody>{deleteOuError}</MessageBarBody>
+                  </MessageBar>
+                )}
+
+                <div style={{ height: '1px', backgroundColor: '#D1D5DB', marginTop: '4px' }} />
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                  <button
+                    type="button"
+                    disabled={
+                      deleteOuSubmitting ||
+                      deleteOuTarget.protected ||
+                      deleteOuTarget.hasProtectedChild
+                    }
+                    onClick={() => void handleConfirmDeleteOu()}
+                    style={{
+                      minWidth: '80px',
+                      height: '24px',
+                      fontSize: '12px',
+                      backgroundColor: '#E1E1E1',
+                      border:
+                        deleteOuSubmitting ||
+                        deleteOuTarget.protected ||
+                        deleteOuTarget.hasProtectedChild
+                          ? '1px solid #CCCCCC'
+                          : '1px solid #0078D4',
+                      color:
+                        deleteOuSubmitting ||
+                        deleteOuTarget.protected ||
+                        deleteOuTarget.hasProtectedChild
+                          ? '#9CA3AF'
+                          : '#111827',
+                      cursor:
+                        deleteOuSubmitting ||
+                        deleteOuTarget.protected ||
+                        deleteOuTarget.hasProtectedChild
+                          ? 'default'
+                          : 'pointer',
+                    }}
+                  >
+                    {deleteOuSubmitting
+                      ? t('Deleting...', 'Excluindo...')
+                      : t('Delete', 'Excluir')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deleteOuSubmitting}
+                    onClick={() => setDeleteOuTarget(null)}
+                    style={{
+                      minWidth: '80px',
+                      height: '24px',
+                      fontSize: '12px',
+                      backgroundColor: '#E1E1E1',
+                      border: '1px solid #ADADAD',
+                      color: '#111827',
+                      cursor: deleteOuSubmitting ? 'default' : 'pointer',
+                    }}
+                  >
+                    {t('Cancel', 'Cancelar')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </DialogSurface>
+      </Dialog>
 
       <Dialog
         open={createDialog !== null}
@@ -1070,93 +1474,199 @@ export function ActiveDirectoryView() {
           }
         }}
       >
-        <DialogSurface onClick={(event) => event.stopPropagation()}>
-          <DialogBody>
-            <DialogTitle>
-              {createDialog === 'user' &&
-                t('New Active Directory User', 'Novo Usuário do Active Directory')}
-              {createDialog === 'group' &&
-                t('New Security Group', 'Novo Grupo de Segurança')}
-              {createDialog === 'ou' &&
-                t('New Object - Organizational Unit', 'Novo Objeto - Unidade Organizacional')}
-            </DialogTitle>
-            <DialogContent>
-              {createDialog === 'ou' ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', paddingTop: '4px' }}>
-                  <div style={{ fontSize: '12px', color: '#4B5563' }}>
-                    {t('Create in:', 'Criar em:')}{' '}
-                    <strong style={{ color: '#111827' }}>{ouParentLabel}</strong>
+        <DialogSurface
+          onClick={(event) => event.stopPropagation()}
+          style={
+            createDialog === 'ou'
+              ? {
+                  width: '410px',
+                  maxWidth: '94vw',
+                  padding: 0,
+                  borderRadius: 0,
+                  border: '1px solid #9CA3AF',
+                  backgroundColor: '#F0F0F0',
+                  boxShadow: '0 10px 28px rgba(0, 0, 0, 0.24)',
+                  overflow: 'hidden',
+                }
+              : undefined
+          }
+        >
+          {createDialog === 'ou' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+              {/* Barra de título estilo Windows Server */}
+              <div
+                style={{
+                  height: '30px',
+                  backgroundColor: '#FFFFFF',
+                  padding: '0 8px 0 12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: '12px',
+                  color: '#111827',
+                }}
+              >
+                <span>
+                  {t('New Object - Organizational Unit', 'Novo Objeto - Unidade Organizacional')}
+                </span>
+                <button
+                  type="button"
+                  disabled={ouSubmitting}
+                  onClick={() => setCreateDialog(null)}
+                  aria-label={t('Close', 'Fechar')}
+                  style={{
+                    width: '28px',
+                    height: '24px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    cursor: ouSubmitting ? 'default' : 'pointer',
+                    fontSize: '15px',
+                    lineHeight: 1,
+                    color: '#374151',
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+
+              {/* Corpo da janela */}
+              <div style={{ padding: '14px 18px 16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                  <div style={{ transform: 'scale(1.75)', transformOrigin: 'left center', width: '28px', height: '28px', display: 'flex', alignItems: 'center' }}>
+                    <MmcFolderIcon isOu />
                   </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label style={{ fontSize: '12px', fontWeight: 500, color: '#111827' }}>
-                      {t('Name:', 'Nome:')}
-                    </label>
-                    <Input
-                      size="small"
-                      value={ouName}
-                      onChange={(_, d) => setOuName(d.value)}
-                      placeholder={t('e.g. TI, Financeiro, Servidores', 'ex.: TI, Financeiro, Servidores')}
-                      autoFocus
-                      disabled={ouSubmitting}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && ouName.trim()) {
-                          void handleCreateOuSubmit();
-                        }
-                      }}
-                    />
+                  <div style={{ fontSize: '12px', color: '#111827', display: 'flex', gap: '14px' }}>
+                    <span>{t('Create in:', 'Criar em:')}</span>
+                    <span style={{ fontWeight: 400 }}>{ouParentLabel}</span>
                   </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label style={{ fontSize: '12px', fontWeight: 500, color: '#111827' }}>
-                      {t('Description (optional):', 'Descrição (opcional):')}
-                    </label>
-                    <Input
-                      size="small"
-                      value={ouDescription}
-                      onChange={(_, d) => setOuDescription(d.value)}
-                      disabled={ouSubmitting}
-                    />
-                  </div>
-                  {ouError && (
-                    <MessageBar intent="error">
-                      <MessageBarBody>{ouError}</MessageBarBody>
-                    </MessageBar>
-                  )}
                 </div>
-              ) : (
-                t(
-                  'Form ready to submit to the FastAPI backend (`/api/ad/`), integrating directly with Samba 4 AD DC.',
-                  'Formulário pronto para envio ao backend FastAPI (`/api/ad/`), integrando diretamente com o Samba 4 AD DC.'
-                )
-              )}
-            </DialogContent>
-            <DialogActions>
-              {createDialog === 'ou' ? (
-                <>
-                  <Button
-                    appearance="secondary"
+
+                <div style={{ height: '1px', backgroundColor: '#D1D5DB' }} />
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                  <label htmlFor="opn-ou-name-input" style={{ fontSize: '12px', color: '#111827' }}>
+                    {t('Name:', 'Nome:')}
+                  </label>
+                  <input
+                    id="opn-ou-name-input"
+                    type="text"
+                    value={ouName}
+                    onChange={(e) => setOuName(e.target.value)}
+                    autoFocus
                     disabled={ouSubmitting}
-                    onClick={() => setCreateDialog(null)}
-                  >
-                    {t('Cancel', 'Cancelar')}
-                  </Button>
-                  <Button
-                    appearance="primary"
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && ouName.trim()) {
+                        void handleCreateOuSubmit();
+                      }
+                    }}
+                    style={{
+                      width: '100%',
+                      boxSizing: 'border-box',
+                      height: '24px',
+                      padding: '2px 6px',
+                      fontSize: '12px',
+                      color: '#111827',
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid #0078D4',
+                      outline: 'none',
+                    }}
+                  />
+                </div>
+
+                <label
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '7px',
+                    fontSize: '12px',
+                    color: '#111827',
+                    cursor: ouSubmitting ? 'default' : 'pointer',
+                    userSelect: 'none',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={ouProtectDeletion}
+                    disabled={ouSubmitting}
+                    onChange={(e) => setOuProtectDeletion(e.target.checked)}
+                    style={{ width: '13px', height: '13px', accentColor: '#111827', margin: 0 }}
+                  />
+                  <span>
+                    {t(
+                      'Protect container from accidental deletion',
+                      'Proteger contêiner contra exclusão acidental'
+                    )}
+                  </span>
+                </label>
+
+                {ouError && (
+                  <MessageBar intent="error">
+                    <MessageBarBody>{ouError}</MessageBarBody>
+                  </MessageBar>
+                )}
+
+                <div style={{ height: '1px', backgroundColor: '#D1D5DB', marginTop: '14px' }} />
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                  <button
+                    type="button"
                     disabled={!ouName.trim() || ouSubmitting}
                     onClick={() => void handleCreateOuSubmit()}
+                    style={{
+                      minWidth: '76px',
+                      height: '24px',
+                      fontSize: '12px',
+                      backgroundColor: '#E1E1E1',
+                      border: !ouName.trim() || ouSubmitting ? '1px solid #CCCCCC' : '1px solid #0078D4',
+                      color: !ouName.trim() || ouSubmitting ? '#9CA3AF' : '#111827',
+                      cursor: !ouName.trim() || ouSubmitting ? 'default' : 'pointer',
+                    }}
                   >
-                    {ouSubmitting ? t('Creating...', 'Criando...') : t('OK', 'Criar')}
-                  </Button>
-                </>
-              ) : (
+                    {ouSubmitting ? t('Creating...', 'Criando...') : 'OK'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={ouSubmitting}
+                    onClick={() => setCreateDialog(null)}
+                    style={{
+                      minWidth: '76px',
+                      height: '24px',
+                      fontSize: '12px',
+                      backgroundColor: '#E1E1E1',
+                      border: '1px solid #ADADAD',
+                      color: '#111827',
+                      cursor: ouSubmitting ? 'default' : 'pointer',
+                    }}
+                  >
+                    {t('Cancel', 'Cancelar')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <DialogBody>
+              <DialogTitle>
+                {createDialog === 'user' &&
+                  t('New Active Directory User', 'Novo Usuário do Active Directory')}
+                {createDialog === 'group' &&
+                  t('New Security Group', 'Novo Grupo de Segurança')}
+              </DialogTitle>
+              <DialogContent>
+                {t(
+                  'Form ready to submit to the FastAPI backend (`/api/ad/`), integrating directly with Samba 4 AD DC.',
+                  'Formulário pronto para envio ao backend FastAPI (`/api/ad/`), integrando diretamente com o Samba 4 AD DC.'
+                )}
+              </DialogContent>
+              <DialogActions>
                 <Button
                   appearance="secondary"
                   onClick={() => setCreateDialog(null)}
                 >
                   {t('Close', 'Fechar')}
                 </Button>
-              )}
-            </DialogActions>
-          </DialogBody>
+              </DialogActions>
+            </DialogBody>
+          )}
         </DialogSurface>
       </Dialog>
     </div>

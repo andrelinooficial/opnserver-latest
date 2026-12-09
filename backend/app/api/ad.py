@@ -5,10 +5,13 @@ import logging
 import socket
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
+from app.core.database import get_db
 from app.core.security import require_active_session
+from app.models.settings import AppSetting, AuditLog
 from app.services.auth_service import AUTH_SOCKET_PATH
 
 router = APIRouter(
@@ -18,12 +21,98 @@ router = APIRouter(
 )
 
 logger = logging.getLogger(__name__)
+_ALLOWED_ADMIN_USERS = {"opnserver", ".\\opnserver"}
+_PROTECTED_OUS_KEY = "ad_protected_ous"
+
+
+def _ensure_admin_user(session: dict[str, Any]) -> str:
+    sub = str(session.get("sub") or "")
+    if sub not in _ALLOWED_ADMIN_USERS:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Apenas o administrador local 'opnserver' tem permissão para alterar objetos do Active Directory.",
+        )
+    return sub
+
+
+def _load_protected_ous(db: Session) -> set[str]:
+    try:
+        row = db.query(AppSetting).filter(AppSetting.key == _PROTECTED_OUS_KEY).first()
+        if not row or not row.value:
+            return set()
+        parsed = json.loads(row.value)
+        if isinstance(parsed, list):
+            return {str(item).strip().lower() for item in parsed if str(item).strip()}
+    except Exception as exc:
+        logger.warning("Falha ao ler OUs protegidas: %s", exc)
+    return set()
+
+
+def _save_protected_ous(db: Session, protected_ous: set[str]) -> None:
+    payload = json.dumps(sorted(protected_ous))
+    row = db.query(AppSetting).filter(AppSetting.key == _PROTECTED_OUS_KEY).first()
+    if row:
+        row.value = payload
+    else:
+        db.add(AppSetting(key=_PROTECTED_OUS_KEY, value=payload))
+    db.commit()
+
+
+def _record_audit_log(
+    db: Session,
+    *,
+    username: str,
+    operation: str,
+    target: str,
+    result: str,
+    source_ip: str | None,
+) -> None:
+    try:
+        db.add(
+            AuditLog(
+                username=username,
+                module="active-directory",
+                operation=operation,
+                target=target[:255],
+                result=result,
+                source_ip=source_ip,
+            )
+        )
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning("Falha ao gravar AuditLog (%s/%s): %s", operation, target, exc)
+
+
+def _is_domain_controllers_ou(dn: str) -> bool:
+    return dn.strip().lower().startswith("ou=domain controllers,")
+
+
+def _annotate_container_protection(nodes: list[dict[str, Any]], protected_set: set[str]) -> None:
+    for node in nodes:
+        dn = str(node.get("dn") or "").strip()
+        is_ou = node.get("kind") in ("ou", "dc") or dn.upper().startswith("OU=")
+        if is_ou:
+            node["protected"] = _is_domain_controllers_ou(dn) or (dn.lower() in protected_set)
+        children = node.get("children")
+        if isinstance(children, list) and children:
+            _annotate_container_protection(children, protected_set)
 
 
 class CreateOuPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     parentDn: str = Field(default="domain-root", max_length=512)
-    description: str = Field(default="", max_length=255)
+    protectFromDeletion: bool = True
+
+
+class OuProtectionPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+    protected: bool
+
+
+class DeleteOuPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+    forceSubtree: bool = True
 
 
 def _call_authd(payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str, Any]:
@@ -63,7 +152,7 @@ def _call_authd(payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str,
 
 
 @router.get("/overview")
-def get_ad_overview() -> dict[str, Any]:
+def get_ad_overview(db: Session = Depends(get_db)) -> dict[str, Any]:
     """Retorna domínio real, NetBIOS e contêineres/OUs do Samba 4 AD DC provisionado."""
     try:
         res = _call_authd({"action": "get_ad_overview"})
@@ -76,10 +165,14 @@ def get_ad_overview() -> dict[str, Any]:
                     or "Não foi possível consultar o Samba 4 AD DC."
                 ),
             )
+        containers = res.get("containers", [])
+        if isinstance(containers, list):
+            protected_set = _load_protected_ous(db)
+            _annotate_container_protection(containers, protected_set)
         return {
             "domainName": str(res.get("domainName") or ""),
             "netbiosName": str(res.get("netbiosName") or ""),
-            "containers": res.get("containers", []),
+            "containers": containers,
             "savestates": res.get("savestates", []),
         }
     except HTTPException:
@@ -95,6 +188,7 @@ def get_ad_overview() -> dict[str, Any]:
 @router.get("/objects")
 def get_ad_objects(
     dn: str = Query(..., min_length=1, max_length=512),
+    db: Session = Depends(get_db),
 ) -> list[dict[str, Any]]:
     """Lista os objetos reais (usuários, grupos, computadores, OUs) do contêiner informado."""
     try:
@@ -109,7 +203,16 @@ def get_ad_objects(
                 ),
             )
         objects = res.get("objects", [])
-        return objects if isinstance(objects, list) else []
+        if isinstance(objects, list):
+            protected_set = _load_protected_ous(db)
+            for item in objects:
+                if item.get("type") == "Unidade Organizacional":
+                    item_dn = str(item.get("dn") or "").strip()
+                    item["protected"] = _is_domain_controllers_ou(item_dn) or (
+                        item_dn.lower() in protected_set
+                    )
+            return objects
+        return []
     except HTTPException:
         raise
     except Exception as exc:
@@ -121,15 +224,21 @@ def get_ad_objects(
 
 
 @router.post("/ou")
-def create_ad_ou(payload: CreateOuPayload) -> dict[str, Any]:
+def create_ad_ou(
+    payload: CreateOuPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
     """Cria uma Unidade Organizacional real na raiz do domínio ou dentro de outra OU."""
     try:
+        actor = _ensure_admin_user(session)
         res = _call_authd(
             {
                 "action": "create_ad_ou",
                 "name": payload.name,
                 "parentDn": payload.parentDn,
-                "description": payload.description,
+                "protectFromDeletion": payload.protectFromDeletion,
             }
         )
         if not res.get("ok"):
@@ -141,10 +250,30 @@ def create_ad_ou(payload: CreateOuPayload) -> dict[str, Any]:
                     or "Não foi possível criar a Unidade Organizacional."
                 ),
             )
+
+        created_dn = str(res.get("dn") or "").strip()
+        if created_dn and payload.protectFromDeletion:
+            protected_set = _load_protected_ous(db)
+            protected_set.add(created_dn.lower())
+            _save_protected_ous(db, protected_set)
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="create_ou",
+            target=created_dn or payload.name,
+            result="success",
+            source_ip=client_ip,
+        )
+
         return {
             "ok": True,
-            "dn": str(res.get("dn") or ""),
+            "dn": created_dn,
             "name": str(res.get("name") or payload.name),
+            "protected": payload.protectFromDeletion,
         }
     except HTTPException:
         raise
@@ -153,4 +282,139 @@ def create_ad_ou(payload: CreateOuPayload) -> dict[str, Any]:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro interno ao criar Unidade Organizacional: {exc}",
+        ) from exc
+
+
+@router.patch("/ou/protection")
+def set_ad_ou_protection(
+    payload: OuProtectionPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Ativa ou desativa a proteção contra exclusão acidental de uma Unidade Organizacional."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_dn = payload.dn.strip()
+        if not clean_dn.upper().startswith("OU="):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A proteção contra exclusão aplica-se apenas a Unidades Organizacionais (OU=...).",
+            )
+        if _is_domain_controllers_ou(clean_dn) and not payload.protected:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="A proteção da OU crítica 'Domain Controllers' não pode ser removida.",
+            )
+
+        protected_set = _load_protected_ous(db)
+        norm_dn = clean_dn.lower()
+        if payload.protected:
+            protected_set.add(norm_dn)
+        else:
+            protected_set.discard(norm_dn)
+        _save_protected_ous(db, protected_set)
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="protect_ou" if payload.protected else "unprotect_ou",
+            target=clean_dn,
+            result="success",
+            source_ip=client_ip,
+        )
+        return {"ok": True, "dn": clean_dn, "protected": payload.protected}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em PATCH /api/ad/ou/protection")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao atualizar proteção da OU: {exc}",
+        ) from exc
+
+
+@router.delete("/ou")
+def delete_ad_ou(
+    payload: DeleteOuPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Exclui uma Unidade Organizacional real do Samba 4 AD DC se não estiver protegida."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_dn = payload.dn.strip()
+        norm_dn = clean_dn.lower()
+        if not clean_dn.upper().startswith("OU="):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Apenas Unidades Organizacionais (OU=...) podem ser excluídas por este recurso.",
+            )
+        if _is_domain_controllers_ou(clean_dn):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="A OU crítica 'Domain Controllers' não pode ser excluída.",
+            )
+
+        protected_set = _load_protected_ous(db)
+        blocking = [
+            p for p in protected_set if p == norm_dn or p.endswith(f",{norm_dn}")
+        ]
+        if blocking:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Esta Unidade Organizacional (ou uma sub-OU interna) está protegida contra exclusão acidental. "
+                    "Desproteja a OU antes de confirmar a exclusão."
+                ),
+            )
+
+        res = _call_authd(
+            {
+                "action": "delete_ad_ou",
+                "dn": clean_dn,
+                "forceSubtree": payload.forceSubtree,
+            },
+            timeout_sec=35.0,
+        )
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(
+                    res.get("error")
+                    or res.get("detail")
+                    or "Não foi possível excluir a Unidade Organizacional."
+                ),
+            )
+
+        remaining = {
+            p for p in protected_set if p != norm_dn and not p.endswith(f",{norm_dn}")
+        }
+        if len(remaining) != len(protected_set):
+            _save_protected_ous(db, remaining)
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="delete_ou",
+            target=clean_dn,
+            result="success",
+            source_ip=client_ip,
+        )
+
+        return {"ok": True, "deletedDn": clean_dn}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em DELETE /api/ad/ou")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao excluir Unidade Organizacional: {exc}",
         ) from exc
