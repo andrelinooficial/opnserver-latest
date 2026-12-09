@@ -1,12 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   Button,
-  Dialog,
-  DialogActions,
-  DialogBody,
-  DialogContent,
-  DialogSurface,
-  DialogTitle,
   Divider,
   Input,
   Menu,
@@ -40,6 +34,7 @@ import {
 } from '@fluentui/react-icons';
 import {
   createAdOu,
+  createAdUser,
   deleteAdOu,
   fetchAdObjects,
   fetchAdOverview,
@@ -278,6 +273,112 @@ function MmcDomainIcon() {
   );
 }
 
+function DraggableMmcWindow({
+  open,
+  width,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  width: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const [offset, setOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setOffset({ x: 0, y: 0 });
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose, open]);
+
+  useEffect(() => {
+    function handlePointerMove(event: PointerEvent) {
+      const drag = dragRef.current;
+      if (!drag) return;
+      setOffset({
+        x: drag.origX + (event.clientX - drag.startX),
+        y: drag.origY + (event.clientY - drag.startY),
+      });
+    }
+    function handlePointerUp() {
+      dragRef.current = null;
+    }
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, []);
+
+  if (!open) return null;
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        pointerEvents: 'none',
+        zIndex: 3000,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="false"
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          const target = event.target as HTMLElement | null;
+          if (!target || target.closest('button')) return;
+          if (!target.closest('[data-mmc-titlebar="true"]')) return;
+          dragRef.current = {
+            startX: event.clientX,
+            startY: event.clientY,
+            origX: offset.x,
+            origY: offset.y,
+          };
+        }}
+        style={{
+          pointerEvents: 'auto',
+          width,
+          maxWidth: '94vw',
+          borderRadius: 0,
+          border: '1px solid #9CA3AF',
+          backgroundColor: '#F0F0F0',
+          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.24)',
+          overflow: 'hidden',
+          transform: `translate(${offset.x}px, ${offset.y}px)`,
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 function MmcFolderIcon({ isOu = false }: { isOu?: boolean }) {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
@@ -344,6 +445,7 @@ export function ActiveDirectoryView() {
   const styles = useStyles();
   const { t } = useI18n();
   const [domainName, setDomainName] = useState<string>('');
+  const [netbiosName, setNetbiosName] = useState<string>('');
   const [containers, setContainers] = useState<AdContainerNode[]>([]);
   const [selectedNodeDn, setSelectedNodeDn] = useState<string>('');
   const [treeVisible, setTreeVisible] = useState(true);
@@ -378,6 +480,25 @@ export function ActiveDirectoryView() {
   const [showProtectionOption, setShowProtectionOption] = useState<boolean>(false);
   const [ouSubmitting, setOuSubmitting] = useState<boolean>(false);
   const [ouError, setOuError] = useState<string | null>(null);
+  const [userStep, setUserStep] = useState<1 | 2>(1);
+  const [userParentDn, setUserParentDn] = useState<string>('');
+  const [userParentLabel, setUserParentLabel] = useState<string>('');
+  const [userFirstName, setUserFirstName] = useState<string>('');
+  const [userInitials, setUserInitials] = useState<string>('');
+  const [userLastName, setUserLastName] = useState<string>('');
+  const [userFullName, setUserFullName] = useState<string>('');
+  const [userFullNameTouched, setUserFullNameTouched] = useState<boolean>(false);
+  const [userLogonName, setUserLogonName] = useState<string>('');
+  const [userSamName, setUserSamName] = useState<string>('');
+  const [userSamTouched, setUserSamTouched] = useState<boolean>(false);
+  const [userPassword, setUserPassword] = useState<string>('');
+  const [userConfirmPassword, setUserConfirmPassword] = useState<string>('');
+  const [userMustChangePwd, setUserMustChangePwd] = useState<boolean>(true);
+  const [userCannotChangePwd, setUserCannotChangePwd] = useState<boolean>(false);
+  const [userPwdNeverExpires, setUserPwdNeverExpires] = useState<boolean>(false);
+  const [userAccountDisabled, setUserAccountDisabled] = useState<boolean>(false);
+  const [userSubmitting, setUserSubmitting] = useState<boolean>(false);
+  const [userError, setUserError] = useState<string | null>(null);
   const [deleteOuTarget, setDeleteOuTarget] = useState<{
     dn: string;
     name: string;
@@ -417,10 +538,112 @@ export function ActiveDirectoryView() {
     return dn === 'domain-root' || dn.toUpperCase().startsWith('OU=');
   }
 
+  function isUserCreatableDn(dn: string): boolean {
+    if (!dn) return false;
+    const upper = dn.toUpperCase();
+    return isDeletableOuDn(dn) || upper.startsWith('CN=USERS,');
+  }
+
+  function resolveUserTargetDn(preferredDn?: string): string {
+    const candidate = preferredDn || selectedNodeDn;
+    if (isUserCreatableDn(candidate)) {
+      return candidate;
+    }
+    const usersNode = containers.find((c) => c.dn.toUpperCase().startsWith('CN=USERS,'));
+    if (usersNode) return usersNode.dn;
+    const dcSuffix = domainName
+      .split('.')
+      .filter(Boolean)
+      .map((part) => `DC=${part}`)
+      .join(',');
+    return dcSuffix ? `CN=Users,${dcSuffix}` : 'CN=Users';
+  }
+
+  function composeUserFullName(first: string, initials: string, last: string): string {
+    const parts: string[] = [];
+    if (first.trim()) parts.push(first.trim());
+    if (initials.trim()) parts.push(`${initials.trim().replace(/\.$/, '')}.`);
+    if (last.trim()) parts.push(last.trim());
+    return parts.join(' ');
+  }
+
+  function openCreateUserDialog(preferredDn?: string) {
+    setTreeContextMenu(null);
+    const targetDn = resolveUserTargetDn(preferredDn);
+    setUserParentDn(targetDn);
+    setUserParentLabel(formatDnBreadcrumb(targetDn));
+    setUserStep(1);
+    setUserFirstName('');
+    setUserInitials('');
+    setUserLastName('');
+    setUserFullName('');
+    setUserFullNameTouched(false);
+    setUserLogonName('');
+    setUserSamName('');
+    setUserSamTouched(false);
+    setUserPassword('');
+    setUserConfirmPassword('');
+    setUserMustChangePwd(true);
+    setUserCannotChangePwd(false);
+    setUserPwdNeverExpires(false);
+    setUserAccountDisabled(false);
+    setUserError(null);
+    setCreateDialog('user');
+  }
+
+  async function handleCreateUserSubmit() {
+    if (userSubmitting) return;
+    if (!userPassword) {
+      setUserError(t('Enter a password for the user.', 'Informe uma senha para o usuário.'));
+      return;
+    }
+    if (userPassword !== userConfirmPassword) {
+      setUserError(t('The passwords do not match.', 'As senhas informadas não conferem.'));
+      return;
+    }
+    setUserSubmitting(true);
+    setUserError(null);
+    try {
+      const sam = (userSamName.trim() || userLogonName.trim()).slice(0, 20);
+      await createAdUser({
+        parentDn: userParentDn,
+        firstName: userFirstName.trim(),
+        initials: userInitials.trim(),
+        lastName: userLastName.trim(),
+        fullName: userFullName.trim() || sam,
+        userLogonName: userLogonName.trim() || sam,
+        samAccountName: sam,
+        password: userPassword,
+        mustChangePassword: userMustChangePwd,
+        cannotChangePassword: userCannotChangePwd,
+        passwordNeverExpires: userPwdNeverExpires,
+        accountDisabled: userAccountDisabled,
+      });
+      setCreateDialog(null);
+      setSelectedNodeDn(userParentDn);
+      await loadOverview();
+      await loadNodeObjects(userParentDn);
+    } catch (err) {
+      setUserError(
+        err instanceof Error
+          ? err.message
+          : t('Could not create user in Active Directory.', 'Não foi possível criar o usuário no Active Directory.')
+      );
+    } finally {
+      setUserSubmitting(false);
+    }
+  }
+
   function isDeletableOuDn(dn: string): boolean {
     if (!dn) return false;
     const upper = dn.toUpperCase();
     return upper.startsWith('OU=') && !upper.startsWith('OU=DOMAIN CONTROLLERS,');
+  }
+
+  function isComputerMovableTargetDn(dn: string): boolean {
+    if (!dn) return false;
+    const upper = dn.toUpperCase();
+    return isDeletableOuDn(dn) || upper.startsWith('CN=COMPUTERS,');
   }
 
   function findNodeInTree(list: AdContainerNode[], dn: string): AdContainerNode | null {
@@ -501,6 +724,9 @@ export function ActiveDirectoryView() {
     try {
       const overview = await fetchAdOverview();
       setDomainName(overview.domainName);
+      setNetbiosName(
+        overview.netbiosName || (overview.domainName.split('.')[0] ?? '').toUpperCase()
+      );
       setContainers(overview.containers);
       setSelectedNodeDn((prev) => {
         if (prev && (prev === 'domain-root' || prev === 'savestates' || nodeExistsInTree(overview.containers, prev))) {
@@ -512,6 +738,7 @@ export function ActiveDirectoryView() {
       setError(null);
     } catch (err) {
       setDomainName('');
+      setNetbiosName('');
       setContainers([]);
       setObjects([]);
       setError(
@@ -691,7 +918,7 @@ export function ActiveDirectoryView() {
   function flattenMovableOus(list: AdContainerNode[], depth = 0): Array<{ dn: string; name: string; label: string; depth: number }> {
     const result: Array<{ dn: string; name: string; label: string; depth: number }> = [];
     for (const node of list) {
-      if (isDeletableOuDn(node.dn)) {
+      if (isComputerMovableTargetDn(node.dn)) {
         result.push({
           dn: node.dn,
           name: node.name,
@@ -707,7 +934,7 @@ export function ActiveDirectoryView() {
   }
 
   function requestMoveComputer(computerDn: string, computerName: string, targetOuDn: string) {
-    if (!isDeletableOuDn(targetOuDn)) return;
+    if (!isComputerMovableTargetDn(targetOuDn)) return;
     const currentParent = computerDn.includes(',') ? computerDn.split(',', 2)[1] : '';
     if (currentParent.toLowerCase() === targetOuDn.toLowerCase()) return;
     setMoveError(null);
@@ -815,7 +1042,7 @@ export function ActiveDirectoryView() {
             <MenuList>
               <MenuItem
                 icon={<PersonAdd20Regular />}
-                onClick={() => setCreateDialog('user')}
+                onClick={() => openCreateUserDialog()}
               >
                 {t('New User', 'Novo Usuário')}
               </MenuItem>
@@ -958,7 +1185,7 @@ export function ActiveDirectoryView() {
           icon={<PersonAdd20Regular style={{ color: '#0078D4' }} />}
           title={t('Create a new user in the current container', 'Criar novo usuário no domínio')}
           aria-label={t('New User', 'Novo Usuário')}
-          onClick={() => setCreateDialog('user')}
+          onClick={() => openCreateUserDialog()}
         />
         <Button
           size="small"
@@ -1080,7 +1307,7 @@ export function ActiveDirectoryView() {
                 (() => {
                   const renderContainerNode = (node: AdContainerNode, depth: number) => {
                     const isOu = node.kind === 'dc' || node.dn.toUpperCase().startsWith('OU=');
-                    const canDropHere = Boolean(draggedComputer) && isDeletableOuDn(node.dn);
+                    const canDropHere = Boolean(draggedComputer) && isComputerMovableTargetDn(node.dn);
                     const isDropHovered = canDropHere && dropTargetOuDn === node.dn;
                     const hasChildren = Boolean(node.children && node.children.length > 0);
                     const isExpanded = Boolean(expandedOus[node.dn]);
@@ -1132,7 +1359,8 @@ export function ActiveDirectoryView() {
                             requestMoveComputer(comp.dn, comp.name, node.dn);
                           }}
                           onContextMenu={(event) => {
-                            if (!isOu) return;
+                            const canCtx = isOu || node.dn.toUpperCase().startsWith('CN=USERS,');
+                            if (!canCtx) return;
                             event.preventDefault();
                             event.stopPropagation();
                             setSelectedNodeDn(node.dn);
@@ -1244,8 +1472,8 @@ export function ActiveDirectoryView() {
                   const isComputer = obj.type === 'Computador';
                   const isRowDropOu =
                     Boolean(draggedComputer) &&
-                    obj.type === 'Unidade Organizacional' &&
-                    isDeletableOuDn(obj.dn);
+                    (obj.type === 'Unidade Organizacional' || obj.type === 'Contêiner') &&
+                    isComputerMovableTargetDn(obj.dn);
                   const isRowDropHovered = isRowDropOu && dropTargetOuDn === obj.dn;
                   return (
                   <tr
@@ -1425,13 +1653,24 @@ export function ActiveDirectoryView() {
               flexDirection: 'column',
             }}
           >
-            <button
-              type="button"
-              className={styles.contextMenuItem}
-              onClick={() => openCreateOuDialog(treeContextMenu.dn, treeContextMenu.label)}
-            >
-              {t('New Organizational Unit...', 'Nova Unidade Organizacional...')}
-            </button>
+            {isOuCreatableDn(treeContextMenu.dn) && (
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => openCreateOuDialog(treeContextMenu.dn, treeContextMenu.label)}
+              >
+                {t('New Organizational Unit...', 'Nova Unidade Organizacional...')}
+              </button>
+            )}
+            {isUserCreatableDn(treeContextMenu.dn) && (
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => openCreateUserDialog(treeContextMenu.dn)}
+              >
+                {t('New User...', 'Novo Usuário...')}
+              </button>
+            )}
 
             {isOuNode && (
               <>
@@ -1510,43 +1749,32 @@ export function ActiveDirectoryView() {
       )}
 
       {/* Janela de seleção de OU destino ao clicar em Mover... */}
-      <Dialog
+      <DraggableMmcWindow
         open={movePickerComputer !== null}
-        onOpenChange={(_, data) => {
-          if (!data.open && !moveSubmitting) {
-            setMovePickerComputer(null);
-          }
+        width="410px"
+        onClose={() => {
+          if (!moveSubmitting) setMovePickerComputer(null);
         }}
       >
-        <DialogSurface
-          onClick={(event) => event.stopPropagation()}
-          style={{
-            width: '410px',
-            maxWidth: '94vw',
-            padding: 0,
-            borderRadius: 0,
-            border: '1px solid #9CA3AF',
-            backgroundColor: '#F0F0F0',
-            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.2)',
-            overflow: 'hidden',
-          }}
-        >
-          {movePickerComputer && (() => {
-            const movableOus = flattenMovableOus(containers);
-            return (
-              <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
-                <div
-                  style={{
-                    height: '30px',
-                    backgroundColor: '#FFFFFF',
-                    padding: '0 8px 0 12px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    fontSize: '12px',
-                    color: '#111827',
-                  }}
-                >
+        {movePickerComputer && (() => {
+          const movableOus = flattenMovableOus(containers);
+          return (
+            <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+              <div
+                data-mmc-titlebar="true"
+                style={{
+                  height: '30px',
+                  backgroundColor: '#FFFFFF',
+                  padding: '0 8px 0 12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: '12px',
+                  color: '#111827',
+                  cursor: 'move',
+                  userSelect: 'none',
+                }}
+              >
                   <span>{t('Move', 'Mover')}</span>
                   <button
                     type="button"
@@ -1612,7 +1840,7 @@ export function ActiveDirectoryView() {
                             textAlign: 'left',
                           }}
                         >
-                          <MmcFolderIcon isOu />
+                          <MmcFolderIcon isOu={ou.dn.toUpperCase().startsWith('OU=')} />
                           <span>{ou.name}</span>
                         </button>
                       ))
@@ -1660,45 +1888,33 @@ export function ActiveDirectoryView() {
               </div>
             );
           })()}
-        </DialogSurface>
-      </Dialog>
+      </DraggableMmcWindow>
 
       {/* Janela de confirmação de movimentação estilo Windows Server ADUC */}
-      <Dialog
+      <DraggableMmcWindow
         open={moveConfirmTarget !== null}
-        onOpenChange={(_, data) => {
-          if (!data.open && !moveSubmitting) {
-            setMoveConfirmTarget(null);
-          }
+        width="420px"
+        onClose={() => {
+          if (!moveSubmitting) setMoveConfirmTarget(null);
         }}
       >
-        <DialogSurface
-          onClick={(event) => event.stopPropagation()}
-          style={{
-            width: '420px',
-            maxWidth: '94vw',
-            padding: 0,
-            borderRadius: 0,
-            border: '1px solid #9CA3AF',
-            backgroundColor: '#F0F0F0',
-            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.2)',
-            overflow: 'hidden',
-          }}
-        >
-          {moveConfirmTarget && (
-            <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
-              <div
-                style={{
-                  height: '30px',
-                  backgroundColor: '#FFFFFF',
-                  padding: '0 8px 0 12px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: '12px',
-                  color: '#111827',
-                }}
-              >
+        {moveConfirmTarget && (
+          <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+            <div
+              data-mmc-titlebar="true"
+              style={{
+                height: '30px',
+                backgroundColor: '#FFFFFF',
+                padding: '0 8px 0 12px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '12px',
+                color: '#111827',
+                cursor: 'move',
+                userSelect: 'none',
+              }}
+            >
                 <span>{t('Active Directory Users and Computers', 'Usuários e Computadores do Active Directory')}</span>
                 <button
                   type="button"
@@ -1781,45 +1997,33 @@ export function ActiveDirectoryView() {
               </div>
             </div>
           )}
-        </DialogSurface>
-      </Dialog>
+      </DraggableMmcWindow>
 
       {/* Janela de confirmação sobria para exclusão irreversível de OU */}
-      <Dialog
+      <DraggableMmcWindow
         open={deleteOuTarget !== null}
-        onOpenChange={(_, data) => {
-          if (!data.open && !deleteOuSubmitting) {
-            setDeleteOuTarget(null);
-          }
+        width="420px"
+        onClose={() => {
+          if (!deleteOuSubmitting) setDeleteOuTarget(null);
         }}
       >
-        <DialogSurface
-          onClick={(event) => event.stopPropagation()}
-          style={{
-            width: '420px',
-            maxWidth: '94vw',
-            padding: 0,
-            borderRadius: 0,
-            border: '1px solid #9CA3AF',
-            backgroundColor: '#F0F0F0',
-            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.2)',
-            overflow: 'hidden',
-          }}
-        >
-          {deleteOuTarget && (
-            <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
-              <div
-                style={{
-                  height: '30px',
-                  backgroundColor: '#FFFFFF',
-                  padding: '0 8px 0 12px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  fontSize: '12px',
-                  color: '#111827',
-                }}
-              >
+        {deleteOuTarget && (
+          <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+            <div
+              data-mmc-titlebar="true"
+              style={{
+                height: '30px',
+                backgroundColor: '#FFFFFF',
+                padding: '0 8px 0 12px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '12px',
+                color: '#111827',
+                cursor: 'move',
+                userSelect: 'none',
+              }}
+            >
                 <span>{t('Active Directory Users and Computers', 'Usuários e Computadores do Active Directory')}</span>
                 <button
                   type="button"
@@ -1950,38 +2154,20 @@ export function ActiveDirectoryView() {
               </div>
             </div>
           )}
-        </DialogSurface>
-      </Dialog>
+      </DraggableMmcWindow>
 
-      <Dialog
+      <DraggableMmcWindow
         open={createDialog !== null}
-        onOpenChange={(_, data) => {
-          if (!data.open && !ouSubmitting) {
-            setCreateDialog(null);
-          }
+        width={createDialog === 'user' ? '452px' : '410px'}
+        onClose={() => {
+          if (!ouSubmitting && !userSubmitting) setCreateDialog(null);
         }}
       >
-        <DialogSurface
-          onClick={(event) => event.stopPropagation()}
-          style={
-            createDialog === 'ou'
-              ? {
-                  width: '410px',
-                  maxWidth: '94vw',
-                  padding: 0,
-                  borderRadius: 0,
-                  border: '1px solid #9CA3AF',
-                  backgroundColor: '#F0F0F0',
-                  boxShadow: '0 10px 28px rgba(0, 0, 0, 0.24)',
-                  overflow: 'hidden',
-                }
-              : undefined
-          }
-        >
-          {createDialog === 'ou' ? (
+          {createDialog === 'user' ? (
             <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
               {/* Barra de título estilo Windows Server */}
               <div
+                data-mmc-titlebar="true"
                 style={{
                   height: '30px',
                   backgroundColor: '#FFFFFF',
@@ -1991,6 +2177,379 @@ export function ActiveDirectoryView() {
                   justifyContent: 'space-between',
                   fontSize: '12px',
                   color: '#111827',
+                  cursor: 'move',
+                  userSelect: 'none',
+                }}
+              >
+                <span>{t('New Object - User', 'Novo Objeto - Usuário')}</span>
+                <button
+                  type="button"
+                  disabled={userSubmitting}
+                  onClick={() => setCreateDialog(null)}
+                  aria-label={t('Close', 'Fechar')}
+                  style={{
+                    width: '28px',
+                    height: '24px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    cursor: userSubmitting ? 'default' : 'pointer',
+                    fontSize: '15px',
+                    lineHeight: 1,
+                    color: '#374151',
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+
+              <div style={{ padding: '14px 18px 16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {/* Cabeçalho com ícone e Create in */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                  <img
+                    src="/icons/Identity/user-add.svg"
+                    alt=""
+                    style={{ width: '32px', height: '32px', objectFit: 'contain' }}
+                  />
+                  <div style={{ fontSize: '12px', color: '#111827', display: 'flex', gap: '14px', minWidth: 0 }}>
+                    <span style={{ flexShrink: 0 }}>{t('Create in:', 'Criar em:')}</span>
+                    <span style={{ fontWeight: 400, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {userParentLabel}
+                    </span>
+                  </div>
+                </div>
+
+                <div style={{ height: '1px', backgroundColor: '#D1D5DB' }} />
+
+                {userStep === 1 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '12px', color: '#111827' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '112px 1fr 48px 54px', alignItems: 'center', gap: '8px' }}>
+                      <label htmlFor="opn-user-first">{t('First name:', 'Nome:')}</label>
+                      <input
+                        id="opn-user-first"
+                        type="text"
+                        value={userFirstName}
+                        autoFocus
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setUserFirstName(val);
+                          if (!userFullNameTouched) {
+                            setUserFullName(composeUserFullName(val, userInitials, userLastName));
+                          }
+                        }}
+                        style={{ height: '22px', padding: '2px 6px', fontSize: '12px', border: '1px solid #8D8D8D', backgroundColor: '#FFFFFF', color: '#111827', outline: 'none' }}
+                      />
+                      <label htmlFor="opn-user-initials" style={{ textAlign: 'right' }}>{t('Initials:', 'Iniciais:')}</label>
+                      <input
+                        id="opn-user-initials"
+                        type="text"
+                        maxLength={6}
+                        value={userInitials}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setUserInitials(val);
+                          if (!userFullNameTouched) {
+                            setUserFullName(composeUserFullName(userFirstName, val, userLastName));
+                          }
+                        }}
+                        style={{ height: '22px', padding: '2px 6px', fontSize: '12px', border: '1px solid #8D8D8D', backgroundColor: '#FFFFFF', color: '#111827', outline: 'none' }}
+                      />
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '112px 1fr', alignItems: 'center', gap: '8px' }}>
+                      <label htmlFor="opn-user-last">{t('Last name:', 'Sobrenome:')}</label>
+                      <input
+                        id="opn-user-last"
+                        type="text"
+                        value={userLastName}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setUserLastName(val);
+                          if (!userFullNameTouched) {
+                            setUserFullName(composeUserFullName(userFirstName, userInitials, val));
+                          }
+                        }}
+                        style={{ height: '22px', padding: '2px 6px', fontSize: '12px', border: '1px solid #8D8D8D', backgroundColor: '#FFFFFF', color: '#111827', outline: 'none' }}
+                      />
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '112px 1fr', alignItems: 'center', gap: '8px' }}>
+                      <label htmlFor="opn-user-full">{t('Full name:', 'Nome completo:')}</label>
+                      <input
+                        id="opn-user-full"
+                        type="text"
+                        value={userFullName}
+                        onChange={(e) => {
+                          setUserFullNameTouched(true);
+                          setUserFullName(e.target.value);
+                        }}
+                        style={{ height: '22px', padding: '2px 6px', fontSize: '12px', border: '1px solid #8D8D8D', backgroundColor: '#FFFFFF', color: '#111827', outline: 'none' }}
+                      />
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '6px' }}>
+                      <label htmlFor="opn-user-logon">{t('User logon name:', 'Nome de logon do usuário:')}</label>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                        <input
+                          id="opn-user-logon"
+                          type="text"
+                          value={userLogonName}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setUserLogonName(val);
+                            setUserError(null);
+                            if (!userSamTouched) {
+                              setUserSamName(val.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 20));
+                            }
+                          }}
+                          style={{ height: '22px', padding: '2px 6px', fontSize: '12px', border: '1px solid #0078D4', backgroundColor: '#FFFFFF', color: '#111827', outline: 'none' }}
+                        />
+                        <div
+                          style={{
+                            height: '22px',
+                            padding: '2px 6px',
+                            fontSize: '12px',
+                            border: '1px solid #ADADAD',
+                            backgroundColor: '#E5E7EB',
+                            color: '#111827',
+                            display: 'flex',
+                            alignItems: 'center',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          @{domainName}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '4px' }}>
+                      <label htmlFor="opn-user-sam">
+                        {t('User logon name (pre-Windows 2000):', 'Nome de logon do usuário (anterior ao Windows 2000):')}
+                      </label>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                        <div
+                          style={{
+                            height: '22px',
+                            padding: '2px 6px',
+                            fontSize: '12px',
+                            border: '1px solid #ADADAD',
+                            backgroundColor: '#E5E7EB',
+                            color: '#111827',
+                            display: 'flex',
+                            alignItems: 'center',
+                          }}
+                        >
+                          {netbiosName}\
+                        </div>
+                        <input
+                          id="opn-user-sam"
+                          type="text"
+                          maxLength={20}
+                          value={userSamName}
+                          onChange={(e) => {
+                            setUserSamTouched(true);
+                            setUserSamName(e.target.value.slice(0, 20));
+                            setUserError(null);
+                          }}
+                          style={{ height: '22px', padding: '2px 6px', fontSize: '12px', border: '1px solid #8D8D8D', backgroundColor: '#FFFFFF', color: '#111827', outline: 'none' }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12px', color: '#111827' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '132px 1fr', alignItems: 'center', gap: '8px' }}>
+                      <label htmlFor="opn-user-pwd">{t('Password:', 'Senha:')}</label>
+                      <input
+                        id="opn-user-pwd"
+                        type="password"
+                        autoFocus
+                        disabled={userSubmitting}
+                        value={userPassword}
+                        onChange={(e) => {
+                          setUserPassword(e.target.value);
+                          setUserError(null);
+                        }}
+                        style={{ height: '22px', padding: '2px 6px', fontSize: '12px', border: '1px solid #0078D4', backgroundColor: '#FFFFFF', color: '#111827', outline: 'none' }}
+                      />
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '132px 1fr', alignItems: 'center', gap: '8px' }}>
+                      <label htmlFor="opn-user-pwd2">{t('Confirm password:', 'Confirmar senha:')}</label>
+                      <input
+                        id="opn-user-pwd2"
+                        type="password"
+                        disabled={userSubmitting}
+                        value={userConfirmPassword}
+                        onChange={(e) => {
+                          setUserConfirmPassword(e.target.value);
+                          setUserError(null);
+                        }}
+                        style={{ height: '22px', padding: '2px 6px', fontSize: '12px', border: '1px solid #8D8D8D', backgroundColor: '#FFFFFF', color: '#111827', outline: 'none' }}
+                      />
+                    </div>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginTop: '4px' }}>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={userMustChangePwd}
+                          disabled={userSubmitting || userCannotChangePwd || userPwdNeverExpires}
+                          onChange={(e) => setUserMustChangePwd(e.target.checked)}
+                          style={{ margin: 0 }}
+                        />
+                        <span>{t('User must change password at next logon', 'O usuário deve alterar a senha no próximo logon')}</span>
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={userCannotChangePwd}
+                          disabled={userSubmitting}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setUserCannotChangePwd(checked);
+                            if (checked) setUserMustChangePwd(false);
+                          }}
+                          style={{ margin: 0 }}
+                        />
+                        <span>{t('User cannot change password', 'O usuário não pode alterar a senha')}</span>
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={userPwdNeverExpires}
+                          disabled={userSubmitting}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setUserPwdNeverExpires(checked);
+                            if (checked) setUserMustChangePwd(false);
+                          }}
+                          style={{ margin: 0 }}
+                        />
+                        <span>{t('Password never expires', 'A senha nunca expira')}</span>
+                      </label>
+                      <label style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={userAccountDisabled}
+                          disabled={userSubmitting}
+                          onChange={(e) => setUserAccountDisabled(e.target.checked)}
+                          style={{ margin: 0 }}
+                        />
+                        <span>{t('Account is disabled', 'A conta está desabilitada')}</span>
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {userError && (
+                  <MessageBar intent="error">
+                    <MessageBarBody>{userError}</MessageBarBody>
+                  </MessageBar>
+                )}
+
+                <div style={{ height: '1px', backgroundColor: '#D1D5DB', marginTop: '6px' }} />
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                  <button
+                    type="button"
+                    disabled={userStep === 1 || userSubmitting}
+                    onClick={() => {
+                      setUserError(null);
+                      setUserStep(1);
+                    }}
+                    style={{
+                      minWidth: '76px',
+                      height: '24px',
+                      fontSize: '12px',
+                      backgroundColor: '#E1E1E1',
+                      border: '1px solid #ADADAD',
+                      color: userStep === 1 || userSubmitting ? '#9CA3AF' : '#111827',
+                      cursor: userStep === 1 || userSubmitting ? 'default' : 'pointer',
+                    }}
+                  >
+                    &lt; {t('Back', 'Voltar')}
+                  </button>
+                  {userStep === 1 ? (
+                    <button
+                      type="button"
+                      disabled={!(userSamName.trim() || userLogonName.trim())}
+                      onClick={() => {
+                        if (!(userFullName.trim() || userFirstName.trim() || userLastName.trim() || userLogonName.trim())) {
+                          setUserError(t('Provide at least a name and logon name.', 'Informe pelo menos o nome e o logon do usuário.'));
+                          return;
+                        }
+                        if (!userFullName.trim()) {
+                          setUserFullName(userLogonName.trim() || userSamName.trim());
+                        }
+                        setUserError(null);
+                        setUserStep(2);
+                      }}
+                      style={{
+                        minWidth: '76px',
+                        height: '24px',
+                        fontSize: '12px',
+                        backgroundColor: '#E1E1E1',
+                        border: !(userSamName.trim() || userLogonName.trim()) ? '1px solid #CCCCCC' : '1px solid #0078D4',
+                        color: !(userSamName.trim() || userLogonName.trim()) ? '#9CA3AF' : '#111827',
+                        cursor: !(userSamName.trim() || userLogonName.trim()) ? 'default' : 'pointer',
+                      }}
+                    >
+                      {t('Next', 'Avançar')} &gt;
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={userSubmitting || !userPassword}
+                      onClick={() => void handleCreateUserSubmit()}
+                      style={{
+                        minWidth: '76px',
+                        height: '24px',
+                        fontSize: '12px',
+                        backgroundColor: '#E1E1E1',
+                        border: userSubmitting || !userPassword ? '1px solid #CCCCCC' : '1px solid #0078D4',
+                        color: userSubmitting || !userPassword ? '#9CA3AF' : '#111827',
+                        cursor: userSubmitting || !userPassword ? 'default' : 'pointer',
+                      }}
+                    >
+                      {userSubmitting ? t('Creating...', 'Criando...') : t('Finish', 'Concluir')}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={userSubmitting}
+                    onClick={() => setCreateDialog(null)}
+                    style={{
+                      minWidth: '76px',
+                      height: '24px',
+                      fontSize: '12px',
+                      backgroundColor: '#E1E1E1',
+                      border: '1px solid #ADADAD',
+                      color: '#111827',
+                      cursor: userSubmitting ? 'default' : 'pointer',
+                    }}
+                  >
+                    {t('Cancel', 'Cancelar')}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : createDialog === 'ou' ? (
+            <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+              {/* Barra de título estilo Windows Server */}
+              <div
+                data-mmc-titlebar="true"
+                style={{
+                  height: '30px',
+                  backgroundColor: '#FFFFFF',
+                  padding: '0 8px 0 12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: '12px',
+                  color: '#111827',
+                  cursor: 'move',
+                  userSelect: 'none',
                 }}
               >
                 <span>
@@ -2131,31 +2690,69 @@ export function ActiveDirectoryView() {
               </div>
             </div>
           ) : (
-            <DialogBody>
-              <DialogTitle>
-                {createDialog === 'user' &&
-                  t('New Active Directory User', 'Novo Usuário do Active Directory')}
-                {createDialog === 'group' &&
-                  t('New Security Group', 'Novo Grupo de Segurança')}
-              </DialogTitle>
-              <DialogContent>
-                {t(
-                  'Form ready to submit to the FastAPI backend (`/api/ad/`), integrating directly with Samba 4 AD DC.',
-                  'Formulário pronto para envio ao backend FastAPI (`/api/ad/`), integrando diretamente com o Samba 4 AD DC.'
-                )}
-              </DialogContent>
-              <DialogActions>
-                <Button
-                  appearance="secondary"
+            <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+              <div
+                data-mmc-titlebar="true"
+                style={{
+                  height: '30px',
+                  backgroundColor: '#FFFFFF',
+                  padding: '0 8px 0 12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  fontSize: '12px',
+                  color: '#111827',
+                  cursor: 'move',
+                  userSelect: 'none',
+                }}
+              >
+                <span>{t('New Security Group', 'Novo Grupo de Segurança')}</span>
+                <button
+                  type="button"
                   onClick={() => setCreateDialog(null)}
+                  aria-label={t('Close', 'Fechar')}
+                  style={{
+                    width: '28px',
+                    height: '24px',
+                    border: 'none',
+                    backgroundColor: 'transparent',
+                    cursor: 'pointer',
+                    fontSize: '15px',
+                    lineHeight: 1,
+                    color: '#374151',
+                  }}
                 >
-                  {t('Close', 'Fechar')}
-                </Button>
-              </DialogActions>
-            </DialogBody>
+                  ×
+                </button>
+              </div>
+              <div style={{ padding: '16px 18px', fontSize: '12px', color: '#111827', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                <span>
+                  {t(
+                    'Form ready to submit to the FastAPI backend (`/api/ad/`), integrating directly with Samba 4 AD DC.',
+                    'Formulário pronto para envio ao backend FastAPI (`/api/ad/`), integrando diretamente com o Samba 4 AD DC.'
+                  )}
+                </span>
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    onClick={() => setCreateDialog(null)}
+                    style={{
+                      minWidth: '76px',
+                      height: '24px',
+                      fontSize: '12px',
+                      backgroundColor: '#E1E1E1',
+                      border: '1px solid #ADADAD',
+                      color: '#111827',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {t('Close', 'Fechar')}
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
-        </DialogSurface>
-      </Dialog>
+      </DraggableMmcWindow>
     </div>
   );
 }

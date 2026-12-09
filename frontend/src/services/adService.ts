@@ -87,3 +87,34 @@ export function moveAdComputer(dn: string, targetOuDn: string) {
     body: JSON.stringify({ dn, targetOuDn }),
   });
 }
+
+export interface CreateAdUserPayload {
+  parentDn: string;
+  firstName: string;
+  initials: string;
+  lastName: string;
+  fullName: string;
+  userLogonName: string;
+  samAccountName: string;
+  password: string;
+  mustChangePassword: boolean;
+  cannotChangePassword: boolean;
+  passwordNeverExpires: boolean;
+  accountDisabled: boolean;
+}
+
+export interface CreateAdUserResponse {
+  ok: boolean;
+  dn: string;
+  samAccountName: string;
+  fullName: string;
+  upn: string;
+  parentDn: string;
+}
+
+export function createAdUser(payload: CreateAdUserPayload) {
+  return apiRequest<CreateAdUserResponse>('/ad/user', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}

@@ -120,6 +120,21 @@ class MoveComputerPayload(BaseModel):
     targetOuDn: str = Field(..., min_length=3, max_length=512)
 
 
+class CreateUserPayload(BaseModel):
+    parentDn: str = Field(default="", max_length=512)
+    firstName: str = Field(default="", max_length=64)
+    initials: str = Field(default="", max_length=6)
+    lastName: str = Field(default="", max_length=64)
+    fullName: str = Field(..., min_length=1, max_length=128)
+    userLogonName: str = Field(..., min_length=1, max_length=64)
+    samAccountName: str = Field(..., min_length=1, max_length=20)
+    password: str = Field(..., min_length=1, max_length=128)
+    mustChangePassword: bool = True
+    cannotChangePassword: bool = False
+    passwordNeverExpires: bool = False
+    accountDisabled: bool = False
+
+
 def _call_authd(payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str, Any]:
     """Envia comando estruturado para o daemon opnserver-authd via socket Unix."""
     try:
@@ -499,4 +514,72 @@ def move_ad_computer(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro interno ao mover computador: {exc}",
+        ) from exc
+
+
+@router.post("/user")
+def create_ad_user(
+    payload: CreateUserPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Cria um usuário real no Samba 4 AD DC em uma OU ou na pasta padrão Users."""
+    try:
+        actor = _ensure_admin_user(session)
+        res = _call_authd(
+            {
+                "action": "create_ad_user",
+                "parentDn": payload.parentDn,
+                "firstName": payload.firstName,
+                "initials": payload.initials,
+                "lastName": payload.lastName,
+                "fullName": payload.fullName,
+                "userLogonName": payload.userLogonName,
+                "samAccountName": payload.samAccountName,
+                "password": payload.password,
+                "mustChangePassword": payload.mustChangePassword,
+                "cannotChangePassword": payload.cannotChangePassword,
+                "passwordNeverExpires": payload.passwordNeverExpires,
+                "accountDisabled": payload.accountDisabled,
+            },
+            timeout_sec=25.0,
+        )
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(
+                    res.get("error")
+                    or res.get("detail")
+                    or "Não foi possível criar o usuário no Active Directory."
+                ),
+            )
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="create_user",
+            target=str(res.get("dn") or payload.samAccountName),
+            result="success",
+            source_ip=client_ip,
+        )
+
+        return {
+            "ok": True,
+            "dn": str(res.get("dn") or ""),
+            "samAccountName": str(res.get("samAccountName") or payload.samAccountName),
+            "fullName": str(res.get("fullName") or payload.fullName),
+            "upn": str(res.get("upn") or ""),
+            "parentDn": str(res.get("parentDn") or payload.parentDn),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em POST /api/ad/user")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao criar usuário: {exc}",
         ) from exc

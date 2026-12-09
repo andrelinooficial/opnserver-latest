@@ -2090,6 +2090,22 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
             str(req.get("targetOuDn", "")),
         ), None
 
+    if action == "create_ad_user":
+        return _create_ad_user(
+            raw_parent_dn=str(req.get("parentDn", "")),
+            first_name=str(req.get("firstName", "")),
+            initials=str(req.get("initials", "")),
+            last_name=str(req.get("lastName", "")),
+            full_name=str(req.get("fullName", "")),
+            user_logon_name=str(req.get("userLogonName", "")),
+            sam_account_name=str(req.get("samAccountName", "")),
+            password=str(req.get("password", "")),
+            must_change_password=bool(req.get("mustChangePassword", True)),
+            cannot_change_password=bool(req.get("cannotChangePassword", False)),
+            password_never_expires=bool(req.get("passwordNeverExpires", False)),
+            account_disabled=bool(req.get("accountDisabled", False)),
+        ), None
+
     return {"ok": False, "error": "Ação não suportada."}, None
 
 
@@ -2506,10 +2522,12 @@ def _move_ad_computer(raw_dn: str, raw_target_ou_dn: str) -> dict[str, object]:
 
         if not clean_dn or not clean_dn.lower().endswith(f",{base_dn.lower()}"):
             return {"ok": False, "error": "Distinguished Name do computador fora do domínio."}
-        if not target_ou.upper().startswith("OU=") or not target_ou.lower().endswith(f",{base_dn.lower()}"):
+        is_valid_ou = target_ou.upper().startswith("OU=")
+        is_default_computers = target_ou.lower() == f"cn=computers,{base_dn.lower()}"
+        if (not is_valid_ou and not is_default_computers) or not target_ou.lower().endswith(f",{base_dn.lower()}"):
             return {
                 "ok": False,
-                "error": "O destino deve ser uma Unidade Organizacional (OU=...) válida dentro do domínio.",
+                "error": "O destino deve ser uma Unidade Organizacional (OU=...) ou a pasta padrão Computers.",
             }
         if target_ou.lower() == f"ou=domain controllers,{base_dn.lower()}":
             return {
@@ -2524,10 +2542,10 @@ def _move_ad_computer(raw_dn: str, raw_target_ou_dn: str) -> dict[str, object]:
             return {"ok": False, "error": "Computador não encontrado no Samba 4 AD DC."}
 
         ou_entries = _run_ldbsearch(
-            ["-b", target_ou, "-s", "base", "(objectClass=organizationalUnit)", "dn"]
+            ["-b", target_ou, "-s", "base", "(|(objectClass=organizationalUnit)(objectClass=container))", "dn"]
         )
         if not ou_entries:
-            return {"ok": False, "error": "Unidade Organizacional de destino não encontrada."}
+            return {"ok": False, "error": "Contêiner ou Unidade Organizacional de destino não encontrada."}
 
         current_parent = clean_dn.split(",", 1)[1].strip() if "," in clean_dn else ""
         if current_parent.lower() == target_ou.lower():
@@ -2568,6 +2586,150 @@ def _move_ad_computer(raw_dn: str, raw_target_ou_dn: str) -> dict[str, object]:
             return {"ok": False, "error": err_msg or f"ldbrename falhou com código {ren_res.returncode}."}
 
         return {"ok": True, "oldDn": clean_dn, "newDn": new_dn, "targetOuDn": target_ou}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _create_ad_user(
+    *,
+    raw_parent_dn: str,
+    first_name: str,
+    initials: str,
+    last_name: str,
+    full_name: str,
+    user_logon_name: str,
+    sam_account_name: str,
+    password: str,
+    must_change_password: bool,
+    cannot_change_password: bool,
+    password_never_expires: bool,
+    account_disabled: bool,
+) -> dict[str, object]:
+    """Cria um usuário real no Samba 4 AD DC em uma OU ou no contêiner padrão Users."""
+    try:
+        domain_name, _, base_dn = _get_ad_domain_info()
+        clean_parent = raw_parent_dn.strip()
+        if not clean_parent or clean_parent == "domain-root":
+            target_parent = f"CN=Users,{base_dn}"
+        else:
+            is_valid_ou = clean_parent.upper().startswith("OU=")
+            is_users_container = clean_parent.lower() == f"cn=users,{base_dn.lower()}"
+            if (not is_valid_ou and not is_users_container) or not clean_parent.lower().endswith(f",{base_dn.lower()}"):
+                return {
+                    "ok": False,
+                    "error": "Usuários só podem ser criados em Unidades Organizacionais (OU) ou na pasta padrão Users.",
+                }
+            target_parent = clean_parent
+
+        if target_parent.lower() == f"ou=domain controllers,{base_dn.lower()}":
+            return {
+                "ok": False,
+                "error": "Não é permitido criar contas de usuário comuns dentro da OU crítica 'Domain Controllers'.",
+            }
+
+        parent_entries = _run_ldbsearch(
+            ["-b", target_parent, "-s", "base", "(|(objectClass=organizationalUnit)(objectClass=container))", "dn"]
+        )
+        if not parent_entries:
+            return {"ok": False, "error": "Unidade Organizacional ou contêiner Users de destino não encontrado."}
+
+        sam = sam_account_name.strip()
+        if not re.match(r"^[a-zA-Z0-9._-]{1,20}$", sam):
+            return {
+                "ok": False,
+                "error": "O nome de logon (pré-Windows 2000) deve ter até 20 caracteres (letras, números, '.', '_' ou '-').",
+            }
+
+        logon = user_logon_name.strip() or sam
+        if any(ord(c) < 32 for c in logon) or "@" in logon or "/" in logon or "\\" in logon:
+            return {"ok": False, "error": "Nome de logon do usuário inválido."}
+
+        if not password or "\x00" in password or "\n" in password or "\r" in password:
+            return {"ok": False, "error": "Senha inválida."}
+
+        existing_user = _run_ldbsearch(
+            ["-b", base_dn, "-s", "sub", f"(sAMAccountName={sam})", "dn"]
+        )
+        if existing_user:
+            return {"ok": False, "error": f"Já existe uma conta com o logon '{sam}' no domínio."}
+
+        samba_tool_bin = _resolve_samba_tool()
+        if not samba_tool_bin:
+            return {"ok": False, "error": "Binário 'samba-tool' não encontrado no servidor."}
+
+        suffix = f",{base_dn}"
+        relative_ou = (
+            target_parent[: -len(suffix)]
+            if target_parent.lower().endswith(suffix.lower())
+            else target_parent
+        )
+
+        clean_first = first_name.strip()
+        clean_initials = initials.strip()[:6]
+        clean_last = last_name.strip()
+        clean_full = full_name.strip() or " ".join(p for p in (clean_first, clean_last) if p) or sam
+
+        cmd = [
+            samba_tool_bin,
+            "user",
+            "create",
+            sam,
+            password,
+            f"--userou={relative_ou}",
+            f"--upn={logon}@{domain_name}",
+        ]
+        if clean_first:
+            cmd.append(f"--given-name={clean_first}")
+        elif clean_full and not clean_last:
+            cmd.append(f"--given-name={clean_full}")
+        if clean_initials:
+            cmd.append(f"--initials={clean_initials}")
+        if clean_last:
+            cmd.append(f"--surname={clean_last}")
+
+        if must_change_password and not cannot_change_password and not password_never_expires:
+            cmd.append("--must-change-at-next-login")
+
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=25, check=False)
+        if res.returncode != 0:
+            err_msg = (res.stderr or res.stdout or "").strip()
+            return {"ok": False, "error": err_msg or f"samba-tool user create falhou (código {res.returncode})."}
+
+        if password_never_expires:
+            subprocess.run(
+                [samba_tool_bin, "user", "setexpiry", sam, "--noexpiry"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+
+        if account_disabled:
+            subprocess.run(
+                [samba_tool_bin, "user", "disable", sam],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+
+        created_entries = _run_ldbsearch(
+            ["-b", target_parent, "-s", "one", f"(sAMAccountName={sam})", "dn", "cn"]
+        )
+        created_dn = (
+            (created_entries[0].get("dn") or [""])[0]
+            if created_entries
+            else f"CN={clean_full},{target_parent}"
+        )
+
+        return {
+            "ok": True,
+            "dn": created_dn,
+            "samAccountName": sam,
+            "fullName": clean_full,
+            "upn": f"{logon}@{domain_name}",
+            "parentDn": target_parent,
+        }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
