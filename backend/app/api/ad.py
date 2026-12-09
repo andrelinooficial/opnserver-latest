@@ -337,14 +337,13 @@ def set_ad_ou_protection(
         ) from exc
 
 
-@router.delete("/ou")
-def delete_ad_ou(
+def _execute_delete_ad_ou(
     payload: DeleteOuPayload,
     request: Request,
-    session: dict[str, Any] = Depends(require_active_session),
-    db: Session = Depends(get_db),
+    session: dict[str, Any],
+    db: Session,
 ) -> dict[str, Any]:
-    """Exclui uma Unidade Organizacional real do Samba 4 AD DC se não estiver protegida."""
+    """Executa a exclusão segura de uma Unidade Organizacional após checar permissões e proteção."""
     try:
         actor = _ensure_admin_user(session)
         clean_dn = payload.dn.strip()
@@ -413,8 +412,30 @@ def delete_ad_ou(
     except HTTPException:
         raise
     except Exception as exc:
-        logger.exception("Erro inesperado em DELETE /api/ad/ou")
+        logger.exception("Erro inesperado ao excluir OU")
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro interno ao excluir Unidade Organizacional: {exc}",
         ) from exc
+
+
+@router.delete("/ou")
+def delete_ad_ou(
+    payload: DeleteOuPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Exclui uma Unidade Organizacional real do Samba 4 AD DC se não estiver protegida."""
+    return _execute_delete_ad_ou(payload, request, session, db)
+
+
+@router.post("/ou/delete")
+def delete_ad_ou_post(
+    payload: DeleteOuPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Exclui uma Unidade Organizacional via POST (compatível com proxies que restringem corpo em DELETE)."""
+    return _execute_delete_ad_ou(payload, request, session, db)

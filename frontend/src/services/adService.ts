@@ -70,8 +70,8 @@ export function setAdOuProtection(dn: string, protectedFlag: boolean) {
 }
 
 export function deleteAdOu(dn: string, forceSubtree = true) {
-  return apiRequest<{ ok: boolean; deletedDn: string }>('/ad/ou', {
-    method: 'DELETE',
+  return apiRequest<{ ok: boolean; deletedDn: string }>('/ad/ou/delete', {
+    method: 'POST',
     body: JSON.stringify({ dn, forceSubtree }),
   });
 }
