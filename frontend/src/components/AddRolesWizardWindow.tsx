@@ -88,6 +88,28 @@ const SERVER_ROLES = [
   },
 ];
 
+const ROLE_PACKAGES_MAP: Record<string, string[]> = {
+  'ad-ds': [
+    'samba',
+    'samba-ad-dc',
+    'samba-ad-provision',
+    'samba-dsdb-modules',
+    'samba-vfs-modules',
+    'winbind',
+    'libpam-winbind',
+    'libnss-winbind',
+    'krb5-user',
+    'krb5-config',
+    'ldb-tools',
+    'acl',
+    'attr',
+    'bind9-dnsutils',
+  ],
+  dns: ['bind9-dnsutils', 'samba-ad-dc'],
+  fileserver: ['samba', 'samba-vfs-modules', 'acl', 'attr'],
+  dhcp: ['kea-dhcp4-server'],
+};
+
 export function AddRolesWizardWindow({
   open,
   hostname = 'SRV-OPNSERVER',
@@ -113,6 +135,7 @@ export function AddRolesWizardWindow({
   const [focusedRoleId, setFocusedRoleId] = useState<string>('ad-ds');
   const [skipDefault, setSkipDefault] = useState(false);
   const [autoRestart, setAutoRestart] = useState(false);
+  const [showScript, setShowScript] = useState(false);
   const [position, setPosition] = useState({ x: 110, y: 42 });
   const dragRef = useRef<{
     startX: number;
@@ -127,6 +150,7 @@ export function AddRolesWizardWindow({
       setInstallJob(null);
       setInstallError(null);
       setInstallStarting(false);
+      setShowScript(false);
       setPosition({
         x: Math.max(24, Math.round((window.innerWidth - 780) / 2)),
         y: Math.max(24, Math.round((window.innerHeight - 540) / 2)),
@@ -680,42 +704,116 @@ export function AddRolesWizardWindow({
             </>
           )}
 
-          {step === 'confirm' && (
-            <>
-              <p style={{ margin: 0 }}>
-                {t('To install the following roles, role services, or features, click', 'Para instalar as funções, serviços de função ou recursos a seguir, clique em')}{' '}
-                <strong>{t('Install', 'Instalar')}</strong>.
-              </p>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={autoRestart}
-                  onChange={(e) => setAutoRestart(e.target.checked)}
-                />
-                <span>{t('Restart the destination server automatically if required', 'Reiniciar o servidor de destino automaticamente, se necessário')}</span>
-              </label>
-              <div
-                style={{
-                  border: '1px solid #D1D5DB',
-                  backgroundColor: '#FAFAFA',
-                  padding: '10px 12px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: '4px',
-                }}
-              >
-                <strong>
-                  {t(`Selected roles summary (${selectedRoles.length}):`, `Resumo das funções selecionadas (${selectedRoles.length}):`)}
-                </strong>
-                {SERVER_ROLES.filter((r) => selectedRoles.includes(r.id)).map((r) => (
-                  <span key={r.id}>• {language === 'pt-BR' ? r.label : r.labelEn}</span>
-                ))}
-                {selectedRoles.length === 0 && (
-                  <span style={{ color: '#6B7280' }}>{t('No role selected.', 'Nenhuma função selecionada.')}</span>
+          {step === 'confirm' && (() => {
+            const uniquePackages: string[] = [];
+            for (const roleId of selectedRoles) {
+              for (const pkg of ROLE_PACKAGES_MAP[roleId] ?? []) {
+                if (!uniquePackages.includes(pkg)) {
+                  uniquePackages.push(pkg);
+                }
+              }
+            }
+            const installScriptPreview = [
+              '# Executado via opnserver-authd (root) no servidor Ubuntu:',
+              'export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a APT_LISTCHANGES_FRONTEND=none',
+              'apt-get -o DPkg::Lock::Timeout=120 update -qq',
+              ...(selectedRoles.includes('ad-ds')
+                ? [
+                    'debconf-set-selections <<< "krb5-config krb5-config/default_realm string OPNSERVER.LOCAL"',
+                  ]
+                : []),
+              `apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \\`,
+              `  -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \\`,
+              `  ${uniquePackages.join(' ')}`,
+              ...(selectedRoles.includes('ad-ds')
+                ? [
+                    'systemctl stop smbd nmbd winbind samba-ad-dc',
+                    'systemctl disable smbd nmbd winbind samba-ad-dc',
+                    'samba-tool --version',
+                  ]
+                : []),
+            ].join('\n');
+
+            return (
+              <>
+                <p style={{ margin: 0 }}>
+                  {t('To install the following roles, role services, or features, click', 'Para instalar as funções, serviços de função ou recursos a seguir, clique em')}{' '}
+                  <strong>{t('Install', 'Instalar')}</strong>.
+                </p>
+                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={autoRestart}
+                    onChange={(e) => setAutoRestart(e.target.checked)}
+                  />
+                  <span>{t('Restart the destination server automatically if required', 'Reiniciar o servidor de destino automaticamente, se necessário')}</span>
+                </label>
+                <div
+                  style={{
+                    border: '1px solid #D1D5DB',
+                    backgroundColor: '#FAFAFA',
+                    padding: '10px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px',
+                  }}
+                >
+                  <strong>
+                    {t(`Selected roles summary (${selectedRoles.length}):`, `Resumo das funções selecionadas (${selectedRoles.length}):`)}
+                  </strong>
+                  {SERVER_ROLES.filter((r) => selectedRoles.includes(r.id)).map((r) => (
+                    <span key={r.id}>• {language === 'pt-BR' ? r.label : r.labelEn}</span>
+                  ))}
+                  {selectedRoles.length === 0 && (
+                    <span style={{ color: '#6B7280' }}>{t('No role selected.', 'Nenhuma função selecionada.')}</span>
+                  )}
+                </div>
+
+                {selectedRoles.length > 0 && (
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setShowScript((prev) => !prev)}
+                      style={{
+                        minWidth: '92px',
+                        height: '24px',
+                        padding: '0 12px',
+                        fontSize: '12px',
+                        backgroundColor: '#E1E1E1',
+                        border: '1px solid #ADADAD',
+                        color: '#111827',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {showScript
+                        ? t('Hide script', 'Ocultar script')
+                        : t('View script', 'Exibir script')}
+                    </button>
+                  </div>
                 )}
-              </div>
-            </>
-          )}
+
+                {showScript && selectedRoles.length > 0 && (
+                  <pre
+                    style={{
+                      margin: 0,
+                      padding: '8px 10px',
+                      backgroundColor: '#F8FAFC',
+                      border: '1px solid #CBD5E1',
+                      color: '#1E293B',
+                      fontSize: '11.5px',
+                      lineHeight: '1.45',
+                      overflowX: 'auto',
+                      maxHeight: '150px',
+                      overflowY: 'auto',
+                      userSelect: 'text',
+                    }}
+                  >
+                    {installScriptPreview}
+                  </pre>
+                )}
+              </>
+            );
+          })()}
 
           {step === 'results' && (() => {
             const pct = installJob?.percent ?? (installStarting ? 5 : 0);
