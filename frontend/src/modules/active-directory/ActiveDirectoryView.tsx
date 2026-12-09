@@ -47,23 +47,6 @@ import {
 } from '../../services/adService';
 import { useI18n } from '../../i18n/I18nContext';
 
-const DEFAULT_AD_CONTAINERS: AdContainerNode[] = [
-  { dn: 'CN=Builtin', name: 'Builtin', kind: 'builtin' },
-  { dn: 'CN=Computers', name: 'Computers', kind: 'container' },
-  { dn: 'OU=Domain Controllers', name: 'Domain Controllers', kind: 'dc' },
-  {
-    dn: 'CN=ForeignSecurityPrincipals',
-    name: 'ForeignSecurityPrincipals',
-    kind: 'container',
-  },
-  {
-    dn: 'CN=Managed Service Accounts',
-    name: 'Managed Service Accounts',
-    kind: 'container',
-  },
-  { dn: 'CN=Users', name: 'Users', kind: 'container' },
-];
-
 const useStyles = makeStyles({
   root: {
     display: 'flex',
@@ -342,11 +325,9 @@ function renderAdObjectIcon(type: AdObjectType) {
 export function ActiveDirectoryView() {
   const styles = useStyles();
   const { t } = useI18n();
-  const [domainName, setDomainName] = useState<string>('opnserver.local');
-  const [containers, setContainers] = useState<AdContainerNode[]>(
-    DEFAULT_AD_CONTAINERS
-  );
-  const [selectedNodeDn, setSelectedNodeDn] = useState<string>('CN=Users');
+  const [domainName, setDomainName] = useState<string>('');
+  const [containers, setContainers] = useState<AdContainerNode[]>([]);
+  const [selectedNodeDn, setSelectedNodeDn] = useState<string>('');
   const [treeVisible, setTreeVisible] = useState(true);
   const [domainExpanded, setDomainExpanded] = useState(true);
   const [savestatesExpanded, setSavestatesExpanded] = useState(false);
@@ -370,11 +351,19 @@ export function ActiveDirectoryView() {
     try {
       const overview = await fetchAdOverview();
       setDomainName(overview.domainName);
-      if (overview.containers.length > 0) {
-        setContainers(overview.containers);
-      }
+      setContainers(overview.containers);
+      setSelectedNodeDn((prev) => {
+        if (prev && (prev === 'domain-root' || prev === 'savestates' || overview.containers.some((c) => c.dn === prev))) {
+          return prev;
+        }
+        const usersNode = overview.containers.find((c) => c.name.toLowerCase() === 'users');
+        return usersNode?.dn ?? overview.containers[0]?.dn ?? 'domain-root';
+      });
       setError(null);
     } catch (err) {
+      setDomainName('');
+      setContainers([]);
+      setObjects([]);
       setError(
         err instanceof Error
           ? err.message
@@ -389,6 +378,10 @@ export function ActiveDirectoryView() {
   }, [t]);
 
   const loadNodeObjects = useCallback(async (dn: string) => {
+    if (!dn) {
+      setObjects([]);
+      return;
+    }
     if (dn === 'savestates') {
       setObjects([]);
       return;
@@ -693,24 +686,26 @@ export function ActiveDirectoryView() {
                 <span>{t('Saved Queries', 'Consultas salvas')}</span>
               </button>
 
-              <button
-                type="button"
-                className={`${styles.treeRow} ${styles.treeChildRow} ${
-                  selectedNodeDn === 'domain-root' ? styles.treeRowSelected : ''
-                }`}
-                onClick={() => {
-                  setDomainExpanded((prev) => !prev);
-                  setSelectedNodeDn('domain-root');
-                }}
-              >
-                {domainExpanded ? (
-                  <ChevronDown16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
-                ) : (
-                  <ChevronRight16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
-                )}
-                <MmcDomainIcon />
-                <span>{domainName}</span>
-              </button>
+              {domainName && (
+                <button
+                  type="button"
+                  className={`${styles.treeRow} ${styles.treeChildRow} ${
+                    selectedNodeDn === 'domain-root' ? styles.treeRowSelected : ''
+                  }`}
+                  onClick={() => {
+                    setDomainExpanded((prev) => !prev);
+                    setSelectedNodeDn('domain-root');
+                  }}
+                >
+                  {domainExpanded ? (
+                    <ChevronDown16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
+                  ) : (
+                    <ChevronRight16Regular style={{ color: '#6B7280', flexShrink: 0 }} />
+                  )}
+                  <MmcDomainIcon />
+                  <span>{domainName}</span>
+                </button>
+              )}
 
               {domainExpanded &&
                 containers.map((node) => (
@@ -807,7 +802,10 @@ export function ActiveDirectoryView() {
                         }}
                       >
                         {renderAdObjectIcon(obj.type)}
-                        <span>{obj.name}</span>
+                        <span style={obj.enabled === false ? { color: '#6B7280' } : undefined}>
+                          {obj.name}
+                          {obj.enabled === false ? ` (${t('Disabled', 'Desativado')})` : ''}
+                        </span>
                       </span>
                     </td>
                     <td className={styles.mmcTd}>

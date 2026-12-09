@@ -2,6 +2,7 @@
 
 from fastapi import FastAPI
 
+from app.api.ad import router as ad_router
 from app.api.auth import router as auth_router
 from app.api.explorer import router as explorer_router
 from app.api.health import router as health_router
@@ -29,6 +30,7 @@ app.include_router(system_router, prefix="/api")
 app.include_router(monitoring_router, prefix="/api")
 
 # Módulos principais V1 (AD, DNS, DHCP, Fileserver e Rede)
+app.include_router(ad_router, prefix="/api")
 app.include_router(network_router, prefix="/api")
 app.include_router(roles_router, prefix="/api")
 

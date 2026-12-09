@@ -8,7 +8,9 @@ validar e alterar a senha apenas da conta local autorizada (`opnserver`).
 
 from __future__ import annotations
 
+import base64
 import ctypes
+import base64
 import ctypes.util
 import fcntl
 import grp
@@ -1989,7 +1991,254 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
         job_id = str(req.get("jobId", "")).strip()
         return _get_promote_ad_status(job_id), None
 
+    if action == "get_ad_overview":
+        return _get_ad_overview(), None
+
+    if action == "get_ad_objects":
+        dn = str(req.get("dn", "")).strip()
+        return _get_ad_objects(dn), None
+
     return {"ok": False, "error": "Ação não suportada."}, None
+
+
+def _parse_ldif_entries(raw: str) -> list[dict[str, list[str]]]:
+    """Converte saída LDIF do ldbsearch em lista de dicionários com chaves em minúsculo."""
+    unfolded: list[str] = []
+    for line in raw.splitlines():
+        if line.startswith(" ") and unfolded:
+            unfolded[-1] += line[1:]
+        else:
+            unfolded.append(line)
+
+    entries: list[dict[str, list[str]]] = []
+    current: dict[str, list[str]] = {}
+    for line in unfolded:
+        if not line.strip():
+            if current and "dn" in current:
+                entries.append(current)
+            current = {}
+            continue
+        if line.startswith("#") or line.startswith("ref:"):
+            continue
+        if ":: " in line:
+            key, b64_val = line.split(":: ", 1)
+            try:
+                val = base64.b64decode(b64_val.strip()).decode("utf-8", errors="replace")
+            except Exception:
+                val = b64_val.strip()
+            current.setdefault(key.strip().lower(), []).append(val)
+        elif ": " in line:
+            key, val = line.split(": ", 1)
+            current.setdefault(key.strip().lower(), []).append(val)
+    if current and "dn" in current:
+        entries.append(current)
+    return entries
+
+
+def _run_ldbsearch(args: list[str]) -> list[dict[str, list[str]]]:
+    """Executa ldbsearch contra /var/lib/samba/private/sam.ldb."""
+    sam_ldb = Path("/var/lib/samba/private/sam.ldb")
+    if not sam_ldb.exists():
+        raise RuntimeError("Samba 4 AD DC ainda não foi promovido neste servidor.")
+    ldb_bin = shutil.which("ldbsearch") or "/usr/bin/ldbsearch"
+    if not Path(ldb_bin).is_file():
+        raise RuntimeError("Utilitário 'ldbsearch' (ldb-tools) não encontrado no servidor.")
+    res = subprocess.run(
+        [ldb_bin, "-H", str(sam_ldb), *args],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(res.stderr.strip() or f"ldbsearch falhou com código {res.returncode}.")
+    return _parse_ldif_entries(res.stdout)
+
+
+def _get_ad_domain_info() -> tuple[str, str, str]:
+    """Retorna (domainName, netbiosName, baseDn) reais do Samba 4 AD DC provisionado."""
+    base_entries = _run_ldbsearch(["-s", "base", "(objectClass=*)", "defaultNamingContext"])
+    base_dn = ""
+    if base_entries:
+        vals = base_entries[0].get("defaultnamingcontext", [])
+        if vals:
+            base_dn = vals[0].strip()
+    if not base_dn:
+        raise RuntimeError("Não foi possível identificar defaultNamingContext em sam.ldb.")
+
+    dc_parts = [
+        part.split("=", 1)[1].strip()
+        for part in base_dn.split(",")
+        if part.strip().upper().startswith("DC=") and "=" in part
+    ]
+    domain_name = ".".join(dc_parts).lower() if dc_parts else base_dn
+    netbios_name = dc_parts[0].upper() if dc_parts else "OPNSERVER"
+
+    smb_conf = Path("/etc/samba/smb.conf")
+    if smb_conf.exists():
+        for line in smb_conf.read_text(encoding="utf-8", errors="replace").splitlines():
+            stripped = line.strip()
+            if "=" not in stripped or stripped.startswith(("#", ";", "[")):
+                continue
+            k, v = [x.strip() for x in stripped.split("=", 1)]
+            if k.lower() == "realm" and v:
+                domain_name = v.lower()
+            elif k.lower() == "workgroup" and v:
+                netbios_name = v.upper()
+
+    return domain_name, netbios_name, base_dn
+
+
+def _get_ad_overview() -> dict[str, object]:
+    """Consulta a árvore real de contêineres e OUs do Samba 4 AD DC."""
+    try:
+        domain_name, netbios_name, base_dn = _get_ad_domain_info()
+        entries = _run_ldbsearch(
+            [
+                "-b",
+                base_dn,
+                "-s",
+                "one",
+                "(|(objectClass=container)(objectClass=organizationalUnit)(objectClass=builtinDomain))",
+                "dn",
+                "cn",
+                "ou",
+                "name",
+                "objectClass",
+            ]
+        )
+        priority_order = {
+            "builtin": 0,
+            "computers": 1,
+            "domain controllers": 2,
+            "foreignsecurityprincipals": 3,
+            "managed service accounts": 4,
+            "users": 5,
+        }
+        containers: list[dict[str, object]] = []
+        for entry in entries:
+            dn = (entry.get("dn") or [""])[0].strip()
+            if not dn or dn.lower() == base_dn.lower():
+                continue
+            name = (
+                (entry.get("name") or [""])[0]
+                or (entry.get("ou") or [""])[0]
+                or (entry.get("cn") or [""])[0]
+                or dn.split(",", 1)[0]
+            ).strip()
+            classes = {c.lower() for c in entry.get("objectclass", [])}
+            if "builtindomain" in classes or name.lower() == "builtin":
+                kind = "builtin"
+            elif dn.upper().startswith("OU=DOMAIN CONTROLLERS,"):
+                kind = "dc"
+            elif "organizationalunit" in classes:
+                kind = "ou"
+            else:
+                kind = "container"
+            containers.append({"dn": dn, "name": name, "kind": kind})
+
+        containers.sort(key=lambda c: (priority_order.get(str(c["name"]).lower(), 50), str(c["name"]).lower()))
+        return {
+            "ok": True,
+            "domainName": domain_name,
+            "netbiosName": netbios_name,
+            "baseDn": base_dn,
+            "containers": containers,
+            "savestates": [],
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _get_ad_objects(raw_dn: str) -> dict[str, object]:
+    """Lista objetos reais (usuários, grupos, computadores, OUs) de um contêiner AD."""
+    try:
+        _, _, base_dn = _get_ad_domain_info()
+        clean_dn = raw_dn.strip()
+        if not clean_dn or clean_dn == "domain-root":
+            target_dn = base_dn
+        elif "DC=" not in clean_dn.upper():
+            target_dn = f"{clean_dn},{base_dn}"
+        else:
+            target_dn = clean_dn
+
+        if not target_dn.lower().endswith(base_dn.lower()):
+            return {"ok": False, "error": "Distinguished Name fora do domínio configurado."}
+
+        entries = _run_ldbsearch(
+            [
+                "-b",
+                target_dn,
+                "-s",
+                "one",
+                "(objectClass=*)",
+                "dn",
+                "cn",
+                "ou",
+                "name",
+                "sAMAccountName",
+                "objectClass",
+                "description",
+                "userAccountControl",
+                "dNSHostName",
+            ]
+        )
+
+        type_rank = {
+            "Unidade Organizacional": 0,
+            "Contêiner": 1,
+            "Usuário": 2,
+            "Grupo de Segurança": 3,
+            "Computador": 4,
+        }
+        objects: list[dict[str, object]] = []
+        for entry in entries:
+            dn = (entry.get("dn") or [""])[0].strip()
+            if not dn or dn.lower() == target_dn.lower():
+                continue
+            classes = {c.lower() for c in entry.get("objectclass", [])}
+            if "computer" in classes:
+                obj_type = "Computador"
+            elif "person" in classes or "user" in classes:
+                obj_type = "Usuário"
+            elif "group" in classes:
+                obj_type = "Grupo de Segurança"
+            elif "organizationalunit" in classes:
+                obj_type = "Unidade Organizacional"
+            else:
+                obj_type = "Contêiner"
+
+            name = (
+                (entry.get("cn") or [""])[0]
+                or (entry.get("ou") or [""])[0]
+                or (entry.get("name") or [""])[0]
+                or (entry.get("samaccountname") or [""])[0]
+                or dn.split(",", 1)[0]
+            ).strip()
+
+            description = (entry.get("description") or [""])[0].strip()
+            if not description and obj_type == "Computador":
+                description = (entry.get("dnshostname") or [""])[0].strip()
+
+            item: dict[str, object] = {
+                "dn": dn,
+                "name": name,
+                "type": obj_type,
+                "description": description,
+            }
+            uac_vals = entry.get("useraccountcontrol") or []
+            if uac_vals:
+                try:
+                    uac = int(uac_vals[0])
+                    item["enabled"] = (uac & 2) == 0
+                except ValueError:
+                    pass
+            objects.append(item)
+
+        objects.sort(key=lambda o: (type_rank.get(str(o["type"]), 9), str(o["name"]).lower()))
+        return {"ok": True, "objects": objects}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def main() -> int:
