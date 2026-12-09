@@ -2057,23 +2057,20 @@ def _run_ldbsearch(args: list[str]) -> list[dict[str, list[str]]]:
 
 def _get_ad_domain_info() -> tuple[str, str, str]:
     """Retorna (domainName, netbiosName, baseDn) reais do Samba 4 AD DC provisionado."""
-    base_entries = _run_ldbsearch(["-s", "base", "(objectClass=*)", "defaultNamingContext"])
     base_dn = ""
-    if base_entries:
-        vals = base_entries[0].get("defaultnamingcontext", [])
-        if vals:
-            base_dn = vals[0].strip()
+    domain_entries = _run_ldbsearch(["(objectClass=domainDNS)", "dn", "name"])
+    if domain_entries:
+        base_dn = (domain_entries[0].get("dn") or [""])[0].strip()
+
     if not base_dn:
-        raise RuntimeError("Não foi possível identificar defaultNamingContext em sam.ldb.")
+        base_entries = _run_ldbsearch(["-s", "base", "(objectClass=*)", "defaultNamingContext"])
+        if base_entries:
+            vals = base_entries[0].get("defaultnamingcontext", [])
+            if vals:
+                base_dn = vals[0].strip()
 
-    dc_parts = [
-        part.split("=", 1)[1].strip()
-        for part in base_dn.split(",")
-        if part.strip().upper().startswith("DC=") and "=" in part
-    ]
-    domain_name = ".".join(dc_parts).lower() if dc_parts else base_dn
-    netbios_name = dc_parts[0].upper() if dc_parts else "OPNSERVER"
-
+    domain_name = ""
+    netbios_name = ""
     smb_conf = Path("/etc/samba/smb.conf")
     if smb_conf.exists():
         for line in smb_conf.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -2085,6 +2082,22 @@ def _get_ad_domain_info() -> tuple[str, str, str]:
                 domain_name = v.lower()
             elif k.lower() == "workgroup" and v:
                 netbios_name = v.upper()
+
+    if not base_dn and domain_name:
+        base_dn = ",".join(f"DC={part}" for part in domain_name.split(".") if part)
+
+    if not base_dn:
+        raise RuntimeError("Não foi possível identificar o domínio base (domainDNS) em sam.ldb.")
+
+    dc_parts = [
+        part.split("=", 1)[1].strip()
+        for part in base_dn.split(",")
+        if part.strip().upper().startswith("DC=") and "=" in part
+    ]
+    if not domain_name:
+        domain_name = ".".join(dc_parts).lower() if dc_parts else base_dn
+    if not netbios_name:
+        netbios_name = dc_parts[0].upper() if dc_parts else "OPNSERVER"
 
     return domain_name, netbios_name, base_dn
 
