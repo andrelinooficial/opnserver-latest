@@ -169,6 +169,11 @@ class UpdateUserPayload(BaseModel):
     accountDisabled: bool = False
     unlockAccount: bool = False
     logonHours: list[bool] | None = Field(default=None, min_length=168, max_length=168)
+    profilePath: str = Field(default="", max_length=260)
+    scriptPath: str = Field(default="", max_length=260)
+    homeDirectory: str = Field(default="", max_length=260)
+    homeDrive: str = Field(default="", max_length=4)
+    memberOfDns: list[str] | None = None
 
 
 class UpdateOuPayload(BaseModel):
@@ -298,6 +303,28 @@ def save_ad_view_preferences(
         "ok": True,
         "hideSystemUsersAndGroups": payload.hideSystemUsersAndGroups,
     }
+
+
+@router.get("/groups")
+def list_ad_groups() -> list[dict[str, Any]]:
+    """Lista todos os grupos do domínio Samba 4 AD DC para seleção em 'Membro de'."""
+    try:
+        res = _call_authd({"action": "list_ad_groups"}, timeout_sec=20.0)
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(res.get("error") or "Não foi possível listar os grupos do Active Directory."),
+            )
+        groups = res.get("groups", [])
+        return groups if isinstance(groups, list) else []
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em GET /api/ad/groups")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao consultar grupos do Active Directory: {exc}",
+        ) from exc
 
 
 @router.get("/objects")
@@ -903,6 +930,11 @@ def _execute_update_ad_user(
                 "accountDisabled": payload.accountDisabled,
                 "unlockAccount": payload.unlockAccount,
                 "logonHours": payload.logonHours,
+                "profilePath": payload.profilePath,
+                "scriptPath": payload.scriptPath,
+                "homeDirectory": payload.homeDirectory,
+                "homeDrive": payload.homeDrive,
+                "memberOfDns": payload.memberOfDns,
             },
             timeout_sec=25.0,
         )

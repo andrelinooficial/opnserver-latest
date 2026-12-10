@@ -38,6 +38,7 @@ import {
   deleteAdComputer,
   deleteAdOu,
   deleteAdUser,
+  fetchAdGroups,
   fetchAdObjects,
   fetchAdOuDetails,
   fetchAdOverview,
@@ -52,8 +53,10 @@ import {
   updateAdUser,
   type AdContainerNode,
   type AdDirectoryObject,
+  type AdGroupItem,
   type AdOuDetails,
   type AdUserDetails,
+  type AdUserGroupMembership,
   type AdObjectType,
 } from '../../services/adService';
 import { useI18n } from '../../i18n/I18nContext';
@@ -580,7 +583,7 @@ export function ActiveDirectoryView() {
   const [deleteUserSubmitting, setDeleteUserSubmitting] = useState<boolean>(false);
   const [deleteUserError, setDeleteUserError] = useState<string | null>(null);
   const [userPropsOpen, setUserPropsOpen] = useState<boolean>(false);
-  const [userPropsTab, setUserPropsTab] = useState<'general' | 'account'>('general');
+  const [userPropsTab, setUserPropsTab] = useState<'general' | 'account' | 'profile' | 'memberOf'>('general');
   const [userPropsLoading, setUserPropsLoading] = useState<boolean>(false);
   const [userPropsSaving, setUserPropsSaving] = useState<boolean>(false);
   const [userPropsError, setUserPropsError] = useState<string | null>(null);
@@ -608,7 +611,21 @@ export function ActiveDirectoryView() {
     isLockedOut: boolean;
     unlockAccount: boolean;
     logonHours: boolean[];
+    profilePath: string;
+    scriptPath: string;
+    homeFolderMode: 'local' | 'connect';
+    homeDrive: string;
+    homeDirectory: string;
+    primaryGroupName: string;
+    memberOfGroups: AdUserGroupMembership[];
   } | null>(null);
+  const [selectedMemberGroupDn, setSelectedMemberGroupDn] = useState<string>('');
+  const [groupPickerOpen, setGroupPickerOpen] = useState<boolean>(false);
+  const [groupPickerLoading, setGroupPickerLoading] = useState<boolean>(false);
+  const [groupPickerError, setGroupPickerError] = useState<string | null>(null);
+  const [availableGroups, setAvailableGroups] = useState<AdGroupItem[]>([]);
+  const [groupPickerSearch, setGroupPickerSearch] = useState<string>('');
+  const [groupPickerSelectedDns, setGroupPickerSelectedDns] = useState<string[]>([]);
   const [logonHoursOpen, setLogonHoursOpen] = useState<boolean>(false);
   const [logonHoursDraft, setLogonHoursDraft] = useState<boolean[]>(() => Array(168).fill(true));
   const [logonHoursSel, setLogonHoursSel] = useState<{
@@ -1161,7 +1178,15 @@ export function ActiveDirectoryView() {
         Array.isArray(details.logonHours) && details.logonHours.length === 168
           ? details.logonHours.map(Boolean)
           : Array(168).fill(true),
+      profilePath: details.profilePath ?? '',
+      scriptPath: details.scriptPath ?? '',
+      homeFolderMode: details.homeDrive ? 'connect' : 'local',
+      homeDrive: details.homeDrive || 'H:',
+      homeDirectory: details.homeDirectory ?? '',
+      primaryGroupName: details.primaryGroupName || 'Domain Users',
+      memberOfGroups: Array.isArray(details.memberOfGroups) ? details.memberOfGroups : [],
     });
+    setSelectedMemberGroupDn('');
   }
 
   async function openUserPropertiesDialog(dn: string, fallbackName: string) {
@@ -1211,6 +1236,20 @@ export function ActiveDirectoryView() {
             Array.isArray(userPropsInitial.logonHours) && userPropsInitial.logonHours.length === 168
               ? userPropsInitial.logonHours.map(Boolean)
               : Array(168).fill(true)
+          ) ||
+        userPropsForm.profilePath !== (userPropsInitial.profilePath ?? '') ||
+        userPropsForm.scriptPath !== (userPropsInitial.scriptPath ?? '') ||
+        userPropsForm.homeDirectory !== (userPropsInitial.homeDirectory ?? '') ||
+        (userPropsForm.homeFolderMode === 'connect' ? userPropsForm.homeDrive : '') !==
+          (userPropsInitial.homeDrive ?? '') ||
+        JSON.stringify(
+          userPropsForm.memberOfGroups.filter((g) => !g.isPrimary).map((g) => g.dn.toLowerCase()).sort()
+        ) !==
+          JSON.stringify(
+            (userPropsInitial.memberOfGroups ?? [])
+              .filter((g) => !g.isPrimary)
+              .map((g) => g.dn.toLowerCase())
+              .sort()
           ))
   );
 
@@ -1244,6 +1283,14 @@ export function ActiveDirectoryView() {
         accountDisabled: userPropsForm.accountDisabled,
         unlockAccount: userPropsForm.unlockAccount,
         logonHours: userPropsForm.logonHours,
+        profilePath: userPropsForm.profilePath.trim(),
+        scriptPath: userPropsForm.scriptPath.trim(),
+        homeDirectory: userPropsForm.homeDirectory.trim(),
+        homeDrive:
+          userPropsForm.homeFolderMode === 'connect' && userPropsForm.homeDirectory.trim()
+            ? userPropsForm.homeDrive
+            : '',
+        memberOfDns: userPropsForm.memberOfGroups.filter((g) => !g.isPrimary).map((g) => g.dn),
       });
       applyUserDetailsToForm(updated);
       await loadNodeObjects(selectedNodeDn);
@@ -1301,6 +1348,26 @@ export function ActiveDirectoryView() {
       (ouPropsForm.name.trim() !== (ouPropsInitial.name ?? '').trim() ||
         ouPropsForm.description.trim() !== (ouPropsInitial.description ?? '').trim())
   );
+
+  async function openGroupPickerDialog() {
+    setGroupPickerOpen(true);
+    setGroupPickerSearch('');
+    setGroupPickerSelectedDns([]);
+    setGroupPickerError(null);
+    setGroupPickerLoading(true);
+    try {
+      const groups = await fetchAdGroups();
+      setAvailableGroups(groups);
+    } catch (err) {
+      setGroupPickerError(
+        err instanceof Error
+          ? err.message
+          : t('Could not load domain groups.', 'Não foi possível carregar os grupos do domínio.')
+      );
+    } finally {
+      setGroupPickerLoading(false);
+    }
+  }
 
   async function saveOuProperties(closeAfter: boolean) {
     if (!ouPropsForm || !ouPropsTargetDn || ouPropsSaving) return;
@@ -3378,6 +3445,38 @@ export function ActiveDirectoryView() {
               >
                 {t('Account', 'Conta')}
               </button>
+              <button
+                type="button"
+                onClick={() => setUserPropsTab('profile')}
+                style={{
+                  padding: '4px 12px',
+                  fontSize: '12px',
+                  border: '1px solid #D1D5DB',
+                  borderBottom: userPropsTab === 'profile' ? '1px solid #FFFFFF' : '1px solid #D1D5DB',
+                  backgroundColor: userPropsTab === 'profile' ? '#FFFFFF' : '#E5E7EB',
+                  color: '#111827',
+                  marginBottom: '-1px',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('Profile', 'Perfil')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setUserPropsTab('memberOf')}
+                style={{
+                  padding: '4px 12px',
+                  fontSize: '12px',
+                  border: '1px solid #D1D5DB',
+                  borderBottom: userPropsTab === 'memberOf' ? '1px solid #FFFFFF' : '1px solid #D1D5DB',
+                  backgroundColor: userPropsTab === 'memberOf' ? '#FFFFFF' : '#E5E7EB',
+                  color: '#111827',
+                  marginBottom: '-1px',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('Member Of', 'Membro de')}
+              </button>
             </div>
 
             <div
@@ -3520,7 +3619,7 @@ export function ActiveDirectoryView() {
                       />
                     </div>
                   </>
-                ) : (
+                ) : userPropsTab === 'account' ? (
                   <>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                       <label htmlFor="opn-prop-upn">{t('User logon name:', 'Nome de logon do usuário:')}</label>
@@ -3704,6 +3803,228 @@ export function ActiveDirectoryView() {
                       </div>
                     </div>
                   </>
+                ) : userPropsTab === 'profile' ? (
+                  <>
+                    <div style={{ border: '1px solid #D1D5DB', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <span style={{ fontWeight: 600, color: '#111827' }}>{t('User profile', 'Perfil do usuário')}</span>
+                      <div style={{ display: 'grid', gridTemplateColumns: '115px minmax(0, 1fr)', alignItems: 'center', gap: '8px' }}>
+                        <label htmlFor="opn-prop-profile-path">{t('Profile path:', 'Caminho do perfil:')}</label>
+                        <input
+                          id="opn-prop-profile-path"
+                          type="text"
+                          placeholder="\\servidor\perfis\%username%"
+                          disabled={userPropsSaving}
+                          value={userPropsForm.profilePath}
+                          onChange={(e) => setUserPropsForm((p) => (p ? { ...p, profilePath: e.target.value } : p))}
+                          style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                        />
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '115px minmax(0, 1fr)', alignItems: 'center', gap: '8px' }}>
+                        <label htmlFor="opn-prop-script-path">{t('Logon script:', 'Script de logon:')}</label>
+                        <input
+                          id="opn-prop-script-path"
+                          type="text"
+                          placeholder="logon.bat"
+                          disabled={userPropsSaving}
+                          value={userPropsForm.scriptPath}
+                          onChange={(e) => setUserPropsForm((p) => (p ? { ...p, scriptPath: e.target.value } : p))}
+                          style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                        />
+                      </div>
+                    </div>
+
+                    <div style={{ border: '1px solid #D1D5DB', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '10px', marginTop: '4px' }}>
+                      <span style={{ fontWeight: 600, color: '#111827' }}>{t('Home folder', 'Pasta base')}</span>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '115px minmax(0, 1fr)', alignItems: 'center', gap: '8px' }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                          <input
+                            type="radio"
+                            name="opn-home-mode"
+                            checked={userPropsForm.homeFolderMode === 'local'}
+                            disabled={userPropsSaving}
+                            onChange={() => setUserPropsForm((p) => (p ? { ...p, homeFolderMode: 'local' } : p))}
+                          />
+                          <span>{t('Local path:', 'Caminho local:')}</span>
+                        </label>
+                        <input
+                          type="text"
+                          disabled={userPropsSaving || userPropsForm.homeFolderMode !== 'local'}
+                          value={userPropsForm.homeFolderMode === 'local' ? userPropsForm.homeDirectory : ''}
+                          onChange={(e) => setUserPropsForm((p) => (p ? { ...p, homeDirectory: e.target.value } : p))}
+                          style={{
+                            width: '100%',
+                            minWidth: 0,
+                            boxSizing: 'border-box',
+                            height: '22px',
+                            padding: '0 6px',
+                            border: '1px solid #9CA3AF',
+                            backgroundColor: userPropsForm.homeFolderMode === 'local' ? '#FFFFFF' : '#F3F4F6',
+                            fontSize: '12px',
+                          }}
+                        />
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '115px 68px 34px minmax(0, 1fr)', alignItems: 'center', gap: '6px' }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                          <input
+                            type="radio"
+                            name="opn-home-mode"
+                            checked={userPropsForm.homeFolderMode === 'connect'}
+                            disabled={userPropsSaving}
+                            onChange={() => setUserPropsForm((p) => (p ? { ...p, homeFolderMode: 'connect' } : p))}
+                          />
+                          <span>{t('Connect:', 'Conectar:')}</span>
+                        </label>
+                        <select
+                          disabled={userPropsSaving || userPropsForm.homeFolderMode !== 'connect'}
+                          value={userPropsForm.homeDrive}
+                          onChange={(e) => setUserPropsForm((p) => (p ? { ...p, homeDrive: e.target.value } : p))}
+                          style={{ height: '22px', border: '1px solid #9CA3AF', fontSize: '12px', backgroundColor: userPropsForm.homeFolderMode === 'connect' ? '#FFFFFF' : '#F3F4F6' }}
+                        >
+                          {Array.from({ length: 23 }, (_, idx) => `${String.fromCharCode(68 + idx)}:`).map((drv) => (
+                            <option key={drv} value={drv}>{drv}</option>
+                          ))}
+                        </select>
+                        <span style={{ textAlign: 'right' }}>{t('To:', 'Para:')}</span>
+                        <input
+                          type="text"
+                          placeholder="\\servidor\home\%username%"
+                          disabled={userPropsSaving || userPropsForm.homeFolderMode !== 'connect'}
+                          value={userPropsForm.homeFolderMode === 'connect' ? userPropsForm.homeDirectory : ''}
+                          onChange={(e) => setUserPropsForm((p) => (p ? { ...p, homeDirectory: e.target.value } : p))}
+                          style={{
+                            width: '100%',
+                            minWidth: 0,
+                            boxSizing: 'border-box',
+                            height: '22px',
+                            padding: '0 6px',
+                            border: '1px solid #9CA3AF',
+                            backgroundColor: userPropsForm.homeFolderMode === 'connect' ? '#FFFFFF' : '#F3F4F6',
+                            fontSize: '12px',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', flex: 1 }}>
+                      <span>{t('Member of:', 'Membro de:')}</span>
+                      <div
+                        style={{
+                          border: '1px solid #9CA3AF',
+                          backgroundColor: '#FFFFFF',
+                          height: '195px',
+                          overflowY: 'auto',
+                        }}
+                      >
+                        {userPropsForm.memberOfGroups.length === 0 ? (
+                          <div style={{ padding: '10px', color: '#6B7280' }}>
+                            {t('No group memberships.', 'Nenhuma participação em grupo.')}
+                          </div>
+                        ) : (
+                          userPropsForm.memberOfGroups.map((grp) => {
+                            const isSelected = selectedMemberGroupDn.toLowerCase() === grp.dn.toLowerCase();
+                            return (
+                              <div
+                                key={grp.dn}
+                                onClick={() => setSelectedMemberGroupDn(grp.dn)}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: '8px',
+                                  padding: '4px 8px',
+                                  cursor: 'pointer',
+                                  backgroundColor: isSelected ? '#CCE8FF' : 'transparent',
+                                }}
+                              >
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                  <MmcGroupIcon />
+                                  <span>{grp.name}</span>
+                                </span>
+                                {grp.isPrimary && (
+                                  <span style={{ fontSize: '11px', color: '#4B5563' }}>
+                                    {t('(Primary)', '(Primário)')}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      <div style={{ display: 'flex', gap: '8px', paddingTop: '2px' }}>
+                        <button
+                          type="button"
+                          disabled={userPropsSaving}
+                          onClick={() => void openGroupPickerDialog()}
+                          style={{
+                            minWidth: '84px',
+                            height: '23px',
+                            fontSize: '12px',
+                            backgroundColor: '#E1E1E1',
+                            border: '1px solid #ADADAD',
+                            color: '#111827',
+                            cursor: userPropsSaving ? 'default' : 'pointer',
+                          }}
+                        >
+                          {t('Add...', 'Adicionar...')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            userPropsSaving ||
+                            !selectedMemberGroupDn ||
+                            Boolean(
+                              userPropsForm.memberOfGroups.find(
+                                (g) => g.dn.toLowerCase() === selectedMemberGroupDn.toLowerCase() && g.isPrimary
+                              )
+                            )
+                          }
+                          onClick={() => {
+                            setUserPropsForm((p) =>
+                              p
+                                ? {
+                                    ...p,
+                                    memberOfGroups: p.memberOfGroups.filter(
+                                      (g) => g.dn.toLowerCase() !== selectedMemberGroupDn.toLowerCase() || g.isPrimary
+                                    ),
+                                  }
+                                : p
+                            );
+                            setSelectedMemberGroupDn('');
+                          }}
+                          style={{
+                            minWidth: '84px',
+                            height: '23px',
+                            fontSize: '12px',
+                            backgroundColor: '#E1E1E1',
+                            border: '1px solid #ADADAD',
+                            color: '#111827',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {t('Remove', 'Remover')}
+                        </button>
+                      </div>
+
+                      <div style={{ height: '1px', backgroundColor: '#D1D5DB', margin: '4px 0' }} />
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontSize: '11.5px', color: '#374151' }}>
+                        <span>
+                          {t('Primary group:', 'Grupo primário:')} <strong>{userPropsForm.primaryGroupName}</strong>
+                        </span>
+                        <span style={{ color: '#6B7280' }}>
+                          {t(
+                            'The primary group cannot be removed directly.',
+                            'O grupo primário não pode ser removido diretamente.'
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  </>
                 )
               ) : null}
 
@@ -3762,6 +4083,155 @@ export function ActiveDirectoryView() {
                 }}
               >
                 {userPropsSaving ? t('Applying...', 'Aplicando...') : t('Apply', 'Aplicar')}
+              </button>
+            </div>
+          </div>
+        </div>
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow
+        open={groupPickerOpen}
+        width="410px"
+        onClose={() => setGroupPickerOpen(false)}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+          <div
+            data-mmc-titlebar="true"
+            style={{
+              height: '30px',
+              backgroundColor: '#FFFFFF',
+              padding: '0 8px 0 12px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              fontSize: '12px',
+              color: '#111827',
+              cursor: 'move',
+              userSelect: 'none',
+            }}
+          >
+            <span>{t('Select Groups', 'Selecionar Grupos')}</span>
+            <button
+              type="button"
+              onClick={() => setGroupPickerOpen(false)}
+              aria-label={t('Close', 'Fechar')}
+              style={{
+                width: '28px',
+                height: '24px',
+                border: 'none',
+                backgroundColor: 'transparent',
+                cursor: 'pointer',
+                fontSize: '15px',
+                lineHeight: 1,
+                color: '#374151',
+              }}
+            >
+              ×
+            </button>
+          </div>
+
+          <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12px', color: '#111827' }}>
+            <input
+              type="text"
+              placeholder={t('Filter groups...', 'Filtrar grupos...')}
+              value={groupPickerSearch}
+              onChange={(e) => setGroupPickerSearch(e.target.value)}
+              style={{ width: '100%', boxSizing: 'border-box', height: '24px', padding: '0 8px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+            />
+
+            <div style={{ border: '1px solid #9CA3AF', height: '210px', overflowY: 'auto', backgroundColor: '#FFFFFF' }}>
+              {groupPickerLoading ? (
+                <div style={{ padding: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Spinner size="tiny" />
+                  <span>{t('Loading groups...', 'Carregando grupos...')}</span>
+                </div>
+              ) : groupPickerError ? (
+                <div style={{ padding: '10px', color: '#B91C1C' }}>{groupPickerError}</div>
+              ) : (
+                availableGroups
+                  .filter((g) => {
+                    const q = groupPickerSearch.trim().toLowerCase();
+                    const alreadyMember = userPropsForm?.memberOfGroups.some(
+                      (m) => m.dn.toLowerCase() === g.dn.toLowerCase()
+                    );
+                    if (alreadyMember) return false;
+                    if (!q) return true;
+                    return g.name.toLowerCase().includes(q) || g.description.toLowerCase().includes(q);
+                  })
+                  .map((grp) => {
+                    const checked = groupPickerSelectedDns.includes(grp.dn);
+                    return (
+                      <label
+                        key={grp.dn}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          padding: '5px 8px',
+                          cursor: 'pointer',
+                          backgroundColor: checked ? '#E8F3FF' : 'transparent',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            const nextChecked = e.target.checked;
+                            setGroupPickerSelectedDns((prev) =>
+                              nextChecked ? [...prev, grp.dn] : prev.filter((d) => d !== grp.dn)
+                            );
+                          }}
+                        />
+                        <MmcGroupIcon />
+                        <span>{grp.name}</span>
+                      </label>
+                    );
+                  })
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                disabled={groupPickerSelectedDns.length === 0}
+                onClick={() => {
+                  const chosen = availableGroups.filter((g) => groupPickerSelectedDns.includes(g.dn));
+                  setUserPropsForm((prev) => {
+                    if (!prev) return prev;
+                    const existingLower = new Set(prev.memberOfGroups.map((m) => m.dn.toLowerCase()));
+                    const toAdd = chosen
+                      .filter((g) => !existingLower.has(g.dn.toLowerCase()))
+                      .map((g) => ({ dn: g.dn, name: g.name, isPrimary: false }));
+                    return { ...prev, memberOfGroups: [...prev.memberOfGroups, ...toAdd] };
+                  });
+                  setGroupPickerOpen(false);
+                }}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: groupPickerSelectedDns.length > 0 ? '1px solid #0078D4' : '1px solid #CCCCCC',
+                  color: groupPickerSelectedDns.length > 0 ? '#111827' : '#9CA3AF',
+                  cursor: groupPickerSelectedDns.length > 0 ? 'pointer' : 'default',
+                }}
+              >
+                {t('OK', 'OK')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setGroupPickerOpen(false)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: '1px solid #ADADAD',
+                  color: '#111827',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('Cancel', 'Cancelar')}
               </button>
             </div>
           </div>

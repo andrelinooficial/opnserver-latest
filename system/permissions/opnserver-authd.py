@@ -2140,6 +2140,9 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
             str(req.get("targetOuDn", "")),
         ), None
 
+    if action == "list_ad_groups":
+        return _list_ad_groups(), None
+
     if action == "create_ad_user":
         return _create_ad_user(
             raw_parent_dn=str(req.get("parentDn", "")),
@@ -3237,6 +3240,12 @@ def _get_ad_user_details(raw_dn: str) -> dict[str, object]:
                 "userAccountControl",
                 "pwdLastSet",
                 "lockoutTime",
+                "profilePath",
+                "scriptPath",
+                "homeDirectory",
+                "homeDrive",
+                "memberOf",
+                "primaryGroupID",
             ]
         )
         if not entries:
@@ -3266,6 +3275,34 @@ def _get_ad_user_details(raw_dn: str) -> dict[str, object]:
         cannot_change = _has_cannot_change_password_acl(samba_tool_bin, clean_dn)
         logon_hours = _decode_logon_hours(_read_user_logon_hours_raw(clean_dn))
 
+        primary_gid = (entry.get("primarygroupid") or ["513"])[0].strip()
+        primary_group = _resolve_primary_group(base_dn, primary_gid)
+        member_of_groups: list[dict[str, object]] = []
+        if primary_group:
+            member_of_groups.append(
+                {
+                    "dn": primary_group["dn"],
+                    "name": primary_group["name"],
+                    "isPrimary": True,
+                }
+            )
+        for grp_dn in entry.get("memberof") or []:
+            clean_grp_dn = grp_dn.strip()
+            if not clean_grp_dn:
+                continue
+            if primary_group and clean_grp_dn.lower() == primary_group["dn"].lower():
+                continue
+            grp_name = clean_grp_dn.split(",", 1)[0]
+            if grp_name.upper().startswith("CN="):
+                grp_name = grp_name[3:]
+            member_of_groups.append(
+                {
+                    "dn": clean_grp_dn,
+                    "name": grp_name,
+                    "isPrimary": False,
+                }
+            )
+
         return {
             "ok": True,
             "dn": clean_dn,
@@ -3289,6 +3326,12 @@ def _get_ad_user_details(raw_dn: str) -> dict[str, object]:
             "accountDisabled": (uac & 0x2) != 0,
             "isLockedOut": lockout_time > 0 or (uac & 0x10) != 0,
             "logonHours": logon_hours,
+            "profilePath": (entry.get("profilepath") or [""])[0],
+            "scriptPath": (entry.get("scriptpath") or [""])[0],
+            "homeDirectory": (entry.get("homedirectory") or [""])[0],
+            "homeDrive": (entry.get("homedrive") or [""])[0],
+            "primaryGroupName": primary_group["name"] if primary_group else "Domain Users",
+            "memberOfGroups": member_of_groups,
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -3325,6 +3368,12 @@ def _update_ad_user(req: dict[str, object]) -> dict[str, object]:
                 "userAccountControl",
                 "pwdLastSet",
                 "lockoutTime",
+                "profilePath",
+                "scriptPath",
+                "homeDirectory",
+                "homeDrive",
+                "memberOf",
+                "primaryGroupID",
             ]
         )
         if not entries:
@@ -3401,6 +3450,10 @@ def _update_ad_user(req: dict[str, object]) -> dict[str, object]:
             ("wWWHomePage", "wwwhomepage", str(req.get("webPage", "")).strip()),
             ("userPrincipalName", "userprincipalname", new_upn),
             ("sAMAccountName", "samaccountname", new_sam),
+            ("profilePath", "profilepath", str(req.get("profilePath", "")).strip()),
+            ("scriptPath", "scriptpath", str(req.get("scriptPath", "")).strip()),
+            ("homeDirectory", "homedirectory", str(req.get("homeDirectory", "")).strip()),
+            ("homeDrive", "homedrive", str(req.get("homeDrive", "")).strip()),
         ]
 
         ldif_ops: list[str] = []
@@ -3501,6 +3554,62 @@ def _update_ad_user(req: dict[str, object]) -> dict[str, object]:
                         timeout=15,
                         check=False,
                     )
+
+        # Atualiza participação em grupos (Membro de) se fornecido
+        raw_member_of_dns = req.get("memberOfDns")
+        if isinstance(raw_member_of_dns, list):
+            if not samba_tool_bin:
+                return {"ok": False, "error": "Binário 'samba-tool' não encontrado para atualizar grupos."}
+            primary_gid = (entry.get("primarygroupid") or ["513"])[0].strip()
+            primary_group = _resolve_primary_group(base_dn, primary_gid)
+            primary_dn_lower = primary_group["dn"].lower() if primary_group else ""
+
+            current_group_dns = {
+                g.strip().lower(): g.strip()
+                for g in (entry.get("memberof") or [])
+                if g.strip() and g.strip().lower() != primary_dn_lower
+            }
+            desired_group_dns: dict[str, str] = {}
+            for raw_g in raw_member_of_dns:
+                g_dn = str(raw_g).strip()
+                if not g_dn or not g_dn.lower().endswith(f",{base_dn.lower()}"):
+                    continue
+                if g_dn.lower() == primary_dn_lower:
+                    continue
+                desired_group_dns[g_dn.lower()] = g_dn
+
+            to_add = [dn for k, dn in desired_group_dns.items() if k not in current_group_dns]
+            to_remove = [dn for k, dn in current_group_dns.items() if k not in desired_group_dns]
+
+            for grp_dn in to_add:
+                grp_sam = _resolve_group_sam_by_dn(grp_dn)
+                if not grp_sam:
+                    return {"ok": False, "error": f"Grupo '{grp_dn}' não encontrado no Samba 4 AD DC."}
+                add_res = subprocess.run(
+                    [samba_tool_bin, "group", "addmembers", grp_sam, new_sam],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if add_res.returncode != 0:
+                    err_msg = (add_res.stderr or add_res.stdout or "").strip()
+                    return {"ok": False, "error": err_msg or f"Falha ao adicionar usuário ao grupo '{grp_sam}'."}
+
+            for grp_dn in to_remove:
+                grp_sam = _resolve_group_sam_by_dn(grp_dn)
+                if not grp_sam:
+                    continue
+                rem_res = subprocess.run(
+                    [samba_tool_bin, "group", "removemembers", grp_sam, new_sam],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if rem_res.returncode != 0:
+                    err_msg = (rem_res.stderr or rem_res.stdout or "").strip()
+                    return {"ok": False, "error": err_msg or f"Falha ao remover usuário do grupo '{grp_sam}'."}
 
         return _get_ad_user_details(clean_dn)
     except Exception as exc:
@@ -3985,6 +4094,51 @@ def _move_ad_user(raw_dn: str, raw_target_ou_dn: str) -> dict[str, object]:
             "targetOuDn": target_ou,
             "name": user_cn or target_name,
         }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _resolve_group_sam_by_dn(group_dn: str) -> str:
+    entries = _run_ldbsearch(["-b", group_dn, "-s", "base", "(objectClass=group)", "sAMAccountName", "cn"])
+    if not entries:
+        return ""
+    return ((entries[0].get("samaccountname") or entries[0].get("cn") or [""])[0]).strip()
+
+
+def _resolve_primary_group(base_dn: str, primary_gid: str) -> dict[str, str] | None:
+    if not primary_gid:
+        primary_gid = "513"
+    entries = _run_ldbsearch(
+        ["-b", base_dn, "-s", "sub", f"(&(objectClass=group)(primaryGroupToken={primary_gid}))", "dn", "cn", "sAMAccountName"]
+    )
+    if entries:
+        dn = (entries[0].get("dn") or [""])[0].strip()
+        name = ((entries[0].get("cn") or entries[0].get("samaccountname") or [""])[0]).strip()
+        if dn and name:
+            return {"dn": dn, "name": name}
+    if primary_gid == "513":
+        return {"dn": f"CN=Domain Users,CN=Users,{base_dn}", "name": "Domain Users"}
+    return None
+
+
+def _list_ad_groups() -> dict[str, object]:
+    """Lista todos os grupos do domínio Samba 4 AD DC para seleção em 'Membro de'."""
+    try:
+        _, _, base_dn = _get_ad_domain_info()
+        entries = _run_ldbsearch(
+            ["-b", base_dn, "-s", "sub", "(objectClass=group)", "dn", "cn", "sAMAccountName", "description"]
+        )
+        groups: list[dict[str, str]] = []
+        for item in entries:
+            dn = (item.get("dn") or [""])[0].strip()
+            name = ((item.get("cn") or item.get("samaccountname") or [""])[0]).strip()
+            sam = ((item.get("samaccountname") or [""])[0]).strip()
+            desc = ((item.get("description") or [""])[0]).strip()
+            if not dn or not name:
+                continue
+            groups.append({"dn": dn, "name": name, "samAccountName": sam, "description": desc})
+        groups.sort(key=lambda g: g["name"].lower())
+        return {"ok": True, "groups": groups}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 

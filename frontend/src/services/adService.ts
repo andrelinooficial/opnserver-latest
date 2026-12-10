@@ -161,6 +161,19 @@ export function deleteAdUser(dn: string) {
   });
 }
 
+export interface AdUserGroupMembership {
+  dn: string;
+  name: string;
+  isPrimary: boolean;
+}
+
+export interface AdGroupItem {
+  dn: string;
+  name: string;
+  samAccountName: string;
+  description: string;
+}
+
 export interface AdUserDetails {
   ok: boolean;
   dn: string;
@@ -184,6 +197,12 @@ export interface AdUserDetails {
   accountDisabled: boolean;
   isLockedOut: boolean;
   logonHours?: boolean[];
+  profilePath?: string;
+  scriptPath?: string;
+  homeDirectory?: string;
+  homeDrive?: string;
+  primaryGroupName?: string;
+  memberOfGroups?: AdUserGroupMembership[];
 }
 
 export interface UpdateAdUserPayload {
@@ -205,6 +224,15 @@ export interface UpdateAdUserPayload {
   accountDisabled: boolean;
   unlockAccount: boolean;
   logonHours?: boolean[];
+  profilePath?: string;
+  scriptPath?: string;
+  homeDirectory?: string;
+  homeDrive?: string;
+  memberOfDns?: string[];
+}
+
+export function fetchAdGroups() {
+  return apiRequest<AdGroupItem[]>('/ad/groups');
 }
 
 export function fetchAdUserDetails(dn: string) {
