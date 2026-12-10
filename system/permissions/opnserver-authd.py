@@ -2165,6 +2165,21 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
     if action == "delete_ad_group":
         return _delete_ad_group(str(req.get("dn", ""))), None
 
+    if action == "set_ad_computer_status":
+        return _set_ad_computer_status(
+            raw_dn=str(req.get("dn", "")),
+            enabled=bool(req.get("enabled", True)),
+        ), None
+
+    if action == "reset_ad_computer_account":
+        return _reset_ad_computer_account(str(req.get("dn", ""))), None
+
+    if action == "get_ad_computer_details":
+        return _get_ad_computer_details(str(req.get("dn", ""))), None
+
+    if action == "update_ad_computer":
+        return _update_ad_computer(req), None
+
     if action == "create_ad_user":
         return _create_ad_user(
             raw_parent_dn=str(req.get("parentDn", "")),
@@ -5062,6 +5077,369 @@ def _delete_ad_group(raw_dn: str) -> dict[str, object]:
             "deletedDn": clean_dn,
             "name": grp_cn or target_name,
             "samAccountName": grp_sam,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _load_validated_computer_entry(
+    raw_dn: str, *, require_non_dc: bool = False
+) -> tuple[str, str, dict[str, list[str]], bool] | dict[str, object]:
+    """Valida DN de computador no domínio e carrega seus atributos do Samba 4 AD DC."""
+    _, _, base_dn = _get_ad_domain_info()
+    clean_dn = raw_dn.strip()
+    lower_dn = clean_dn.lower()
+
+    if not clean_dn or not lower_dn.endswith(f",{base_dn.lower()}"):
+        return {"ok": False, "error": "Distinguished Name do computador fora do domínio."}
+
+    entries = _run_ldbsearch(
+        [
+            "-b",
+            clean_dn,
+            "-s",
+            "base",
+            "(objectClass=computer)",
+            "dn",
+            "cn",
+            "sAMAccountName",
+            "dNSHostName",
+            "description",
+            "location",
+            "operatingSystem",
+            "operatingSystemVersion",
+            "operatingSystemServicePack",
+            "userAccountControl",
+            "primaryGroupID",
+            "memberOf",
+            "serverReferenceBL",
+            "whenCreated",
+            "whenChanged",
+        ]
+    )
+    if not entries:
+        return {"ok": False, "error": "Computador não encontrado no Samba 4 AD DC."}
+
+    entry = entries[0]
+    uac_raw = (entry.get("useraccountcontrol") or ["0"])[0].strip()
+    try:
+        uac = int(uac_raw)
+    except ValueError:
+        uac = 0
+
+    is_dc = (
+        f",ou=domain controllers,{base_dn.lower()}" in lower_dn
+        or (uac & 0x2000) != 0
+        or bool(entry.get("serverreferencebl"))
+    )
+    if require_non_dc and is_dc:
+        return {
+            "ok": False,
+            "error": "Não é permitido executar esta operação em um Controlador de Domínio (Domain Controller).",
+        }
+
+    return base_dn, clean_dn, entry, is_dc
+
+
+def _set_ad_computer_status(*, raw_dn: str, enabled: bool) -> dict[str, object]:
+    """Ativa ou desativa uma conta de computador no Samba 4 AD DC (bloqueando Domain Controllers)."""
+    try:
+        loaded = _load_validated_computer_entry(raw_dn, require_non_dc=True)
+        if isinstance(loaded, dict):
+            return loaded
+        _, clean_dn, entry, _ = loaded
+
+        comp_cn = (entry.get("cn") or [""])[0].strip()
+        comp_sam = (entry.get("samaccountname") or [""])[0].strip()
+        target_name = comp_sam or comp_cn
+
+        samba_tool_bin = _resolve_samba_tool()
+        if samba_tool_bin and target_name:
+            subcmd = "enable" if enabled else "disable"
+            res = subprocess.run(
+                [samba_tool_bin, "user", subcmd, target_name],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if res.returncode != 0:
+                err_msg = (res.stderr or res.stdout or "").strip()
+                return {
+                    "ok": False,
+                    "error": err_msg or f"samba-tool user {subcmd} falhou (código {res.returncode}).",
+                }
+        else:
+            uac_raw = (entry.get("useraccountcontrol") or ["4096"])[0].strip()
+            try:
+                uac = int(uac_raw)
+            except ValueError:
+                uac = 4096
+            new_uac = (uac & ~0x2) if enabled else (uac | 0x2)
+            _run_ldbmodify(
+                f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nreplace: userAccountControl\nuserAccountControl: {new_uac}\n"
+            )
+
+        verify_entries = _run_ldbsearch(
+            ["-b", clean_dn, "-s", "base", "(objectClass=computer)", "userAccountControl"]
+        )
+        verified_uac = int((verify_entries[0].get("useraccountcontrol") or ["0"])[0]) if verify_entries else 0
+        is_now_enabled = (verified_uac & 0x2) == 0
+        if is_now_enabled != enabled:
+            return {
+                "ok": False,
+                "error": "O comando foi executado, mas o atributo userAccountControl não refletiu o novo status no sam.ldb.",
+            }
+
+        return {
+            "ok": True,
+            "dn": clean_dn,
+            "name": comp_cn or target_name,
+            "samAccountName": comp_sam,
+            "enabled": is_now_enabled,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _reset_ad_computer_account(raw_dn: str) -> dict[str, object]:
+    """Redefine a senha da conta de computador para o padrão inicial do AD (preservando SID, OU e grupos)."""
+    try:
+        loaded = _load_validated_computer_entry(raw_dn, require_non_dc=True)
+        if isinstance(loaded, dict):
+            return loaded
+        _, clean_dn, entry, _ = loaded
+
+        comp_cn = (entry.get("cn") or [""])[0].strip()
+        comp_sam = (entry.get("samaccountname") or [""])[0].strip()
+        target_name = comp_sam or comp_cn
+        if not target_name:
+            return {"ok": False, "error": "Conta de computador sem sAMAccountName ou CN válido."}
+
+        samba_tool_bin = _resolve_samba_tool()
+        if not samba_tool_bin:
+            return {"ok": False, "error": "Utilitário samba-tool indisponível para redefinir a conta de computador."}
+
+        base_machine_name = (comp_cn or comp_sam.rstrip("$")).strip()
+        initial_password = base_machine_name[:14].lower()
+        if not initial_password:
+            return {"ok": False, "error": "Não foi possível derivar a senha inicial padrão da máquina."}
+
+        res = subprocess.run(
+            [samba_tool_bin, "user", "setpassword", target_name, f"--newpassword={initial_password}"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        if res.returncode != 0:
+            err_msg = (res.stderr or res.stdout or "").strip()
+            return {
+                "ok": False,
+                "error": err_msg or f"samba-tool user setpassword falhou (código {res.returncode}).",
+            }
+
+        # Limpa eventual lockoutTime residual para permitir novo ingresso ao domínio
+        try:
+            _run_ldbmodify(
+                f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nreplace: lockoutTime\nlockoutTime: 0\n"
+            )
+        except Exception:
+            pass
+
+        return {
+            "ok": True,
+            "dn": clean_dn,
+            "name": comp_cn or target_name,
+            "samAccountName": comp_sam,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _get_ad_computer_details(raw_dn: str) -> dict[str, object]:
+    """Retorna detalhes completos e participação em grupos de um computador no Samba 4 AD DC."""
+    try:
+        loaded = _load_validated_computer_entry(raw_dn, require_non_dc=False)
+        if isinstance(loaded, dict):
+            return loaded
+        base_dn, clean_dn, entry, is_dc = loaded
+
+        comp_cn = (entry.get("cn") or [""])[0].strip()
+        comp_sam = (entry.get("samaccountname") or [""])[0].strip()
+        dns_host = (entry.get("dnshostname") or [""])[0].strip()
+        description = (entry.get("description") or [""])[0].strip()
+        location = (entry.get("location") or [""])[0].strip()
+        os_name = (entry.get("operatingsystem") or [""])[0].strip()
+        os_version = (entry.get("operatingsystemversion") or [""])[0].strip()
+        os_sp = (entry.get("operatingsystemservicepack") or [""])[0].strip()
+        when_created = (entry.get("whencreated") or [""])[0].strip()
+        when_changed = (entry.get("whenchanged") or [""])[0].strip()
+        primary_gid = (entry.get("primarygroupid") or ["515"])[0].strip()
+
+        uac_raw = (entry.get("useraccountcontrol") or ["4096"])[0].strip()
+        try:
+            uac = int(uac_raw)
+        except ValueError:
+            uac = 4096
+        enabled = (uac & 0x2) == 0
+
+        primary_group = _resolve_primary_group(base_dn, primary_gid)
+        if not primary_group and primary_gid == "515":
+            primary_group = {"dn": f"CN=Domain Computers,CN=Users,{base_dn}", "name": "Domain Computers"}
+        elif not primary_group and primary_gid == "516":
+            primary_group = {"dn": f"CN=Domain Controllers,CN=Users,{base_dn}", "name": "Domain Controllers"}
+
+        member_of: list[dict[str, object]] = []
+        seen_dns: set[str] = set()
+        if primary_group:
+            seen_dns.add(primary_group["dn"].lower())
+            member_of.append({
+                "dn": primary_group["dn"],
+                "name": primary_group["name"],
+                "isPrimary": True,
+            })
+
+        for group_dn in entry.get("memberof") or []:
+            g_dn = group_dn.strip()
+            if not g_dn or g_dn.lower() in seen_dns:
+                continue
+            seen_dns.add(g_dn.lower())
+            g_entries = _run_ldbsearch(["-b", g_dn, "-s", "base", "(objectClass=group)", "cn", "sAMAccountName"])
+            g_name = g_dn.split(",", 1)[0].replace("CN=", "", 1)
+            if g_entries:
+                g_name = ((g_entries[0].get("cn") or g_entries[0].get("samaccountname") or [g_name])[0]).strip()
+            member_of.append({"dn": g_dn, "name": g_name, "isPrimary": False})
+
+        return {
+            "ok": True,
+            "computer": {
+                "dn": clean_dn,
+                "name": comp_cn or comp_sam.rstrip("$"),
+                "samAccountName": comp_sam,
+                "dnsHostName": dns_host,
+                "description": description,
+                "location": location,
+                "operatingSystem": os_name,
+                "operatingSystemVersion": os_version,
+                "operatingSystemServicePack": os_sp,
+                "enabled": enabled,
+                "isDomainController": is_dc,
+                "primaryGroupId": primary_gid,
+                "primaryGroupDn": primary_group["dn"] if primary_group else "",
+                "primaryGroupName": primary_group["name"] if primary_group else "",
+                "memberOf": member_of,
+                "whenCreated": when_created,
+                "whenChanged": when_changed,
+            },
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _update_ad_computer(req: dict[str, object]) -> dict[str, object]:
+    """Atualiza descrição, localização e grupos (Membro de) de um computador no Samba 4 AD DC."""
+    try:
+        raw_dn = str(req.get("dn", ""))
+        loaded = _load_validated_computer_entry(raw_dn, require_non_dc=False)
+        if isinstance(loaded, dict):
+            return loaded
+        base_dn, clean_dn, entry, is_dc = loaded
+
+        comp_cn = (entry.get("cn") or [""])[0].strip()
+        comp_sam = (entry.get("samaccountname") or [""])[0].strip()
+        primary_gid = (entry.get("primarygroupid") or ["515"])[0].strip()
+        primary_group = _resolve_primary_group(base_dn, primary_gid)
+        primary_dn_lower = primary_group["dn"].lower() if primary_group else ""
+
+        new_desc = str(req.get("description", "")).strip() if "description" in req else None
+        new_loc = str(req.get("location", "")).strip() if "location" in req else None
+
+        ldif_mods: list[str] = []
+        for attr_name, new_val, old_key in [
+            ("description", new_desc, "description"),
+            ("location", new_loc, "location"),
+        ]:
+            if new_val is None:
+                continue
+            old_val = (entry.get(old_key) or [""])[0].strip()
+            if new_val == old_val:
+                continue
+            if new_val:
+                ldif_mods.append(f"replace: {attr_name}\n{_ldif_attr(attr_name, new_val)}")
+            elif old_val:
+                ldif_mods.append(f"delete: {attr_name}")
+
+        if ldif_mods:
+            ldif_body = f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\n" + "\n-\n".join(ldif_mods) + "\n"
+            _run_ldbmodify(ldif_body)
+
+        if "memberOfDns" in req and isinstance(req.get("memberOfDns"), list):
+            if is_dc:
+                return {
+                    "ok": False,
+                    "error": "Não é permitido alterar os grupos de um Controlador de Domínio (Domain Controller).",
+                }
+            samba_tool_bin = _resolve_samba_tool()
+            if not samba_tool_bin:
+                return {"ok": False, "error": "samba-tool indisponível para atualizar grupos do computador."}
+            if not comp_sam:
+                return {"ok": False, "error": "Computador sem sAMAccountName válido para associação de grupos."}
+
+            desired_dns: dict[str, str] = {}
+            for raw_g_dn in req.get("memberOfDns") or []:
+                g_dn = str(raw_g_dn).strip()
+                if not g_dn:
+                    continue
+                if not g_dn.lower().endswith(f",{base_dn.lower()}"):
+                    return {"ok": False, "error": f"Grupo fora do domínio: {g_dn}"}
+                if g_dn.lower() == primary_dn_lower:
+                    continue
+                desired_dns[g_dn.lower()] = g_dn
+
+            current_dns: dict[str, str] = {}
+            for raw_g_dn in entry.get("memberof") or []:
+                g_dn = raw_g_dn.strip()
+                if g_dn and g_dn.lower() != primary_dn_lower:
+                    current_dns[g_dn.lower()] = g_dn
+
+            for g_lower, g_dn in desired_dns.items():
+                if g_lower not in current_dns:
+                    grp_sam = _resolve_group_sam_by_dn(g_dn)
+                    if not grp_sam:
+                        return {"ok": False, "error": f"Grupo não encontrado: {g_dn}"}
+                    res = subprocess.run(
+                        [samba_tool_bin, "group", "addmembers", grp_sam, comp_sam],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                        check=False,
+                    )
+                    if res.returncode != 0:
+                        err_msg = (res.stderr or res.stdout or "").strip()
+                        return {"ok": False, "error": err_msg or f"Falha ao adicionar computador ao grupo {grp_sam}."}
+
+            for g_lower, g_dn in current_dns.items():
+                if g_lower not in desired_dns:
+                    grp_sam = _resolve_group_sam_by_dn(g_dn)
+                    if not grp_sam:
+                        continue
+                    res = subprocess.run(
+                        [samba_tool_bin, "group", "removemembers", grp_sam, comp_sam],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                        check=False,
+                    )
+                    if res.returncode != 0:
+                        err_msg = (res.stderr or res.stdout or "").strip()
+                        return {"ok": False, "error": err_msg or f"Falha ao remover computador do grupo {grp_sam}."}
+
+        return {
+            "ok": True,
+            "dn": clean_dn,
+            "name": comp_cn or comp_sam.rstrip("$"),
+            "samAccountName": comp_sam,
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

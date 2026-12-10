@@ -40,6 +40,7 @@ import {
   deleteAdGroup,
   deleteAdOu,
   deleteAdUser,
+  fetchAdComputerDetails,
   fetchAdGroups,
   fetchAdGroupDetails,
   fetchAdObjects,
@@ -49,13 +50,17 @@ import {
   fetchAdUserDetails,
   moveAdComputer,
   moveAdUser,
+  resetAdComputerAccount,
   resetAdUserPassword,
   saveAdViewPreferences,
+  setAdComputerStatus,
   setAdOuProtection,
   setAdUserStatus,
+  updateAdComputer,
   updateAdGroup,
   updateAdOu,
   updateAdUser,
+  type AdComputerDetails,
   type AdContainerNode,
   type AdDirectoryObject,
   type AdGroupDetails,
@@ -594,7 +599,7 @@ export function ActiveDirectoryView() {
   const [availablePrincipals, setAvailablePrincipals] = useState<AdPrincipalItem[]>([]);
   const [memberPickerSearch, setMemberPickerSearch] = useState<string>('');
   const [memberPickerSelectedDns, setMemberPickerSelectedDns] = useState<string[]>([]);
-  const [groupParentPickerMode, setGroupParentPickerMode] = useState<'user' | 'groupMemberOf'>('user');
+  const [groupParentPickerMode, setGroupParentPickerMode] = useState<'user' | 'groupMemberOf' | 'computerMemberOf'>('user');
   const [userError, setUserError] = useState<string | null>(null);
   const [passwordAlertMessage, setPasswordAlertMessage] = useState<string | null>(null);
   const [deleteOuTarget, setDeleteOuTarget] = useState<{
@@ -640,7 +645,40 @@ export function ActiveDirectoryView() {
     y: number;
     dn: string;
     name: string;
+    enabled?: boolean;
   } | null>(null);
+  const [resetComputerTarget, setResetComputerTarget] = useState<{
+    dn: string;
+    name: string;
+    isDomainController: boolean;
+  } | null>(null);
+  const [resetComputerSubmitting, setResetComputerSubmitting] = useState<boolean>(false);
+  const [resetComputerError, setResetComputerError] = useState<string | null>(null);
+  const [computerPropsOpen, setComputerPropsOpen] = useState<boolean>(false);
+  const [computerPropsTab, setComputerPropsTab] = useState<'general' | 'os' | 'memberOf'>('general');
+  const [computerPropsLoading, setComputerPropsLoading] = useState<boolean>(false);
+  const [computerPropsSaving, setComputerPropsSaving] = useState<boolean>(false);
+  const [computerPropsError, setComputerPropsError] = useState<string | null>(null);
+  const [computerPropsTargetDn, setComputerPropsTargetDn] = useState<string>('');
+  const [computerPropsTitle, setComputerPropsTitle] = useState<string>('');
+  const [computerPropsInitial, setComputerPropsInitial] = useState<AdComputerDetails | null>(null);
+  const [computerPropsForm, setComputerPropsForm] = useState<{
+    name: string;
+    samAccountName: string;
+    dnsHostName: string;
+    description: string;
+    location: string;
+    operatingSystem: string;
+    operatingSystemVersion: string;
+    operatingSystemServicePack: string;
+    enabled: boolean;
+    isDomainController: boolean;
+    primaryGroupId: string;
+    memberOfGroups: AdUserGroupMembership[];
+    whenCreated: string;
+    whenChanged: string;
+  } | null>(null);
+  const [selectedComputerMemberOfDn, setSelectedComputerMemberOfDn] = useState<string>('');
   const [deleteComputerTarget, setDeleteComputerTarget] = useState<{
     dn: string;
     name: string;
@@ -1665,7 +1703,7 @@ export function ActiveDirectoryView() {
         ouPropsForm.description.trim() !== (ouPropsInitial.description ?? '').trim())
   );
 
-  async function openGroupPickerDialog(mode: 'user' | 'groupMemberOf' = 'user') {
+  async function openGroupPickerDialog(mode: 'user' | 'groupMemberOf' | 'computerMemberOf' = 'user') {
     setGroupParentPickerMode(mode);
     setGroupPickerOpen(true);
     setGroupPickerSearch('');
@@ -1978,6 +2016,131 @@ export function ActiveDirectoryView() {
           ? err.message
           : t('Could not update user account status.', 'Não foi possível alterar o status da conta.')
       );
+    }
+  }
+
+  async function handleToggleComputerStatus(dn: string, nextEnabled: boolean) {
+    setComputerContextMenu(null);
+    setError(null);
+    try {
+      await setAdComputerStatus(dn, nextEnabled);
+      await loadNodeObjects(selectedNodeDn);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('Could not update computer account status.', 'Não foi possível alterar o status da conta de computador.')
+      );
+    }
+  }
+
+  async function handleConfirmResetComputer() {
+    if (!resetComputerTarget || resetComputerSubmitting) return;
+    setResetComputerSubmitting(true);
+    setResetComputerError(null);
+    try {
+      await resetAdComputerAccount(resetComputerTarget.dn);
+      setResetComputerTarget(null);
+      await loadNodeObjects(selectedNodeDn);
+    } catch (err) {
+      setResetComputerError(
+        err instanceof Error
+          ? err.message
+          : t('Could not reset computer account.', 'Não foi possível redefinir a conta de computador.')
+      );
+    } finally {
+      setResetComputerSubmitting(false);
+    }
+  }
+
+  function applyComputerDetailsToForm(details: AdComputerDetails) {
+    setComputerPropsInitial(details);
+    setComputerPropsTargetDn(details.dn);
+    setComputerPropsTitle(details.name || details.samAccountName);
+    setComputerPropsForm({
+      name: details.name ?? '',
+      samAccountName: details.samAccountName ?? '',
+      dnsHostName: details.dnsHostName ?? '',
+      description: details.description ?? '',
+      location: details.location ?? '',
+      operatingSystem: details.operatingSystem ?? '',
+      operatingSystemVersion: details.operatingSystemVersion ?? '',
+      operatingSystemServicePack: details.operatingSystemServicePack ?? '',
+      enabled: Boolean(details.enabled),
+      isDomainController: Boolean(details.isDomainController),
+      primaryGroupId: details.primaryGroupId ?? '515',
+      memberOfGroups: Array.isArray(details.memberOf) ? details.memberOf : [],
+      whenCreated: details.whenCreated ?? '',
+      whenChanged: details.whenChanged ?? '',
+    });
+    setSelectedComputerMemberOfDn('');
+  }
+
+  async function openComputerPropertiesDialog(dn: string, fallbackName: string) {
+    setComputerContextMenu(null);
+    setComputerPropsOpen(true);
+    setComputerPropsTab('general');
+    setComputerPropsTargetDn(dn);
+    setComputerPropsTitle(fallbackName);
+    setComputerPropsLoading(true);
+    setComputerPropsSaving(false);
+    setComputerPropsError(null);
+    setComputerPropsForm(null);
+    try {
+      const res = await fetchAdComputerDetails(dn);
+      applyComputerDetailsToForm(res.computer);
+    } catch (err) {
+      setComputerPropsError(
+        err instanceof Error
+          ? err.message
+          : t('Could not load computer properties.', 'Não foi possível carregar as propriedades do computador.')
+      );
+    } finally {
+      setComputerPropsLoading(false);
+    }
+  }
+
+  const isComputerPropsDirty = Boolean(
+    computerPropsInitial &&
+      computerPropsForm &&
+      (computerPropsForm.description.trim() !== (computerPropsInitial.description ?? '').trim() ||
+        computerPropsForm.location.trim() !== (computerPropsInitial.location ?? '').trim() ||
+        JSON.stringify(computerPropsForm.memberOfGroups.map((g) => g.dn.toLowerCase()).sort()) !==
+          JSON.stringify((computerPropsInitial.memberOf ?? []).map((g) => g.dn.toLowerCase()).sort()))
+  );
+
+  async function saveComputerProperties(closeAfter: boolean) {
+    if (!computerPropsForm || computerPropsSaving) return;
+    setComputerPropsSaving(true);
+    setComputerPropsError(null);
+    try {
+      await updateAdComputer({
+        dn: computerPropsTargetDn,
+        description: computerPropsForm.description.trim(),
+        location: computerPropsForm.location.trim(),
+        ...(computerPropsForm.isDomainController
+          ? {}
+          : {
+              memberOfDns: computerPropsForm.memberOfGroups
+                .filter((g) => !g.isPrimary)
+                .map((g) => g.dn),
+            }),
+      });
+      await loadNodeObjects(selectedNodeDn);
+      if (closeAfter) {
+        setComputerPropsOpen(false);
+      } else {
+        const refreshed = await fetchAdComputerDetails(computerPropsTargetDn);
+        applyComputerDetailsToForm(refreshed.computer);
+      }
+    } catch (err) {
+      setComputerPropsError(
+        err instanceof Error
+          ? err.message
+          : t('Could not save computer properties.', 'Não foi possível salvar as propriedades do computador.')
+      );
+    } finally {
+      setComputerPropsSaving(false);
     }
   }
 
@@ -2345,6 +2508,7 @@ export function ActiveDirectoryView() {
           aria-label={t('Properties', 'Propriedades')}
           disabled={
             !(
+              selectedObject?.type === 'Computador' ||
               selectedObject?.type === 'Usuário' ||
               selectedObject?.type === 'Grupo de Segurança' ||
               selectedObject?.type === 'Unidade Organizacional' ||
@@ -2352,6 +2516,10 @@ export function ActiveDirectoryView() {
             )
           }
           onClick={() => {
+            if (selectedObject?.type === 'Computador') {
+              void openComputerPropertiesDialog(selectedObject.dn, selectedObject.name);
+              return;
+            }
             if (selectedObject?.type === 'Usuário') {
               void openUserPropertiesDialog(selectedObject.dn, selectedObject.name);
               return;
@@ -2769,6 +2937,7 @@ export function ActiveDirectoryView() {
                           y: event.clientY,
                           dn: obj.dn,
                           name: obj.name,
+                          enabled: obj.enabled,
                         });
                         return;
                       }
@@ -2801,6 +2970,10 @@ export function ActiveDirectoryView() {
                       });
                     }}
                     onDoubleClick={() => {
+                      if (obj.type === 'Computador') {
+                        void openComputerPropertiesDialog(obj.dn, obj.name);
+                        return;
+                      }
                       if (obj.type === 'Usuário') {
                         void openUserPropertiesDialog(obj.dn, obj.name);
                         return;
@@ -3069,6 +3242,41 @@ export function ActiveDirectoryView() {
             flexDirection: 'column',
           }}
         >
+          {(() => {
+            const nextEnabled = computerContextMenu.enabled === false;
+            const isDc = computerContextMenu.dn.toLowerCase().includes(',ou=domain controllers,');
+            return (
+              <>
+                <button
+                  type="button"
+                  className={styles.contextMenuItem}
+                  disabled={isDc}
+                  onClick={() => void handleToggleComputerStatus(computerContextMenu.dn, nextEnabled)}
+                >
+                  {nextEnabled
+                    ? t('Enable Account', 'Ativar Conta')
+                    : t('Disable Account', 'Desativar Conta')}
+                </button>
+                <button
+                  type="button"
+                  className={styles.contextMenuItem}
+                  disabled={isDc}
+                  onClick={() => {
+                    const target = computerContextMenu;
+                    setComputerContextMenu(null);
+                    setResetComputerError(null);
+                    setResetComputerTarget({
+                      dn: target.dn,
+                      name: target.name,
+                      isDomainController: isDc,
+                    });
+                  }}
+                >
+                  {t('Reset Account...', 'Redefinir Conta...')}
+                </button>
+              </>
+            );
+          })()}
           <button
             type="button"
             className={styles.contextMenuItem}
@@ -3100,6 +3308,17 @@ export function ActiveDirectoryView() {
             }}
           >
             {t('Delete Computer...', 'Excluir Computador...')}
+          </button>
+          <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 0' }} />
+          <button
+            type="button"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              const target = computerContextMenu;
+              void openComputerPropertiesDialog(target.dn, target.name);
+            }}
+          >
+            {t('Properties', 'Propriedades')}
           </button>
         </div>
       )}
@@ -4773,6 +4992,8 @@ export function ActiveDirectoryView() {
                       groupParentPickerMode === 'groupMemberOf'
                         ? groupPropsForm?.memberOfGroups.some((m) => m.dn.toLowerCase() === g.dn.toLowerCase()) ||
                           g.dn.toLowerCase() === groupPropsTargetDn.toLowerCase()
+                        : groupParentPickerMode === 'computerMemberOf'
+                        ? computerPropsForm?.memberOfGroups.some((m) => m.dn.toLowerCase() === g.dn.toLowerCase())
                         : userPropsForm?.memberOfGroups.some((m) => m.dn.toLowerCase() === g.dn.toLowerCase());
                     if (alreadyMember) return false;
                     if (!q) return true;
@@ -4818,6 +5039,15 @@ export function ActiveDirectoryView() {
                   const chosen = availableGroups.filter((g) => groupPickerSelectedDns.includes(g.dn));
                   if (groupParentPickerMode === 'groupMemberOf') {
                     setGroupPropsForm((prev) => {
+                      if (!prev) return prev;
+                      const existingLower = new Set(prev.memberOfGroups.map((m) => m.dn.toLowerCase()));
+                      const toAdd = chosen
+                        .filter((g) => !existingLower.has(g.dn.toLowerCase()))
+                        .map((g) => ({ dn: g.dn, name: g.name, isPrimary: false }));
+                      return { ...prev, memberOfGroups: [...prev.memberOfGroups, ...toAdd] };
+                    });
+                  } else if (groupParentPickerMode === 'computerMemberOf') {
+                    setComputerPropsForm((prev) => {
                       if (!prev) return prev;
                       const existingLower = new Set(prev.memberOfGroups.map((m) => m.dn.toLowerCase()));
                       const toAdd = chosen
@@ -7086,6 +7316,527 @@ export function ActiveDirectoryView() {
                 }}
               >
                 {t('OK', 'OK')}
+              </button>
+            </div>
+          </div>
+        )}
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow open={Boolean(resetComputerTarget)} width="450px" onClose={() => { if (!resetComputerSubmitting) setResetComputerTarget(null); }}>
+        {resetComputerTarget && (
+          <div
+            style={{
+              width: '450px',
+              backgroundColor: '#F0F0F0',
+              border: '1px solid #6B7280',
+              boxShadow: '0 10px 28px rgba(0,0,0,0.28)',
+              fontFamily: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif",
+              fontSize: '12px',
+              color: '#111827',
+            }}
+          >
+            <div
+              data-mmc-drag-handle="true"
+              style={{
+                height: '30px',
+                backgroundColor: '#FFFFFF',
+                borderBottom: '1px solid #D1D5DB',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '0 8px 0 12px',
+                cursor: 'move',
+                userSelect: 'none',
+              }}
+            >
+              <span>{t('Reset Computer Account', 'Redefinir Conta de Computador')}</span>
+              <button
+                type="button"
+                aria-label={t('Close', 'Fechar')}
+                disabled={resetComputerSubmitting}
+                onClick={() => setResetComputerTarget(null)}
+                style={{
+                  width: '22px',
+                  height: '22px',
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  cursor: 'pointer',
+                  fontSize: '15px',
+                  lineHeight: 1,
+                  color: '#374151',
+                }}
+              >
+                ×
+              </button>
+            </div>
+            <div style={{ padding: '16px 18px', backgroundColor: '#FFFFFF', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+                <MmcComputerIcon />
+                <div style={{ lineHeight: 1.45 }}>
+                  <div style={{ fontWeight: 600, marginBottom: '4px' }}>
+                    {t(
+                      `Reset account "${resetComputerTarget.name}"?`,
+                      `Deseja redefinir a conta do computador "${resetComputerTarget.name}"?`
+                    )}
+                  </div>
+                  <div style={{ color: '#4B5563' }}>
+                    {t(
+                      'Resetting the computer account resets its domain trust password so the workstation can rejoin the domain while preserving its SID, OU, and group memberships. The machine will need to rejoin if it currently holds an active secure channel.',
+                      'A redefinição restaura a senha inicial da conta no domínio para permitir novo ingresso mantendo o mesmo SID, OU e participação em grupos. A estação perderá o canal seguro atual até ingressar novamente.'
+                    )}
+                  </div>
+                </div>
+              </div>
+              {resetComputerTarget.isDomainController && (
+                <div style={{ padding: '8px 10px', backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C' }}>
+                  {t(
+                    'Domain Controllers cannot be reset.',
+                    'Controladores de Domínio (Domain Controllers) não podem ser redefinidos.'
+                  )}
+                </div>
+              )}
+              {resetComputerError && (
+                <div style={{ padding: '8px 10px', backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C' }}>
+                  {resetComputerError}
+                </div>
+              )}
+            </div>
+            <div
+              style={{
+                padding: '10px 18px 12px',
+                backgroundColor: '#F0F0F0',
+                borderTop: '1px solid #D1D5DB',
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: '8px',
+              }}
+            >
+              <button
+                type="button"
+                disabled={resetComputerSubmitting || resetComputerTarget.isDomainController}
+                onClick={() => void handleConfirmResetComputer()}
+                style={{
+                  minWidth: '86px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: resetComputerTarget.isDomainController ? '1px solid #CCCCCC' : '1px solid #0078D4',
+                  color: resetComputerTarget.isDomainController ? '#9CA3AF' : '#111827',
+                  cursor: resetComputerSubmitting || resetComputerTarget.isDomainController ? 'default' : 'pointer',
+                }}
+              >
+                {resetComputerSubmitting ? t('Resetting...', 'Redefinindo...') : t('Reset', 'Redefinir')}
+              </button>
+              <button
+                type="button"
+                disabled={resetComputerSubmitting}
+                onClick={() => setResetComputerTarget(null)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: '1px solid #ADADAD',
+                  color: '#111827',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('Cancel', 'Cancelar')}
+              </button>
+            </div>
+          </div>
+        )}
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow open={computerPropsOpen} width="480px" onClose={() => { if (!computerPropsSaving) setComputerPropsOpen(false); }}>
+        {computerPropsOpen && (
+          <div
+            style={{
+              width: '480px',
+              backgroundColor: '#F0F0F0',
+              border: '1px solid #6B7280',
+              boxShadow: '0 10px 28px rgba(0,0,0,0.28)',
+              fontFamily: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif",
+              fontSize: '12px',
+              color: '#111827',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
+          >
+            <div
+              data-mmc-drag-handle="true"
+              style={{
+                height: '30px',
+                backgroundColor: '#FFFFFF',
+                borderBottom: '1px solid #D1D5DB',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '0 8px 0 12px',
+                cursor: 'move',
+                userSelect: 'none',
+              }}
+            >
+              <span>
+                {t(`Properties of ${computerPropsTitle}`, `Propriedades de ${computerPropsTitle}`)}
+              </span>
+              <button
+                type="button"
+                aria-label={t('Close', 'Fechar')}
+                disabled={computerPropsSaving}
+                onClick={() => setComputerPropsOpen(false)}
+                style={{
+                  width: '22px',
+                  height: '22px',
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  cursor: 'pointer',
+                  fontSize: '15px',
+                  lineHeight: 1,
+                  color: '#374151',
+                }}
+              >
+                ×
+              </button>
+            </div>
+
+            <div style={{ padding: '10px 10px 0', display: 'flex', gap: '2px', borderBottom: '1px solid #D1D5DB', backgroundColor: '#F0F0F0' }}>
+              {(
+                [
+                  { id: 'general', label: t('General', 'Geral') },
+                  { id: 'os', label: t('Operating System', 'Sistema Operacional') },
+                  { id: 'memberOf', label: t('Member Of', 'Membro de') },
+                ] as const
+              ).map((tab) => {
+                const active = computerPropsTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setComputerPropsTab(tab.id)}
+                    style={{
+                      padding: '5px 12px',
+                      fontSize: '12px',
+                      border: '1px solid #D1D5DB',
+                      borderBottom: active ? '1px solid #FFFFFF' : '1px solid #D1D5DB',
+                      backgroundColor: active ? '#FFFFFF' : '#E5E7EB',
+                      color: '#111827',
+                      marginBottom: active ? '-1px' : '0',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div style={{ padding: '14px 16px', backgroundColor: '#FFFFFF', minHeight: '320px', maxHeight: '420px', overflowY: 'auto' }}>
+              {computerPropsLoading ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '12px 0' }}>
+                  <Spinner size="tiny" />
+                  <span>{t('Loading computer properties...', 'Carregando propriedades do computador...')}</span>
+                </div>
+              ) : !computerPropsForm ? (
+                <div style={{ color: '#B91C1C' }}>{computerPropsError || t('Computer details unavailable.', 'Detalhes do computador indisponíveis.')}</div>
+              ) : (
+                <>
+                  {computerPropsError && (
+                    <div style={{ marginBottom: '10px', padding: '8px 10px', backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C' }}>
+                      {computerPropsError}
+                    </div>
+                  )}
+
+                  {computerPropsTab === 'general' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '10px', paddingBottom: '8px', borderBottom: '1px solid #E5E7EB' }}>
+                        <MmcComputerIcon />
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: '13px' }}>{computerPropsForm.name}</div>
+                          <div style={{ fontSize: '11px', color: '#4B5563' }}>
+                            {computerPropsForm.isDomainController
+                              ? t('Domain Controller', 'Controlador de Domínio')
+                              : t('Workstation or Server', 'Estação de Trabalho ou Servidor')}
+                            {' · '}
+                            {computerPropsForm.enabled ? t('Active', 'Ativa') : t('Disabled', 'Desativada')}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '150px 1fr', alignItems: 'center', gap: '8px' }}>
+                        <label>{t('Computer name (pre-Windows 2000):', 'Nome do computador (pré-Windows 2000):')}</label>
+                        <input
+                          type="text"
+                          readOnly
+                          value={computerPropsForm.samAccountName}
+                          style={{ height: '24px', padding: '0 6px', border: '1px solid #D1D5DB', backgroundColor: '#F3F4F6', color: '#374151' }}
+                        />
+
+                        <label>{t('DNS name:', 'Nome DNS:')}</label>
+                        <input
+                          type="text"
+                          readOnly
+                          value={computerPropsForm.dnsHostName || '-'}
+                          style={{ height: '24px', padding: '0 6px', border: '1px solid #D1D5DB', backgroundColor: '#F3F4F6', color: '#374151' }}
+                        />
+
+                        <label>{t('Role:', 'Função:')}</label>
+                        <input
+                          type="text"
+                          readOnly
+                          value={
+                            computerPropsForm.isDomainController
+                              ? t('Domain Controller', 'Controlador de Domínio')
+                              : t('Workstation or Server', 'Estação de Trabalho ou Servidor')
+                          }
+                          style={{ height: '24px', padding: '0 6px', border: '1px solid #D1D5DB', backgroundColor: '#F3F4F6', color: '#374151' }}
+                        />
+
+                        <label>{t('Description:', 'Descrição:')}</label>
+                        <input
+                          type="text"
+                          maxLength={256}
+                          value={computerPropsForm.description}
+                          onChange={(e) =>
+                            setComputerPropsForm((prev) => (prev ? { ...prev, description: e.target.value } : prev))
+                          }
+                          style={{ height: '24px', padding: '0 6px', border: '1px solid #9CA3AF' }}
+                        />
+
+                        <label>{t('Location:', 'Localização:')}</label>
+                        <input
+                          type="text"
+                          maxLength={128}
+                          value={computerPropsForm.location}
+                          onChange={(e) =>
+                            setComputerPropsForm((prev) => (prev ? { ...prev, location: e.target.value } : prev))
+                          }
+                          style={{ height: '24px', padding: '0 6px', border: '1px solid #9CA3AF' }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {computerPropsTab === 'os' && (
+                    <div style={{ display: 'grid', gridTemplateColumns: '150px 1fr', alignItems: 'center', gap: '10px' }}>
+                      <label>{t('Name:', 'Nome:')}</label>
+                      <input
+                        type="text"
+                        readOnly
+                        value={computerPropsForm.operatingSystem || '-'}
+                        style={{ height: '24px', padding: '0 6px', border: '1px solid #D1D5DB', backgroundColor: '#F3F4F6', color: '#374151' }}
+                      />
+
+                      <label>{t('Version:', 'Versão:')}</label>
+                      <input
+                        type="text"
+                        readOnly
+                        value={computerPropsForm.operatingSystemVersion || '-'}
+                        style={{ height: '24px', padding: '0 6px', border: '1px solid #D1D5DB', backgroundColor: '#F3F4F6', color: '#374151' }}
+                      />
+
+                      <label>{t('Service Pack:', 'Service Pack:')}</label>
+                      <input
+                        type="text"
+                        readOnly
+                        value={computerPropsForm.operatingSystemServicePack || '-'}
+                        style={{ height: '24px', padding: '0 6px', border: '1px solid #D1D5DB', backgroundColor: '#F3F4F6', color: '#374151' }}
+                      />
+
+                      <label>{t('Created:', 'Criado em:')}</label>
+                      <input
+                        type="text"
+                        readOnly
+                        value={computerPropsForm.whenCreated || '-'}
+                        style={{ height: '24px', padding: '0 6px', border: '1px solid #D1D5DB', backgroundColor: '#F3F4F6', color: '#374151' }}
+                      />
+
+                      <label>{t('Modified:', 'Modificado em:')}</label>
+                      <input
+                        type="text"
+                        readOnly
+                        value={computerPropsForm.whenChanged || '-'}
+                        style={{ height: '24px', padding: '0 6px', border: '1px solid #D1D5DB', backgroundColor: '#F3F4F6', color: '#374151' }}
+                      />
+                    </div>
+                  )}
+
+                  {computerPropsTab === 'memberOf' && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <div style={{ color: '#374151' }}>
+                        {t('Member of:', 'Membro de:')}
+                      </div>
+                      <div style={{ border: '1px solid #9CA3AF', height: '190px', overflowY: 'auto', backgroundColor: '#FFFFFF' }}>
+                        {computerPropsForm.memberOfGroups.length === 0 ? (
+                          <div style={{ padding: '10px', color: '#6B7280' }}>
+                            {t('No groups assigned.', 'Nenhum grupo associado.')}
+                          </div>
+                        ) : (
+                          computerPropsForm.memberOfGroups.map((grp) => {
+                            const isSelected = selectedComputerMemberOfDn.toLowerCase() === grp.dn.toLowerCase();
+                            return (
+                              <div
+                                key={grp.dn}
+                                onClick={() => setSelectedComputerMemberOfDn(grp.dn)}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  padding: '5px 8px',
+                                  cursor: 'pointer',
+                                  backgroundColor: isSelected ? '#CCE8FF' : 'transparent',
+                                }}
+                              >
+                                <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                  <MmcGroupIcon />
+                                  <span>{grp.name}</span>
+                                </span>
+                                {grp.isPrimary && (
+                                  <span style={{ fontSize: '11px', color: '#6B7280' }}>
+                                    {t('Primary group', 'Grupo primário')}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      {computerPropsForm.isDomainController && (
+                        <div style={{ fontSize: '11px', color: '#B45309' }}>
+                          {t(
+                            'Group memberships of a Domain Controller cannot be modified here.',
+                            'Os grupos de um Controlador de Domínio não podem ser alterados por esta tela.'
+                          )}
+                        </div>
+                      )}
+
+                      <div style={{ display: 'flex', gap: '8px' }}>
+                        <button
+                          type="button"
+                          disabled={computerPropsForm.isDomainController}
+                          onClick={() => void openGroupPickerDialog('computerMemberOf')}
+                          style={{
+                            minWidth: '84px',
+                            height: '24px',
+                            fontSize: '12px',
+                            backgroundColor: '#E1E1E1',
+                            border: '1px solid #ADADAD',
+                            color: computerPropsForm.isDomainController ? '#9CA3AF' : '#111827',
+                            cursor: computerPropsForm.isDomainController ? 'default' : 'pointer',
+                          }}
+                        >
+                          {t('Add...', 'Adicionar...')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            computerPropsForm.isDomainController ||
+                            !selectedComputerMemberOfDn ||
+                            Boolean(
+                              computerPropsForm.memberOfGroups.find(
+                                (g) => g.dn.toLowerCase() === selectedComputerMemberOfDn.toLowerCase()
+                              )?.isPrimary
+                            )
+                          }
+                          onClick={() => {
+                            setComputerPropsForm((prev) =>
+                              prev
+                                ? {
+                                    ...prev,
+                                    memberOfGroups: prev.memberOfGroups.filter(
+                                      (g) => g.dn.toLowerCase() !== selectedComputerMemberOfDn.toLowerCase()
+                                    ),
+                                  }
+                                : prev
+                            );
+                            setSelectedComputerMemberOfDn('');
+                          }}
+                          style={{
+                            minWidth: '84px',
+                            height: '24px',
+                            fontSize: '12px',
+                            backgroundColor: '#E1E1E1',
+                            border: '1px solid #ADADAD',
+                            color:
+                              computerPropsForm.isDomainController ||
+                              !selectedComputerMemberOfDn ||
+                              Boolean(
+                                computerPropsForm.memberOfGroups.find(
+                                  (g) => g.dn.toLowerCase() === selectedComputerMemberOfDn.toLowerCase()
+                                )?.isPrimary
+                              )
+                                ? '#9CA3AF'
+                                : '#111827',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {t('Remove', 'Remover')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div
+              style={{
+                padding: '10px 16px 12px',
+                backgroundColor: '#F0F0F0',
+                borderTop: '1px solid #D1D5DB',
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: '8px',
+              }}
+            >
+              <button
+                type="button"
+                disabled={computerPropsLoading || computerPropsSaving || !computerPropsForm}
+                onClick={() => void saveComputerProperties(true)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: '1px solid #0078D4',
+                  color: '#111827',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('OK', 'OK')}
+              </button>
+              <button
+                type="button"
+                disabled={computerPropsSaving}
+                onClick={() => setComputerPropsOpen(false)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: '1px solid #ADADAD',
+                  color: '#111827',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('Cancel', 'Cancelar')}
+              </button>
+              <button
+                type="button"
+                disabled={computerPropsLoading || computerPropsSaving || !isComputerPropsDirty}
+                onClick={() => void saveComputerProperties(false)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: '1px solid #ADADAD',
+                  color: !isComputerPropsDirty ? '#9CA3AF' : '#111827',
+                  cursor: !isComputerPropsDirty ? 'default' : 'pointer',
+                }}
+              >
+                {t('Apply', 'Aplicar')}
               </button>
             </div>
           </div>

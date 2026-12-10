@@ -118,6 +118,76 @@ export function deleteAdComputer(dn: string) {
   );
 }
 
+export interface AdComputerDetails {
+  dn: string;
+  name: string;
+  samAccountName: string;
+  dnsHostName: string;
+  description: string;
+  location: string;
+  operatingSystem: string;
+  operatingSystemVersion: string;
+  operatingSystemServicePack: string;
+  enabled: boolean;
+  isDomainController: boolean;
+  primaryGroupId: string;
+  primaryGroupDn: string;
+  primaryGroupName: string;
+  memberOf: AdUserGroupMembership[];
+  whenCreated: string;
+  whenChanged: string;
+}
+
+export interface UpdateAdComputerPayload {
+  dn: string;
+  description: string;
+  location: string;
+  memberOfDns?: string[];
+}
+
+export function setAdComputerStatus(dn: string, enabled: boolean) {
+  return apiRequest<{
+    ok: boolean;
+    dn: string;
+    name?: string;
+    samAccountName?: string;
+    enabled: boolean;
+  }>('/ad/computer/status', {
+    method: 'POST',
+    body: JSON.stringify({ dn, enabled }),
+  });
+}
+
+export function resetAdComputerAccount(dn: string) {
+  return apiRequest<{
+    ok: boolean;
+    dn: string;
+    name?: string;
+    samAccountName?: string;
+  }>('/ad/computer/reset', {
+    method: 'POST',
+    body: JSON.stringify({ dn }),
+  });
+}
+
+export function fetchAdComputerDetails(dn: string) {
+  return apiRequest<{ ok: boolean; computer: AdComputerDetails }>(
+    `/ad/computer/details?dn=${encodeURIComponent(dn)}`
+  );
+}
+
+export function updateAdComputer(payload: UpdateAdComputerPayload) {
+  return apiRequest<{
+    ok: boolean;
+    dn: string;
+    name?: string;
+    samAccountName?: string;
+  }>('/ad/computer/update', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export interface CreateAdUserPayload {
   parentDn: string;
   firstName: string;

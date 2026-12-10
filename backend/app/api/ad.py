@@ -146,6 +146,22 @@ class DeleteComputerPayload(BaseModel):
     dn: str = Field(..., min_length=3, max_length=512)
 
 
+class ComputerStatusPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+    enabled: bool = True
+
+
+class ResetComputerPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+
+
+class UpdateComputerPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+    description: str = Field(default="", max_length=256)
+    location: str = Field(default="", max_length=128)
+    memberOfDns: list[str] | None = None
+
+
 class DeleteUserPayload(BaseModel):
     dn: str = Field(..., min_length=3, max_length=512)
 
@@ -1036,6 +1052,224 @@ def delete_ad_computer_post(
 ) -> dict[str, Any]:
     """Exclui uma conta de computador via POST (compatível com proxies sem corpo em DELETE)."""
     return _execute_delete_ad_computer(payload, request, session, db)
+
+
+def _raise_computer_authd_error(res: dict[str, Any], default_msg: str) -> None:
+    detail = str(res.get("error") or res.get("detail") or default_msg)
+    status_code = (
+        status.HTTP_403_FORBIDDEN
+        if "controlador de domínio" in detail.lower() or "domain controller" in detail.lower()
+        else status.HTTP_400_BAD_REQUEST
+    )
+    raise HTTPException(status_code=status_code, detail=detail)
+
+
+@router.post("/computer/status")
+def set_ad_computer_status(
+    payload: ComputerStatusPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Ativa ou desativa uma conta de computador real no Samba 4 AD DC (bloqueia Domain Controllers)."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_dn = payload.dn.strip()
+        if ",ou=domain controllers," in clean_dn.lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Não é permitido ativar ou desativar um Controlador de Domínio (Domain Controller).",
+            )
+
+        res = _call_authd(
+            {"action": "set_ad_computer_status", "dn": clean_dn, "enabled": payload.enabled},
+            timeout_sec=20.0,
+        )
+        if not res.get("ok"):
+            _raise_computer_authd_error(res, "Não foi possível alterar o estado da conta de computador.")
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="enable_computer" if payload.enabled else "disable_computer",
+            target=clean_dn,
+            result="success",
+            source_ip=client_ip,
+        )
+
+        return {
+            "ok": True,
+            "dn": str(res.get("dn") or clean_dn),
+            "name": str(res.get("name") or ""),
+            "samAccountName": str(res.get("samAccountName") or ""),
+            "enabled": bool(res.get("enabled", payload.enabled)),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado ao alterar status do computador")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao alterar status do computador: {exc}",
+        ) from exc
+
+
+@router.post("/computer/reset")
+def reset_ad_computer_account(
+    payload: ResetComputerPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Redefine a senha de máquina da conta de computador no Samba 4 AD DC."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_dn = payload.dn.strip()
+        if ",ou=domain controllers," in clean_dn.lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Não é permitido redefinir a conta de um Controlador de Domínio (Domain Controller).",
+            )
+
+        res = _call_authd(
+            {"action": "reset_ad_computer_account", "dn": clean_dn},
+            timeout_sec=25.0,
+        )
+        if not res.get("ok"):
+            _raise_computer_authd_error(res, "Não foi possível redefinir a conta de computador.")
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="reset_computer",
+            target=clean_dn,
+            result="success",
+            source_ip=client_ip,
+        )
+
+        return {
+            "ok": True,
+            "dn": str(res.get("dn") or clean_dn),
+            "name": str(res.get("name") or ""),
+            "samAccountName": str(res.get("samAccountName") or ""),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado ao redefinir conta de computador")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao redefinir conta de computador: {exc}",
+        ) from exc
+
+
+@router.get("/computer/details")
+def get_ad_computer_details(
+    dn: str = Query(..., min_length=3, max_length=512),
+    session: dict[str, Any] = Depends(require_active_session),
+) -> dict[str, Any]:
+    """Retorna os atributos completos de um computador no Samba 4 AD DC."""
+    try:
+        _ensure_admin_user(session)
+        res = _call_authd(
+            {"action": "get_ad_computer_details", "dn": dn.strip()},
+            timeout_sec=15.0,
+        )
+        if not res.get("ok"):
+            _raise_computer_authd_error(res, "Não foi possível carregar as propriedades do computador.")
+        return {"ok": True, "computer": res.get("computer")}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado ao ler propriedades do computador")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao consultar propriedades do computador: {exc}",
+        ) from exc
+
+
+def _execute_update_ad_computer(
+    payload: UpdateComputerPayload,
+    request: Request,
+    session: dict[str, Any],
+    db: Session,
+) -> dict[str, Any]:
+    """Executa atualização segura de propriedades e grupos de um computador no Samba 4 AD DC."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_dn = payload.dn.strip()
+        authd_req: dict[str, Any] = {
+            "action": "update_ad_computer",
+            "dn": clean_dn,
+            "description": payload.description.strip(),
+            "location": payload.location.strip(),
+        }
+        if payload.memberOfDns is not None:
+            if ",ou=domain controllers," in clean_dn.lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Não é permitido alterar os grupos de um Controlador de Domínio (Domain Controller).",
+                )
+            authd_req["memberOfDns"] = [item.strip() for item in payload.memberOfDns if item.strip()]
+
+        res = _call_authd(authd_req, timeout_sec=25.0)
+        if not res.get("ok"):
+            _raise_computer_authd_error(res, "Não foi possível atualizar as propriedades do computador.")
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="update_computer",
+            target=clean_dn,
+            result="success",
+            source_ip=client_ip,
+        )
+
+        return {
+            "ok": True,
+            "dn": str(res.get("dn") or clean_dn),
+            "name": str(res.get("name") or ""),
+            "samAccountName": str(res.get("samAccountName") or ""),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado ao atualizar computador")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao atualizar computador: {exc}",
+        ) from exc
+
+
+@router.put("/computer")
+def update_ad_computer(
+    payload: UpdateComputerPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Atualiza descrição, localização e participação em grupos de um computador."""
+    return _execute_update_ad_computer(payload, request, session, db)
+
+
+@router.post("/computer/update")
+def update_ad_computer_post(
+    payload: UpdateComputerPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Atualiza propriedades do computador via POST."""
+    return _execute_update_ad_computer(payload, request, session, db)
 
 
 @router.post("/user")
