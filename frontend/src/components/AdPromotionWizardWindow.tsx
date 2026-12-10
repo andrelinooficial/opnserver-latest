@@ -961,10 +961,14 @@ export function AdPromotionWizardWindow({
                   style={{
                     margin: 0,
                     padding: '8px 10px',
-                    backgroundColor: '#111827',
-                    color: '#E5E7EB',
+                    backgroundColor: '#F8FAFC',
+                    border: '1px solid #CBD5E1',
+                    color: '#1E293B',
                     fontSize: '11.5px',
+                    lineHeight: '1.45',
                     overflowX: 'auto',
+                    maxHeight: '150px',
+                    overflowY: 'auto',
                     userSelect: 'text',
                   }}
                 >
