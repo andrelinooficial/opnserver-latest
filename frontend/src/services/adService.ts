@@ -163,6 +163,7 @@ export interface AdUserDetails {
   passwordNeverExpires: boolean;
   accountDisabled: boolean;
   isLockedOut: boolean;
+  logonHours?: boolean[];
 }
 
 export interface UpdateAdUserPayload {
@@ -183,6 +184,7 @@ export interface UpdateAdUserPayload {
   passwordNeverExpires: boolean;
   accountDisabled: boolean;
   unlockAccount: boolean;
+  logonHours?: boolean[];
 }
 
 export function fetchAdUserDetails(dn: string) {
@@ -215,5 +217,35 @@ export function updateAdOu(payload: { dn: string; name: string; description: str
   return apiRequest<AdOuDetails>('/ad/ou/update', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export function resetAdUserPassword(payload: {
+  dn: string;
+  newPassword: string;
+  mustChangePassword: boolean;
+  unlockAccount: boolean;
+}) {
+  return apiRequest<{
+    ok: boolean;
+    dn: string;
+    samAccountName?: string;
+    name?: string;
+  }>('/ad/user/reset-password', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function setAdUserStatus(dn: string, enabled: boolean) {
+  return apiRequest<{
+    ok: boolean;
+    dn: string;
+    samAccountName?: string;
+    name?: string;
+    enabled: boolean;
+  }>('/ad/user/status', {
+    method: 'POST',
+    body: JSON.stringify({ dn, enabled }),
   });
 }

@@ -2120,6 +2120,20 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
             raw_description=str(req.get("description", "")),
         ), None
 
+    if action == "reset_ad_user_password":
+        return _reset_ad_user_password(
+            raw_dn=str(req.get("dn", "")),
+            new_password=str(req.get("newPassword", "")),
+            must_change_password=bool(req.get("mustChangePassword", False)),
+            unlock_account=bool(req.get("unlockAccount", False)),
+        ), None
+
+    if action == "set_ad_user_status":
+        return _set_ad_user_status(
+            raw_dn=str(req.get("dn", "")),
+            enabled=bool(req.get("enabled", True)),
+        ), None
+
     if action == "create_ad_user":
         return _create_ad_user(
             raw_parent_dn=str(req.get("parentDn", "")),
@@ -3121,6 +3135,71 @@ def _has_cannot_change_password_acl(samba_tool_bin: str | None, user_dn: str) ->
     )
 
 
+def _local_utc_offset_hours() -> int:
+    """Retorna o deslocamento UTC atual do servidor em horas inteiras (ex.: -3 para America/Sao_Paulo)."""
+    offset = datetime.now().astimezone().utcoffset()
+    return int(round(offset.total_seconds() / 3600)) if offset else 0
+
+
+def _read_user_logon_hours_raw(clean_dn: str) -> bytes | None:
+    """Lê os 21 bytes brutos do atributo binário logonHours sem passar por decodificação UTF-8."""
+    sam_ldb = Path("/var/lib/samba/private/sam.ldb")
+    if not sam_ldb.exists():
+        return None
+    ldb_bin = shutil.which("ldbsearch") or "/usr/bin/ldbsearch"
+    if not Path(ldb_bin).is_file():
+        return None
+    res = subprocess.run(
+        [ldb_bin, "-H", str(sam_ldb), "-b", clean_dn, "-s", "base", "(objectClass=user)", "logonHours"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if res.returncode != 0:
+        return None
+    unfolded: list[str] = []
+    for line in res.stdout.splitlines():
+        if line.startswith(" ") and unfolded:
+            unfolded[-1] += line[1:]
+        else:
+            unfolded.append(line)
+    for line in unfolded:
+        if line.lower().startswith("logonhours:: "):
+            b64_val = line.split(":: ", 1)[1].strip()
+            try:
+                raw = base64.b64decode(b64_val)
+                if len(raw) == 21:
+                    return raw
+            except Exception:
+                return None
+    return None
+
+
+def _decode_logon_hours(raw_bytes: bytes | None) -> list[bool]:
+    """Converte 21 bytes UTC (SAMPR_LOGON_HOURS) em 168 booleanos no horário local (Dom 00h..Sáb 23h)."""
+    if raw_bytes is None or len(raw_bytes) != 21:
+        return [True] * 168
+    offset_hours = _local_utc_offset_hours()
+    result: list[bool] = []
+    for local_idx in range(168):
+        utc_idx = (local_idx - offset_hours) % 168
+        allowed = bool(raw_bytes[utc_idx // 8] & (1 << (utc_idx % 8)))
+        result.append(allowed)
+    return result
+
+
+def _encode_logon_hours(hours: list[bool]) -> bytes:
+    """Converte 168 booleanos em horário local para 21 bytes UTC no formato logonHours do AD/Samba."""
+    offset_hours = _local_utc_offset_hours()
+    buf = bytearray(21)
+    for local_idx in range(168):
+        if hours[local_idx]:
+            utc_idx = (local_idx - offset_hours) % 168
+            buf[utc_idx // 8] |= 1 << (utc_idx % 8)
+    return bytes(buf)
+
+
 def _get_ad_user_details(raw_dn: str) -> dict[str, object]:
     """Lê atributos detalhados de um usuário real no Samba 4 AD DC."""
     try:
@@ -3179,6 +3258,7 @@ def _get_ad_user_details(raw_dn: str) -> dict[str, object]:
 
         samba_tool_bin = _resolve_samba_tool()
         cannot_change = _has_cannot_change_password_acl(samba_tool_bin, clean_dn)
+        logon_hours = _decode_logon_hours(_read_user_logon_hours_raw(clean_dn))
 
         return {
             "ok": True,
@@ -3202,6 +3282,7 @@ def _get_ad_user_details(raw_dn: str) -> dict[str, object]:
             "passwordNeverExpires": (uac & 0x10000) != 0,
             "accountDisabled": (uac & 0x2) != 0,
             "isLockedOut": lockout_time > 0 or (uac & 0x10) != 0,
+            "logonHours": logon_hours,
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -3349,6 +3430,19 @@ def _update_ad_user(req: dict[str, object]) -> dict[str, object]:
 
         if unlock_account:
             ldif_ops.append("replace: lockoutTime\nlockoutTime: 0")
+
+        raw_logon_hours = req.get("logonHours")
+        if isinstance(raw_logon_hours, list) and len(raw_logon_hours) == 168:
+            hours_bool = [bool(item) for item in raw_logon_hours]
+            cur_lh_bytes = _read_user_logon_hours_raw(clean_dn)
+            if all(hours_bool):
+                if cur_lh_bytes is not None:
+                    ldif_ops.append("delete: logonHours")
+            else:
+                new_lh_bytes = _encode_logon_hours(hours_bool)
+                if cur_lh_bytes != new_lh_bytes:
+                    lh_b64 = base64.b64encode(new_lh_bytes).decode("ascii")
+                    ldif_ops.append(f"replace: logonHours\nlogonHours:: {lh_b64}")
 
         if ldif_ops:
             ldif_body = "\n-\n".join(ldif_ops)
@@ -3546,6 +3640,199 @@ def _update_ad_ou(*, raw_dn: str, raw_name: str, raw_description: str) -> dict[s
         details["oldDn"] = clean_dn
         details["newDn"] = target_dn
         return details
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _reset_ad_user_password(
+    *,
+    raw_dn: str,
+    new_password: str,
+    must_change_password: bool,
+    unlock_account: bool,
+) -> dict[str, object]:
+    """Redefine a senha de um usuário real no Samba 4 AD DC com validações de segurança."""
+    try:
+        _, _, base_dn = _get_ad_domain_info()
+        clean_dn = raw_dn.strip()
+        lower_dn = clean_dn.lower()
+
+        if not clean_dn or not lower_dn.endswith(f",{base_dn.lower()}"):
+            return {"ok": False, "error": "Distinguished Name do usuário fora do domínio."}
+
+        if f",ou=domain controllers,{base_dn.lower()}" in lower_dn or f",cn=builtin,{base_dn.lower()}" in lower_dn:
+            return {
+                "ok": False,
+                "error": "Não é permitido redefinir a senha de contas internas ou de Controladores de Domínio.",
+            }
+
+        if not new_password or "\x00" in new_password or "\n" in new_password or "\r" in new_password:
+            return {"ok": False, "error": "Nova senha inválida."}
+
+        entries = _run_ldbsearch(
+            [
+                "-b",
+                clean_dn,
+                "-s",
+                "base",
+                "(&(objectClass=user)(!(objectClass=computer)))",
+                "dn",
+                "cn",
+                "sAMAccountName",
+                "userAccountControl",
+            ]
+        )
+        if not entries:
+            return {"ok": False, "error": "Usuário não encontrado no Samba 4 AD DC."}
+
+        entry = entries[0]
+        user_cn = (entry.get("cn") or [""])[0].strip()
+        user_sam = (entry.get("samaccountname") or [""])[0].strip()
+        uac_raw = (entry.get("useraccountcontrol") or ["0"])[0].strip()
+        try:
+            uac = int(uac_raw)
+        except ValueError:
+            uac = 0
+
+        if (
+            user_sam.lower() in {"krbtgt", "guest"}
+            or user_cn.lower() in {"krbtgt", "guest"}
+            or user_sam.lower().startswith("dns-")
+        ):
+            return {
+                "ok": False,
+                "error": f"A conta protegida '{user_sam or user_cn}' não pode ter a senha redefinida por esta interface.",
+            }
+
+        samba_tool_bin = _resolve_samba_tool()
+        if not samba_tool_bin:
+            return {"ok": False, "error": "Binário 'samba-tool' não encontrado no servidor."}
+
+        if must_change_password:
+            if (uac & 0x10000) != 0:
+                return {
+                    "ok": False,
+                    "error": "Não é possível exigir troca de senha no próximo logon porque a opção 'A senha nunca expira' está ativa nesta conta.",
+                }
+            if _has_cannot_change_password_acl(samba_tool_bin, clean_dn):
+                return {
+                    "ok": False,
+                    "error": "Não é possível exigir troca de senha no próximo logon porque a opção 'O usuário não pode alterar a senha' está ativa nesta conta.",
+                }
+
+        target_name = user_sam or user_cn
+        cmd = [
+            samba_tool_bin,
+            "user",
+            "setpassword",
+            target_name,
+            f"--newpassword={new_password}",
+        ]
+        if must_change_password:
+            cmd.append("--must-change-at-next-login")
+
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+        if res.returncode != 0:
+            err_msg = (res.stderr or res.stdout or "").strip()
+            return {
+                "ok": False,
+                "error": err_msg or f"samba-tool user setpassword falhou (código {res.returncode}).",
+            }
+
+        if unlock_account:
+            _run_ldbmodify(f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nreplace: lockoutTime\nlockoutTime: 0\n")
+
+        return {
+            "ok": True,
+            "dn": clean_dn,
+            "samAccountName": user_sam,
+            "name": user_cn or target_name,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _set_ad_user_status(*, raw_dn: str, enabled: bool) -> dict[str, object]:
+    """Ativa ou desativa rapidamente uma conta de usuário real no Samba 4 AD DC."""
+    try:
+        _, _, base_dn = _get_ad_domain_info()
+        clean_dn = raw_dn.strip()
+        lower_dn = clean_dn.lower()
+
+        if not clean_dn or not lower_dn.endswith(f",{base_dn.lower()}"):
+            return {"ok": False, "error": "Distinguished Name do usuário fora do domínio."}
+
+        if f",ou=domain controllers,{base_dn.lower()}" in lower_dn or f",cn=builtin,{base_dn.lower()}" in lower_dn:
+            return {
+                "ok": False,
+                "error": "Não é permitido alterar o estado de contas internas ou de Controladores de Domínio.",
+            }
+
+        entries = _run_ldbsearch(
+            [
+                "-b",
+                clean_dn,
+                "-s",
+                "base",
+                "(&(objectClass=user)(!(objectClass=computer)))",
+                "dn",
+                "cn",
+                "sAMAccountName",
+                "userAccountControl",
+            ]
+        )
+        if not entries:
+            return {"ok": False, "error": "Usuário não encontrado no Samba 4 AD DC."}
+
+        entry = entries[0]
+        user_cn = (entry.get("cn") or [""])[0].strip()
+        user_sam = (entry.get("samaccountname") or [""])[0].strip()
+
+        if user_sam.lower() == "krbtgt" or user_cn.lower() == "krbtgt" or user_sam.lower().startswith("dns-"):
+            return {
+                "ok": False,
+                "error": f"A conta protegida '{user_sam or user_cn}' não pode ter o status alterado.",
+            }
+
+        if not enabled and (user_sam.lower() == "administrator" or user_cn.lower() == "administrator"):
+            return {
+                "ok": False,
+                "error": "Não é permitido desabilitar a conta interna Administrator.",
+            }
+
+        samba_tool_bin = _resolve_samba_tool()
+        target_name = user_sam or user_cn
+        if samba_tool_bin and target_name:
+            subcmd = "enable" if enabled else "disable"
+            res = subprocess.run(
+                [samba_tool_bin, "user", subcmd, target_name],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if res.returncode != 0:
+                err_msg = (res.stderr or res.stdout or "").strip()
+                return {
+                    "ok": False,
+                    "error": err_msg or f"samba-tool user {subcmd} falhou (código {res.returncode}).",
+                }
+        else:
+            uac_raw = (entry.get("useraccountcontrol") or ["512"])[0].strip()
+            try:
+                uac = int(uac_raw)
+            except ValueError:
+                uac = 512
+            new_uac = (uac & ~0x2) if enabled else (uac | 0x2)
+            _run_ldbmodify(f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nreplace: userAccountControl\nuserAccountControl: {new_uac}\n")
+
+        return {
+            "ok": True,
+            "dn": clean_dn,
+            "samAccountName": user_sam,
+            "name": user_cn or target_name,
+            "enabled": enabled,
+        }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 

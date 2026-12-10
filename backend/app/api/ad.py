@@ -146,12 +146,25 @@ class UpdateUserPayload(BaseModel):
     passwordNeverExpires: bool = False
     accountDisabled: bool = False
     unlockAccount: bool = False
+    logonHours: list[bool] | None = Field(default=None, min_length=168, max_length=168)
 
 
 class UpdateOuPayload(BaseModel):
     dn: str = Field(..., min_length=3, max_length=512)
     name: str = Field(..., min_length=1, max_length=64)
     description: str = Field(default="", max_length=256)
+
+
+class ResetUserPasswordPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+    newPassword: str = Field(..., min_length=1, max_length=128)
+    mustChangePassword: bool = False
+    unlockAccount: bool = False
+
+
+class SetUserStatusPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+    enabled: bool
 
 
 class CreateUserPayload(BaseModel):
@@ -841,6 +854,7 @@ def _execute_update_ad_user(
                 "passwordNeverExpires": payload.passwordNeverExpires,
                 "accountDisabled": payload.accountDisabled,
                 "unlockAccount": payload.unlockAccount,
+                "logonHours": payload.logonHours,
             },
             timeout_sec=25.0,
         )
@@ -1020,3 +1034,154 @@ def update_ad_ou_post(
 ) -> dict[str, Any]:
     """Atualiza nome/descrição de uma Unidade Organizacional via POST."""
     return _execute_update_ad_ou(payload, request, session, db)
+
+
+@router.post("/user/reset-password")
+def reset_ad_user_password(
+    payload: ResetUserPasswordPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Redefine a senha de um usuário real no Samba 4 AD DC com auditoria."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_dn = payload.dn.strip()
+        lower_dn = clean_dn.lower()
+
+        if (
+            lower_dn.startswith("cn=krbtgt,")
+            or lower_dn.startswith("cn=guest,")
+            or ",cn=builtin," in lower_dn
+            or ",ou=domain controllers," in lower_dn
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Esta conta protegida não pode ter a senha redefinida por esta interface.",
+            )
+
+        res = _call_authd(
+            {
+                "action": "reset_ad_user_password",
+                "dn": clean_dn,
+                "newPassword": payload.newPassword,
+                "mustChangePassword": payload.mustChangePassword,
+                "unlockAccount": payload.unlockAccount,
+            },
+            timeout_sec=25.0,
+        )
+        if not res.get("ok"):
+            err_detail = str(
+                res.get("error")
+                or res.get("detail")
+                or "Não foi possível redefinir a senha do usuário no Active Directory."
+            )
+            err_status = (
+                status.HTTP_403_FORBIDDEN
+                if "protegid" in err_detail.lower() or "não é permitido" in err_detail.lower()
+                else status.HTTP_400_BAD_REQUEST
+            )
+            raise HTTPException(status_code=err_status, detail=err_detail)
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="reset_user_password",
+            target=clean_dn,
+            result="success",
+            source_ip=client_ip,
+        )
+
+        return {
+            "ok": True,
+            "dn": str(res.get("dn") or clean_dn),
+            "samAccountName": str(res.get("samAccountName") or ""),
+            "name": str(res.get("name") or ""),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em POST /api/ad/user/reset-password")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao redefinir senha do usuário: {exc}",
+        ) from exc
+
+
+@router.post("/user/status")
+def set_ad_user_status(
+    payload: SetUserStatusPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Ativa ou desativa rapidamente uma conta de usuário real no Samba 4 AD DC."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_dn = payload.dn.strip()
+        lower_dn = clean_dn.lower()
+
+        if (
+            (not payload.enabled and lower_dn.startswith("cn=administrator,"))
+            or lower_dn.startswith("cn=krbtgt,")
+            or ",cn=builtin," in lower_dn
+            or ",ou=domain controllers," in lower_dn
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Esta conta protegida não pode ter o status alterado por esta operação.",
+            )
+
+        res = _call_authd(
+            {
+                "action": "set_ad_user_status",
+                "dn": clean_dn,
+                "enabled": payload.enabled,
+            },
+            timeout_sec=20.0,
+        )
+        if not res.get("ok"):
+            err_detail = str(
+                res.get("error")
+                or res.get("detail")
+                or "Não foi possível alterar o status da conta do usuário."
+            )
+            err_status = (
+                status.HTTP_403_FORBIDDEN
+                if "protegid" in err_detail.lower()
+                or "não é permitido" in err_detail.lower()
+                or "administrator" in err_detail.lower()
+                else status.HTTP_400_BAD_REQUEST
+            )
+            raise HTTPException(status_code=err_status, detail=err_detail)
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="enable_user" if payload.enabled else "disable_user",
+            target=clean_dn,
+            result="success",
+            source_ip=client_ip,
+        )
+
+        return {
+            "ok": True,
+            "dn": str(res.get("dn") or clean_dn),
+            "samAccountName": str(res.get("samAccountName") or ""),
+            "name": str(res.get("name") or ""),
+            "enabled": bool(res.get("enabled", payload.enabled)),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em POST /api/ad/user/status")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao alterar status do usuário: {exc}",
+        ) from exc

@@ -43,7 +43,9 @@ import {
   fetchAdOverview,
   fetchAdUserDetails,
   moveAdComputer,
+  resetAdUserPassword,
   setAdOuProtection,
+  setAdUserStatus,
   updateAdOu,
   updateAdUser,
   type AdContainerNode,
@@ -552,6 +554,7 @@ export function ActiveDirectoryView() {
     y: number;
     dn: string;
     name: string;
+    enabled?: boolean;
   } | null>(null);
   const [deleteUserTarget, setDeleteUserTarget] = useState<{
     dn: string;
@@ -588,7 +591,18 @@ export function ActiveDirectoryView() {
     accountDisabled: boolean;
     isLockedOut: boolean;
     unlockAccount: boolean;
+    logonHours: boolean[];
   } | null>(null);
+  const [logonHoursOpen, setLogonHoursOpen] = useState<boolean>(false);
+  const [logonHoursDraft, setLogonHoursDraft] = useState<boolean[]>(() => Array(168).fill(true));
+  const [logonHoursSel, setLogonHoursSel] = useState<{
+    startDay: number;
+    startHour: number;
+    endDay: number;
+    endHour: number;
+  }>({ startDay: 0, startHour: 0, endDay: 6, endHour: 23 });
+  const [logonHoursDragging, setLogonHoursDragging] = useState<boolean>(false);
+  const [logonHoursMode, setLogonHoursMode] = useState<'allow' | 'deny'>('allow');
   const [ouPropsOpen, setOuPropsOpen] = useState<boolean>(false);
   const [ouPropsLoading, setOuPropsLoading] = useState<boolean>(false);
   const [ouPropsSaving, setOuPropsSaving] = useState<boolean>(false);
@@ -601,6 +615,31 @@ export function ActiveDirectoryView() {
     description: string;
     isDomainControllers: boolean;
   } | null>(null);
+  const [resetPwdTarget, setResetPwdTarget] = useState<{
+    dn: string;
+    name: string;
+    isProtected: boolean;
+  } | null>(null);
+  const [resetPwdValue, setResetPwdValue] = useState<string>('');
+  const [resetPwdConfirm, setResetPwdConfirm] = useState<string>('');
+  const [resetPwdMustChange, setResetPwdMustChange] = useState<boolean>(false);
+  const [resetPwdUnlock, setResetPwdUnlock] = useState<boolean>(false);
+  const [resetPwdSubmitting, setResetPwdSubmitting] = useState<boolean>(false);
+  const [resetPwdError, setResetPwdError] = useState<string | null>(null);
+
+  function isResetPasswordProtected(dn: string, name: string): boolean {
+    const lowerDn = dn.trim().toLowerCase();
+    const lowerName = name.trim().toLowerCase();
+    return (
+      lowerDn.startsWith('cn=krbtgt,') ||
+      lowerDn.startsWith('cn=guest,') ||
+      lowerDn.includes(',cn=builtin,') ||
+      lowerDn.includes(',ou=domain controllers,') ||
+      lowerName === 'krbtgt' ||
+      lowerName === 'guest' ||
+      lowerName.startsWith('dns-')
+    );
+  }
 
   function isProtectedAdUser(dn: string, name: string): boolean {
     const lowerDn = dn.trim().toLowerCase();
@@ -1075,6 +1114,10 @@ export function ActiveDirectoryView() {
       accountDisabled: Boolean(details.accountDisabled),
       isLockedOut: Boolean(details.isLockedOut),
       unlockAccount: false,
+      logonHours:
+        Array.isArray(details.logonHours) && details.logonHours.length === 168
+          ? details.logonHours.map(Boolean)
+          : Array(168).fill(true),
     });
   }
 
@@ -1119,7 +1162,13 @@ export function ActiveDirectoryView() {
         userPropsForm.cannotChangePassword !== Boolean(userPropsInitial.cannotChangePassword) ||
         userPropsForm.passwordNeverExpires !== Boolean(userPropsInitial.passwordNeverExpires) ||
         userPropsForm.accountDisabled !== Boolean(userPropsInitial.accountDisabled) ||
-        userPropsForm.unlockAccount)
+        userPropsForm.unlockAccount ||
+        JSON.stringify(userPropsForm.logonHours) !==
+          JSON.stringify(
+            Array.isArray(userPropsInitial.logonHours) && userPropsInitial.logonHours.length === 168
+              ? userPropsInitial.logonHours.map(Boolean)
+              : Array(168).fill(true)
+          ))
   );
 
   async function saveUserProperties(closeAfter: boolean) {
@@ -1151,6 +1200,7 @@ export function ActiveDirectoryView() {
         passwordNeverExpires: userPropsForm.passwordNeverExpires,
         accountDisabled: userPropsForm.accountDisabled,
         unlockAccount: userPropsForm.unlockAccount,
+        logonHours: userPropsForm.logonHours,
       });
       applyUserDetailsToForm(updated);
       await loadNodeObjects(selectedNodeDn);
@@ -1256,6 +1306,129 @@ export function ActiveDirectoryView() {
       );
     } finally {
       setOuPropsSaving(false);
+    }
+  }
+
+  function openResetPasswordDialog(dn: string, name: string) {
+    setUserContextMenu(null);
+    setResetPwdTarget({
+      dn,
+      name,
+      isProtected: isResetPasswordProtected(dn, name),
+    });
+    setResetPwdValue('');
+    setResetPwdConfirm('');
+    setResetPwdMustChange(false);
+    setResetPwdUnlock(false);
+    setResetPwdError(null);
+  }
+
+  useEffect(() => {
+    if (!logonHoursDragging) return;
+    const stopDrag = () => setLogonHoursDragging(false);
+    window.addEventListener('pointerup', stopDrag);
+    window.addEventListener('pointercancel', stopDrag);
+    return () => {
+      window.removeEventListener('pointerup', stopDrag);
+      window.removeEventListener('pointercancel', stopDrag);
+    };
+  }, [logonHoursDragging]);
+
+  function openLogonHoursDialog() {
+    if (!userPropsForm) return;
+    setLogonHoursDraft([...userPropsForm.logonHours]);
+    setLogonHoursSel({ startDay: 0, startHour: 0, endDay: 6, endHour: 23 });
+    setLogonHoursMode('allow');
+    setLogonHoursOpen(true);
+  }
+
+  function applyModeToLogonSelection(mode: 'allow' | 'deny', sel = logonHoursSel) {
+    const minDay = Math.min(sel.startDay, sel.endDay);
+    const maxDay = Math.max(sel.startDay, sel.endDay);
+    const minHour = Math.min(sel.startHour, sel.endHour);
+    const maxHour = Math.max(sel.startHour, sel.endHour);
+    const allowVal = mode === 'allow';
+    setLogonHoursDraft((prev) => {
+      const next = [...prev];
+      for (let d = minDay; d <= maxDay; d += 1) {
+        for (let h = minHour; h <= maxHour; h += 1) {
+          next[d * 24 + h] = allowVal;
+        }
+      }
+      return next;
+    });
+  }
+
+  function formatLogonHoursSelectionText(): string {
+    const dayNames =
+      t('lang', 'pt') === 'lang'
+        ? ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+        : ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
+    const minDay = Math.min(logonHoursSel.startDay, logonHoursSel.endDay);
+    const maxDay = Math.max(logonHoursSel.startDay, logonHoursSel.endDay);
+    const minHour = Math.min(logonHoursSel.startHour, logonHoursSel.endHour);
+    const maxHour = Math.max(logonHoursSel.startHour, logonHoursSel.endHour);
+    const startStr = `${String(minHour).padStart(2, '0')}:00`;
+    const endHourDisplay = (maxHour + 1) % 24;
+    const endStr = `${String(endHourDisplay).padStart(2, '0')}:00`;
+    const dayLabel =
+      minDay === maxDay
+        ? dayNames[minDay]
+        : t(
+            `${dayNames[minDay]} to ${dayNames[maxDay]}`,
+            `${dayNames[minDay]} a ${dayNames[maxDay]}`
+          );
+    return t(`${dayLabel} from ${startStr} to ${endStr}`, `${dayLabel} de ${startStr} para ${endStr}`);
+  }
+
+  async function handleConfirmResetPassword() {
+    if (!resetPwdTarget || resetPwdSubmitting || resetPwdTarget.isProtected) return;
+    if (!resetPwdValue) {
+      setResetPwdError(t('Enter the new password.', 'Informe a nova senha.'));
+      return;
+    }
+    if (resetPwdValue !== resetPwdConfirm) {
+      setResetPwdError(
+        t('The passwords you typed do not match.', 'As senhas digitadas não conferem.')
+      );
+      return;
+    }
+    setResetPwdSubmitting(true);
+    setResetPwdError(null);
+    try {
+      await resetAdUserPassword({
+        dn: resetPwdTarget.dn,
+        newPassword: resetPwdValue,
+        mustChangePassword: resetPwdMustChange,
+        unlockAccount: resetPwdUnlock,
+      });
+      setResetPwdValue('');
+      setResetPwdConfirm('');
+      setResetPwdTarget(null);
+      await loadNodeObjects(selectedNodeDn);
+    } catch (err) {
+      setResetPwdError(
+        err instanceof Error
+          ? err.message
+          : t('Could not reset user password.', 'Não foi possível redefinir a senha do usuário.')
+      );
+    } finally {
+      setResetPwdSubmitting(false);
+    }
+  }
+
+  async function handleToggleUserStatus(dn: string, nextEnabled: boolean) {
+    setUserContextMenu(null);
+    setError(null);
+    try {
+      await setAdUserStatus(dn, nextEnabled);
+      await loadNodeObjects(selectedNodeDn);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('Could not update user account status.', 'Não foi possível alterar o status da conta.')
+      );
     }
   }
 
@@ -1624,7 +1797,12 @@ export function ActiveDirectoryView() {
           icon={<KeyReset20Regular style={{ color: '#B45309' }} />}
           title={t('Reset password', 'Redefinir senha')}
           aria-label={t('Reset password', 'Redefinir senha')}
-          disabled={!selectedObjectDn}
+          disabled={!selectedObject || selectedObject.type !== 'Usuário'}
+          onClick={() => {
+            if (selectedObject?.type === 'Usuário') {
+              openResetPasswordDialog(selectedObject.dn, selectedObject.name);
+            }
+          }}
         />
       </div>
 
@@ -1910,6 +2088,7 @@ export function ActiveDirectoryView() {
                           y: event.clientY,
                           dn: obj.dn,
                           name: obj.name,
+                          enabled: obj.enabled,
                         });
                         return;
                       }
@@ -2197,6 +2376,38 @@ export function ActiveDirectoryView() {
             flexDirection: 'column',
           }}
         >
+          <button
+            type="button"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              const target = userContextMenu;
+              openResetPasswordDialog(target.dn, target.name);
+            }}
+          >
+            {t('Reset Password...', 'Redefinir Senha...')}
+          </button>
+          {(() => {
+            const nextEnabled = userContextMenu.enabled === false;
+            const lowerName = userContextMenu.name.trim().toLowerCase();
+            const lowerDn = userContextMenu.dn.trim().toLowerCase();
+            const isAdminDisableBlocked =
+              !nextEnabled && (lowerName === 'administrator' || lowerDn.startsWith('cn=administrator,'));
+            const isSystemBlocked =
+              isResetPasswordProtected(userContextMenu.dn, userContextMenu.name) || isAdminDisableBlocked;
+            return (
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                disabled={isSystemBlocked}
+                onClick={() => void handleToggleUserStatus(userContextMenu.dn, nextEnabled)}
+              >
+                {nextEnabled
+                  ? t('Enable Account', 'Ativar Conta')
+                  : t('Disable Account', 'Desativar Conta')}
+              </button>
+            );
+          })()}
+          <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 0' }} />
           <button
             type="button"
             className={styles.contextMenuItem}
@@ -3209,7 +3420,27 @@ export function ActiveDirectoryView() {
                       </div>
                     </div>
 
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px', cursor: 'pointer' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px' }}>
+                      <button
+                        type="button"
+                        disabled={userPropsSaving}
+                        onClick={openLogonHoursDialog}
+                        style={{
+                          minWidth: '126px',
+                          height: '23px',
+                          padding: '0 10px',
+                          fontSize: '12px',
+                          backgroundColor: '#E1E1E1',
+                          border: '1px solid #ADADAD',
+                          color: '#111827',
+                          cursor: userPropsSaving ? 'default' : 'pointer',
+                        }}
+                      >
+                        {t('Logon Hours...', 'Horário de logon...')}
+                      </button>
+                    </div>
+
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px', cursor: 'pointer' }}>
                       <input
                         type="checkbox"
                         disabled={userPropsSaving || !userPropsForm.isLockedOut}
@@ -3364,6 +3595,254 @@ export function ActiveDirectoryView() {
               >
                 {userPropsSaving ? t('Applying...', 'Aplicando...') : t('Apply', 'Aplicar')}
               </button>
+            </div>
+          </div>
+        </div>
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow
+        open={logonHoursOpen}
+        width="555px"
+        onClose={() => setLogonHoursOpen(false)}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif", userSelect: 'none' }}>
+          <div
+            data-mmc-titlebar="true"
+            style={{
+              height: '30px',
+              backgroundColor: '#FFFFFF',
+              padding: '0 8px 0 12px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              fontSize: '12px',
+              color: '#111827',
+              cursor: 'move',
+            }}
+          >
+            <span>
+              {t('Logon Hours for', 'Horas de logon para')} {userPropsTitle}
+            </span>
+            <button
+              type="button"
+              onClick={() => setLogonHoursOpen(false)}
+              aria-label={t('Close', 'Fechar')}
+              style={{
+                width: '28px',
+                height: '24px',
+                border: 'none',
+                backgroundColor: 'transparent',
+                cursor: 'pointer',
+                fontSize: '15px',
+                lineHeight: 1,
+                color: '#374151',
+              }}
+            >
+              ×
+            </button>
+          </div>
+
+          <div style={{ padding: '12px 14px', backgroundColor: '#F0F0F0', display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12px', color: '#111827' }}>
+            <div style={{ display: 'flex', gap: '14px', alignItems: 'flex-start' }}>
+              {/* Grade 7x24 */}
+              <div style={{ display: 'flex', flexDirection: 'column', flex: 1 }}>
+                {/* Ícones Sol / Lua e marcações de hora */}
+                <div style={{ display: 'flex', alignItems: 'flex-end', marginLeft: '94px', marginBottom: '2px' }}>
+                  <div style={{ width: '100%', display: 'flex', flexDirection: 'column' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', padding: '0 1px' }}>
+                      <span title="00:00">◐</span>
+                      <span title="12:00" style={{ color: '#D97706' }}>☀</span>
+                      <span title="24:00">◐</span>
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10.5px', color: '#374151', letterSpacing: '-0.2px' }}>
+                      <span>0</span>
+                      <span>2</span>
+                      <span>4</span>
+                      <span>6</span>
+                      <span>8</span>
+                      <span>10</span>
+                      <span>12</span>
+                      <span>14</span>
+                      <span>16</span>
+                      <span>18</span>
+                      <span>20</span>
+                      <span>22</span>
+                      <span>0</span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Linha Tudo + cabeçalho de horas */}
+                <div style={{ display: 'grid', gridTemplateColumns: '94px repeat(24, 13px)', alignItems: 'stretch' }}>
+                  <button
+                    type="button"
+                    onClick={() => setLogonHoursSel({ startDay: 0, startHour: 0, endDay: 6, endHour: 23 })}
+                    style={{
+                      height: '22px',
+                      fontSize: '11.5px',
+                      backgroundColor: '#E5E7EB',
+                      border: '1px solid #9CA3AF',
+                      color: '#111827',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {t('All', 'Tudo')}
+                  </button>
+                  {Array.from({ length: 24 }, (_, h) => (
+                    <button
+                      key={`hdr-${h}`}
+                      type="button"
+                      title={`${String(h).padStart(2, '0')}:00`}
+                      onClick={() => setLogonHoursSel({ startDay: 0, startHour: h, endDay: 6, endHour: h })}
+                      style={{
+                        height: '22px',
+                        padding: 0,
+                        backgroundColor: '#E5E7EB',
+                        border: '1px solid #B0B5BD',
+                        borderLeft: h === 0 ? '1px solid #9CA3AF' : 'none',
+                        cursor: 'pointer',
+                      }}
+                    />
+                  ))}
+                </div>
+
+                {/* 7 dias x 24 horas */}
+                {(() => {
+                  const days =
+                    t('lang', 'pt') === 'lang'
+                      ? ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+                      : ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
+                  const minDay = Math.min(logonHoursSel.startDay, logonHoursSel.endDay);
+                  const maxDay = Math.max(logonHoursSel.startDay, logonHoursSel.endDay);
+                  const minHour = Math.min(logonHoursSel.startHour, logonHoursSel.endHour);
+                  const maxHour = Math.max(logonHoursSel.startHour, logonHoursSel.endHour);
+
+                  return days.map((dayLabel, d) => (
+                    <div
+                      key={dayLabel}
+                      style={{ display: 'grid', gridTemplateColumns: '94px repeat(24, 13px)', alignItems: 'stretch' }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setLogonHoursSel({ startDay: d, startHour: 0, endDay: d, endHour: 23 })}
+                        style={{
+                          height: '22px',
+                          fontSize: '11.5px',
+                          backgroundColor: '#E5E7EB',
+                          border: '1px solid #9CA3AF',
+                          borderTop: 'none',
+                          color: '#111827',
+                          cursor: 'pointer',
+                          textAlign: 'center',
+                          padding: '0 4px',
+                        }}
+                      >
+                        {dayLabel}
+                      </button>
+                      {Array.from({ length: 24 }, (_, h) => {
+                        const allowed = logonHoursDraft[d * 24 + h];
+                        const inSel = d >= minDay && d <= maxDay && h >= minHour && h <= maxHour;
+                        return (
+                          <div
+                            key={`cell-${d}-${h}`}
+                            onPointerDown={(e) => {
+                              e.preventDefault();
+                              setLogonHoursDragging(true);
+                              setLogonHoursSel({ startDay: d, startHour: h, endDay: d, endHour: h });
+                            }}
+                            onPointerEnter={() => {
+                              if (!logonHoursDragging) return;
+                              setLogonHoursSel((prev) => ({ ...prev, endDay: d, endHour: h }));
+                            }}
+                            style={{
+                              height: '22px',
+                              boxSizing: 'border-box',
+                              backgroundColor: allowed ? '#0000FF' : '#FFFFFF',
+                              borderRight: '1px solid #C0C0C0',
+                              borderBottom: '1px solid #C0C0C0',
+                              borderTop: inSel && d === minDay ? '2px dotted #000000' : undefined,
+                              borderLeft: inSel && h === minHour ? '2px dotted #000000' : undefined,
+                              outline: inSel ? '1px solid rgba(255,255,255,0.65)' : undefined,
+                              outlineOffset: '-2px',
+                              cursor: 'crosshair',
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  ));
+                })()}
+              </div>
+
+              {/* Coluna direita: OK, Cancelar e Rádios Logon permitido / negado */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', minWidth: '118px', paddingTop: '24px' }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserPropsForm((prev) => (prev ? { ...prev, logonHours: [...logonHoursDraft] } : prev));
+                    setLogonHoursOpen(false);
+                  }}
+                  style={{
+                    height: '24px',
+                    fontSize: '12px',
+                    backgroundColor: '#E1E1E1',
+                    border: '1px solid #0078D4',
+                    color: '#111827',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t('OK', 'OK')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLogonHoursOpen(false)}
+                  style={{
+                    height: '24px',
+                    fontSize: '12px',
+                    backgroundColor: '#E1E1E1',
+                    border: '1px solid #ADADAD',
+                    color: '#111827',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t('Cancel', 'Cancelar')}
+                </button>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '22px' }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                    <span style={{ display: 'inline-block', width: '9px', height: '20px', backgroundColor: '#0000FF', border: '1px solid #6B7280' }} />
+                    <input
+                      type="radio"
+                      name="opn-logon-mode"
+                      checked={logonHoursMode === 'allow'}
+                      onClick={() => applyModeToLogonSelection('allow')}
+                      onChange={() => {
+                        setLogonHoursMode('allow');
+                        applyModeToLogonSelection('allow');
+                      }}
+                    />
+                    <span>{t('Logon Permitted', 'Logon permitido')}</span>
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                    <span style={{ display: 'inline-block', width: '9px', height: '20px', backgroundColor: '#FFFFFF', border: '1px solid #6B7280' }} />
+                    <input
+                      type="radio"
+                      name="opn-logon-mode"
+                      checked={logonHoursMode === 'deny'}
+                      onClick={() => applyModeToLogonSelection('deny')}
+                      onChange={() => {
+                        setLogonHoursMode('deny');
+                        applyModeToLogonSelection('deny');
+                      }}
+                    />
+                    <span>{t('Logon Denied', 'Logon negado')}</span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ fontSize: '12px', color: '#111827', paddingTop: '2px' }}>
+              {formatLogonHoursSelectionText()}
             </div>
           </div>
         </div>
@@ -3579,6 +4058,196 @@ export function ActiveDirectoryView() {
             </div>
           </div>
         </div>
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow
+        open={resetPwdTarget !== null}
+        width="400px"
+        onClose={() => {
+          if (!resetPwdSubmitting) {
+            setResetPwdValue('');
+            setResetPwdConfirm('');
+            setResetPwdTarget(null);
+          }
+        }}
+      >
+        {resetPwdTarget && (
+          <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+            <div
+              data-mmc-titlebar="true"
+              style={{
+                height: '30px',
+                backgroundColor: '#FFFFFF',
+                padding: '0 8px 0 12px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '12px',
+                color: '#111827',
+                cursor: 'move',
+                userSelect: 'none',
+              }}
+            >
+              <span>{t('Reset Password', 'Redefinir Senha')}</span>
+              <button
+                type="button"
+                disabled={resetPwdSubmitting}
+                onClick={() => {
+                  setResetPwdValue('');
+                  setResetPwdConfirm('');
+                  setResetPwdTarget(null);
+                }}
+                aria-label={t('Close', 'Fechar')}
+                style={{
+                  width: '28px',
+                  height: '24px',
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  cursor: resetPwdSubmitting ? 'default' : 'pointer',
+                  fontSize: '15px',
+                  lineHeight: 1,
+                  color: '#374151',
+                }}
+              >
+                ×
+              </button>
+            </div>
+
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '12px', color: '#111827' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                <MmcUserIcon size={24} />
+                <div>
+                  <div style={{ fontWeight: 600 }}>{resetPwdTarget.name}</div>
+                  <div style={{ fontSize: '11px', color: '#4B5563', wordBreak: 'break-all' }}>
+                    {resetPwdTarget.dn}
+                  </div>
+                </div>
+              </div>
+
+              {resetPwdTarget.isProtected ? (
+                <div
+                  style={{
+                    border: '1px solid #D1D5DB',
+                    backgroundColor: '#FFFFFF',
+                    padding: '10px 12px',
+                    color: '#374151',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  {t(
+                    'This protected or built-in account cannot have its password reset from this interface.',
+                    'Esta conta protegida ou interna não pode ter a senha redefinida por esta interface.'
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div style={{ display: 'grid', gridTemplateColumns: '118px minmax(0, 1fr)', alignItems: 'center', gap: '8px' }}>
+                    <label htmlFor="opn-reset-pwd">{t('New password:', 'Nova senha:')}</label>
+                    <input
+                      id="opn-reset-pwd"
+                      type="password"
+                      autoComplete="new-password"
+                      disabled={resetPwdSubmitting}
+                      value={resetPwdValue}
+                      onChange={(e) => setResetPwdValue(e.target.value)}
+                      style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                    />
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '118px minmax(0, 1fr)', alignItems: 'center', gap: '8px' }}>
+                    <label htmlFor="opn-reset-pwd-confirm">{t('Confirm password:', 'Confirmar senha:')}</label>
+                    <input
+                      id="opn-reset-pwd-confirm"
+                      type="password"
+                      autoComplete="new-password"
+                      disabled={resetPwdSubmitting}
+                      value={resetPwdConfirm}
+                      onChange={(e) => setResetPwdConfirm(e.target.value)}
+                      style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                    />
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', paddingTop: '2px' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        disabled={resetPwdSubmitting}
+                        checked={resetPwdMustChange}
+                        onChange={(e) => setResetPwdMustChange(e.target.checked)}
+                      />
+                      <span>{t('User must change password at next logon', 'O usuário deve alterar a senha no próximo logon')}</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        disabled={resetPwdSubmitting}
+                        checked={resetPwdUnlock}
+                        onChange={(e) => setResetPwdUnlock(e.target.checked)}
+                      />
+                      <span>{t("Unlock the user's account", 'Desbloquear a conta do usuário')}</span>
+                    </label>
+                  </div>
+                </>
+              )}
+
+              {resetPwdError && (
+                <MessageBar intent="error">
+                  <MessageBarBody>{resetPwdError}</MessageBarBody>
+                </MessageBar>
+              )}
+
+              <div style={{ height: '1px', backgroundColor: '#D1D5DB', marginTop: '2px' }} />
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={resetPwdSubmitting || resetPwdTarget.isProtected}
+                  onClick={() => void handleConfirmResetPassword()}
+                  style={{
+                    minWidth: '80px',
+                    height: '24px',
+                    fontSize: '12px',
+                    backgroundColor: '#E1E1E1',
+                    border:
+                      resetPwdSubmitting || resetPwdTarget.isProtected
+                        ? '1px solid #CCCCCC'
+                        : '1px solid #0078D4',
+                    color:
+                      resetPwdSubmitting || resetPwdTarget.isProtected
+                        ? '#9CA3AF'
+                        : '#111827',
+                    cursor:
+                      resetPwdSubmitting || resetPwdTarget.isProtected
+                        ? 'default'
+                        : 'pointer',
+                  }}
+                >
+                  {resetPwdSubmitting ? t('Saving...', 'Salvando...') : t('OK', 'OK')}
+                </button>
+                <button
+                  type="button"
+                  disabled={resetPwdSubmitting}
+                  onClick={() => {
+                    setResetPwdValue('');
+                    setResetPwdConfirm('');
+                    setResetPwdTarget(null);
+                  }}
+                  style={{
+                    minWidth: '80px',
+                    height: '24px',
+                    fontSize: '12px',
+                    backgroundColor: '#E1E1E1',
+                    border: '1px solid #ADADAD',
+                    color: '#111827',
+                    cursor: resetPwdSubmitting ? 'default' : 'pointer',
+                  }}
+                >
+                  {t('Cancel', 'Cancelar')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </DraggableMmcWindow>
 
       <DraggableMmcWindow
