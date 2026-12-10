@@ -120,6 +120,10 @@ class MoveComputerPayload(BaseModel):
     targetOuDn: str = Field(..., min_length=3, max_length=512)
 
 
+class DeleteComputerPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+
+
 class CreateUserPayload(BaseModel):
     parentDn: str = Field(default="", max_length=512)
     firstName: str = Field(default="", max_length=64)
@@ -515,6 +519,85 @@ def move_ad_computer(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro interno ao mover computador: {exc}",
         ) from exc
+
+
+def _execute_delete_ad_computer(
+    payload: DeleteComputerPayload,
+    request: Request,
+    session: dict[str, Any],
+    db: Session,
+) -> dict[str, Any]:
+    """Executa exclusão segura de um computador real no Samba 4 AD DC."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_dn = payload.dn.strip()
+        if ",ou=domain controllers," in clean_dn.lower():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Não é permitido excluir um Controlador de Domínio (Domain Controller).",
+            )
+
+        res = _call_authd(
+            {"action": "delete_ad_computer", "dn": clean_dn},
+            timeout_sec=25.0,
+        )
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(
+                    res.get("error")
+                    or res.get("detail")
+                    or "Não foi possível excluir o computador no Active Directory."
+                ),
+            )
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="delete_computer",
+            target=clean_dn,
+            result="success",
+            source_ip=client_ip,
+        )
+
+        return {
+            "ok": True,
+            "deletedDn": str(res.get("deletedDn") or clean_dn),
+            "name": str(res.get("name") or ""),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado ao excluir computador")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao excluir computador: {exc}",
+        ) from exc
+
+
+@router.delete("/computer")
+def delete_ad_computer(
+    payload: DeleteComputerPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Exclui uma conta de computador real do Samba 4 AD DC."""
+    return _execute_delete_ad_computer(payload, request, session, db)
+
+
+@router.post("/computer/delete")
+def delete_ad_computer_post(
+    payload: DeleteComputerPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Exclui uma conta de computador via POST (compatível com proxies sem corpo em DELETE)."""
+    return _execute_delete_ad_computer(payload, request, session, db)
 
 
 @router.post("/user")

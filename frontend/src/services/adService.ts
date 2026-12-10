@@ -88,6 +88,16 @@ export function moveAdComputer(dn: string, targetOuDn: string) {
   });
 }
 
+export function deleteAdComputer(dn: string) {
+  return apiRequest<{ ok: boolean; deletedDn: string; name?: string }>(
+    '/ad/computer/delete',
+    {
+      method: 'POST',
+      body: JSON.stringify({ dn }),
+    }
+  );
+}
+
 export interface CreateAdUserPayload {
   parentDn: string;
   firstName: string;

@@ -35,6 +35,7 @@ import {
 import {
   createAdOu,
   createAdUser,
+  deleteAdComputer,
   deleteAdOu,
   fetchAdObjects,
   fetchAdOverview,
@@ -532,6 +533,13 @@ export function ActiveDirectoryView() {
     dn: string;
     name: string;
   } | null>(null);
+  const [deleteComputerTarget, setDeleteComputerTarget] = useState<{
+    dn: string;
+    name: string;
+    isDomainController: boolean;
+  } | null>(null);
+  const [deleteComputerSubmitting, setDeleteComputerSubmitting] = useState<boolean>(false);
+  const [deleteComputerError, setDeleteComputerError] = useState<string | null>(null);
 
   function isOuCreatableDn(dn: string): boolean {
     if (!dn) return false;
@@ -912,6 +920,30 @@ export function ActiveDirectoryView() {
       );
     } finally {
       setDeleteOuSubmitting(false);
+    }
+  }
+
+  async function handleConfirmDeleteComputer() {
+    if (!deleteComputerTarget || deleteComputerSubmitting || deleteComputerTarget.isDomainController) return;
+    setDeleteComputerSubmitting(true);
+    setDeleteComputerError(null);
+    try {
+      await deleteAdComputer(deleteComputerTarget.dn);
+      const deletedDn = deleteComputerTarget.dn;
+      setDeleteComputerTarget(null);
+      if (selectedObjectDn?.toLowerCase() === deletedDn.toLowerCase()) {
+        setSelectedObjectDn(null);
+      }
+      await loadOverview();
+      await loadNodeObjects(selectedNodeDn);
+    } catch (err) {
+      setDeleteComputerError(
+        err instanceof Error
+          ? err.message
+          : t('Could not delete Computer account.', 'Não foi possível excluir a conta do computador.')
+      );
+    } finally {
+      setDeleteComputerSubmitting(false);
     }
   }
 
@@ -1722,9 +1754,8 @@ export function ActiveDirectoryView() {
             top: `${computerContextMenu.y}px`,
             minWidth: '210px',
             backgroundColor: '#FFFFFF',
-            border: '1px solid #D1D5DB',
+            border: '1px solid #9CA3AF',
             borderRadius: '2px',
-            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.12)',
             padding: '4px 0',
             zIndex: 2500,
             display: 'flex',
@@ -1744,6 +1775,24 @@ export function ActiveDirectoryView() {
             }}
           >
             {t('Move...', 'Mover para Unidade Organizacional...')}
+          </button>
+          <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 0' }} />
+          <button
+            type="button"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              const target = computerContextMenu;
+              const isDc = target.dn.toLowerCase().includes(',ou=domain controllers,');
+              setComputerContextMenu(null);
+              setDeleteComputerError(null);
+              setDeleteComputerTarget({
+                dn: target.dn,
+                name: target.name,
+                isDomainController: isDc,
+              });
+            }}
+          >
+            {t('Delete Computer...', 'Excluir Computador...')}
           </button>
         </div>
       )}
@@ -2154,6 +2203,147 @@ export function ActiveDirectoryView() {
               </div>
             </div>
           )}
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow
+        open={deleteComputerTarget !== null}
+        width="420px"
+        onClose={() => {
+          if (!deleteComputerSubmitting) setDeleteComputerTarget(null);
+        }}
+      >
+        {deleteComputerTarget && (
+          <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+            <div
+              data-mmc-titlebar="true"
+              style={{
+                height: '30px',
+                backgroundColor: '#FFFFFF',
+                padding: '0 8px 0 12px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '12px',
+                color: '#111827',
+                cursor: 'move',
+                userSelect: 'none',
+              }}
+            >
+              <span>{t('Active Directory Users and Computers', 'Usuários e Computadores do Active Directory')}</span>
+              <button
+                type="button"
+                disabled={deleteComputerSubmitting}
+                onClick={() => setDeleteComputerTarget(null)}
+                aria-label={t('Close', 'Fechar')}
+                style={{
+                  width: '28px',
+                  height: '24px',
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  cursor: deleteComputerSubmitting ? 'default' : 'pointer',
+                  fontSize: '15px',
+                  lineHeight: 1,
+                  color: '#374151',
+                }}
+              >
+                ×
+              </button>
+            </div>
+
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', color: '#111827', lineHeight: 1.45 }}>
+                <div>
+                  {t(
+                    `Are you sure you want to delete the Computer account "${deleteComputerTarget.name}"?`,
+                    `Tem certeza de que deseja excluir a conta do computador "${deleteComputerTarget.name}"?`
+                  )}
+                </div>
+                <div style={{ color: '#4B5563' }}>
+                  {t(
+                    'This action is irreversible and will permanently remove this computer object from Samba 4 AD DC. If the machine is still joined to the domain, it will lose domain trust.',
+                    'Esta ação é irreversível e removerá definitivamente este objeto de computador do Samba 4 AD DC. Se a máquina ainda estiver ingressada no domínio, ela perderá a relação de confiança.'
+                  )}
+                </div>
+              </div>
+
+              {deleteComputerTarget.isDomainController && (
+                <div
+                  style={{
+                    border: '1px solid #D1D5DB',
+                    backgroundColor: '#FFFFFF',
+                    padding: '10px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                    fontSize: '12px',
+                    color: '#374151',
+                  }}
+                >
+                  <span>
+                    {t(
+                      'Domain Controllers cannot be deleted from Users and Computers.',
+                      'Controladores de Domínio não podem ser excluídos pelo módulo Usuários e Computadores.'
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {deleteComputerError && (
+                <MessageBar intent="error">
+                  <MessageBarBody>{deleteComputerError}</MessageBarBody>
+                </MessageBar>
+              )}
+
+              <div style={{ height: '1px', backgroundColor: '#D1D5DB', marginTop: '4px' }} />
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={deleteComputerSubmitting || deleteComputerTarget.isDomainController}
+                  onClick={() => void handleConfirmDeleteComputer()}
+                  style={{
+                    minWidth: '80px',
+                    height: '24px',
+                    fontSize: '12px',
+                    backgroundColor: '#E1E1E1',
+                    border:
+                      deleteComputerSubmitting || deleteComputerTarget.isDomainController
+                        ? '1px solid #CCCCCC'
+                        : '1px solid #0078D4',
+                    color:
+                      deleteComputerSubmitting || deleteComputerTarget.isDomainController
+                        ? '#9CA3AF'
+                        : '#111827',
+                    cursor:
+                      deleteComputerSubmitting || deleteComputerTarget.isDomainController
+                        ? 'default'
+                        : 'pointer',
+                  }}
+                >
+                  {deleteComputerSubmitting
+                    ? t('Deleting...', 'Excluindo...')
+                    : t('Delete', 'Excluir')}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleteComputerSubmitting}
+                  onClick={() => setDeleteComputerTarget(null)}
+                  style={{
+                    minWidth: '80px',
+                    height: '24px',
+                    fontSize: '12px',
+                    backgroundColor: '#E1E1E1',
+                    border: '1px solid #ADADAD',
+                    color: '#111827',
+                    cursor: deleteComputerSubmitting ? 'default' : 'pointer',
+                  }}
+                >
+                  {t('Cancel', 'Cancelar')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </DraggableMmcWindow>
 
       <DraggableMmcWindow

@@ -2090,6 +2090,11 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
             str(req.get("targetOuDn", "")),
         ), None
 
+    if action == "delete_ad_computer":
+        return _delete_ad_computer(
+            str(req.get("dn", "")),
+        ), None
+
     if action == "create_ad_user":
         return _create_ad_user(
             raw_parent_dn=str(req.get("parentDn", "")),
@@ -2621,6 +2626,102 @@ def _move_ad_computer(raw_dn: str, raw_target_ou_dn: str) -> dict[str, object]:
             return {"ok": False, "error": err_msg or f"ldbrename falhou com código {ren_res.returncode}."}
 
         return {"ok": True, "oldDn": clean_dn, "newDn": new_dn, "targetOuDn": target_ou}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _delete_ad_computer(raw_dn: str) -> dict[str, object]:
+    """Exclui uma conta de computador real no Samba 4 AD DC (bloqueando Domain Controllers)."""
+    try:
+        _, _, base_dn = _get_ad_domain_info()
+        clean_dn = raw_dn.strip()
+
+        if not clean_dn or not clean_dn.lower().endswith(f",{base_dn.lower()}"):
+            return {"ok": False, "error": "Distinguished Name do computador fora do domínio."}
+
+        if f",ou=domain controllers,{base_dn.lower()}" in clean_dn.lower():
+            return {
+                "ok": False,
+                "error": "Não é permitido excluir um Controlador de Domínio (Domain Controller).",
+            }
+
+        comp_entries = _run_ldbsearch(
+            [
+                "-b",
+                clean_dn,
+                "-s",
+                "base",
+                "(objectClass=computer)",
+                "dn",
+                "cn",
+                "sAMAccountName",
+                "userAccountControl",
+                "serverReferenceBL",
+            ]
+        )
+        if not comp_entries:
+            return {"ok": False, "error": "Computador não encontrado no Samba 4 AD DC."}
+
+        entry = comp_entries[0]
+        comp_cn = (entry.get("cn") or [""])[0].strip()
+        comp_sam = (entry.get("samaccountname") or [""])[0].strip()
+        uac_raw = (entry.get("useraccountcontrol") or ["0"])[0].strip()
+        try:
+            uac = int(uac_raw)
+        except ValueError:
+            uac = 0
+
+        # ADS_UF_SERVER_TRUST_ACCOUNT (0x2000) ou serverReferenceBL indicam um Domain Controller
+        if (uac & 0x2000) != 0 or bool(entry.get("serverreferencebl")):
+            return {
+                "ok": False,
+                "error": "Não é permitido excluir um Controlador de Domínio (Domain Controller).",
+            }
+
+        samba_tool_bin = _resolve_samba_tool()
+        target_name = comp_sam or comp_cn
+        if samba_tool_bin and target_name:
+            res = subprocess.run(
+                [samba_tool_bin, "computer", "delete", target_name],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if res.returncode == 0:
+                return {"ok": True, "deletedDn": clean_dn, "name": comp_cn or target_name}
+
+        # Fallback com ldbdel (bottom-up para remover eventuais subobjetos como serviceConnectionPoint)
+        ldbdel_bin = shutil.which("ldbdel") or "/usr/bin/ldbdel"
+        if not Path(ldbdel_bin).is_file():
+            return {
+                "ok": False,
+                "error": "Falha ao excluir computador: samba-tool/ldbdel indisponível.",
+            }
+
+        descendants = _run_ldbsearch(["-b", clean_dn, "-s", "sub", "(objectClass=*)", "dn"])
+        dns_to_delete = [
+            (item.get("dn") or [""])[0].strip()
+            for item in descendants
+            if (item.get("dn") or [""])[0].strip()
+        ]
+        dns_to_delete.sort(key=lambda d: len(d.split(",")), reverse=True)
+        for target_dn in dns_to_delete:
+            del_res = subprocess.run(
+                [ldbdel_bin, "-H", "/var/lib/samba/private/sam.ldb", target_dn],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if del_res.returncode != 0:
+                err_msg = (del_res.stderr or del_res.stdout or "").strip()
+                return {
+                    "ok": False,
+                    "error": err_msg or f"ldbdel falhou ao remover '{target_dn}' (código {del_res.returncode}).",
+                }
+
+        return {"ok": True, "deletedDn": clean_dn, "name": comp_cn or target_name}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
