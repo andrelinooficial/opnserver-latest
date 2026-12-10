@@ -3826,12 +3826,24 @@ def _set_ad_user_status(*, raw_dn: str, enabled: bool) -> dict[str, object]:
             new_uac = (uac & ~0x2) if enabled else (uac | 0x2)
             _run_ldbmodify(f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nreplace: userAccountControl\nuserAccountControl: {new_uac}\n")
 
+        verify_entries = _run_ldbsearch(
+            ["-b", clean_dn, "-s", "base", "(objectClass=user)", "userAccountControl"]
+        )
+        verified_uac = int((verify_entries[0].get("useraccountcontrol") or ["0"])[0]) if verify_entries else 0
+        is_now_enabled = (verified_uac & 0x2) == 0
+        if is_now_enabled != enabled:
+            return {
+                "ok": False,
+                "error": "O comando foi executado, mas o atributo userAccountControl não refletiu o novo status no sam.ldb.",
+            }
+
         return {
             "ok": True,
             "dn": clean_dn,
             "samAccountName": user_sam,
             "name": user_cn or target_name,
-            "enabled": enabled,
+            "enabled": is_now_enabled,
+            "userAccountControl": verified_uac,
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
