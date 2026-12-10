@@ -2100,6 +2100,14 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
             str(req.get("dn", "")),
         ), None
 
+    if action == "get_ad_user_details":
+        return _get_ad_user_details(
+            str(req.get("dn", "")),
+        ), None
+
+    if action == "update_ad_user":
+        return _update_ad_user(req), None
+
     if action == "create_ad_user":
         return _create_ad_user(
             raw_parent_dn=str(req.get("parentDn", "")),
@@ -3067,6 +3075,322 @@ def _create_ad_user(
             "upn": target_upn,
             "parentDn": target_parent,
         }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _has_cannot_change_password_acl(samba_tool_bin: str | None, user_dn: str) -> bool:
+    """Verifica via `samba-tool dsacl get` se há ACE Deny para User-Change-Password."""
+    if not samba_tool_bin:
+        return False
+    res = subprocess.run(
+        [
+            samba_tool_bin,
+            "dsacl",
+            "get",
+            "-H",
+            "/var/lib/samba/private/sam.ldb",
+            f"--objectdn={user_dn}",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if res.returncode != 0:
+        return False
+    sddl_out = (res.stdout or "").lower()
+    guid = "ab721a53-1e2f-11d0-9819-00aa0040529b"
+    return (
+        f"(od;;cr;{guid};;wd)" in sddl_out
+        or f"(od;;cr;{guid};;ps)" in sddl_out
+        or f"(od;;cr;{guid};;s-1-1-0)" in sddl_out
+        or f"(od;;cr;{guid};;s-1-5-10)" in sddl_out
+    )
+
+
+def _get_ad_user_details(raw_dn: str) -> dict[str, object]:
+    """Lê atributos detalhados de um usuário real no Samba 4 AD DC."""
+    try:
+        domain_name, netbios_name, base_dn = _get_ad_domain_info()
+        clean_dn = raw_dn.strip()
+        if not clean_dn or not clean_dn.lower().endswith(f",{base_dn.lower()}"):
+            return {"ok": False, "error": "Distinguished Name do usuário fora do domínio."}
+
+        entries = _run_ldbsearch(
+            [
+                "-b",
+                clean_dn,
+                "-s",
+                "base",
+                "(&(objectClass=user)(!(objectClass=computer)))",
+                "dn",
+                "cn",
+                "givenName",
+                "initials",
+                "sn",
+                "displayName",
+                "description",
+                "physicalDeliveryOfficeName",
+                "telephoneNumber",
+                "mail",
+                "wWWHomePage",
+                "userPrincipalName",
+                "sAMAccountName",
+                "userAccountControl",
+                "pwdLastSet",
+                "lockoutTime",
+            ]
+        )
+        if not entries:
+            return {"ok": False, "error": "Usuário não encontrado no Samba 4 AD DC."}
+
+        entry = entries[0]
+        cn_val = (entry.get("cn") or [""])[0].strip()
+        sam = (entry.get("samaccountname") or [""])[0].strip()
+        upn = (entry.get("userprincipalname") or [""])[0].strip()
+        logon_prefix = upn.split("@", 1)[0] if "@" in upn else (upn or sam)
+        upn_suffix = upn.split("@", 1)[1] if "@" in upn else domain_name
+
+        uac_raw = (entry.get("useraccountcontrol") or ["0"])[0].strip()
+        try:
+            uac = int(uac_raw)
+        except ValueError:
+            uac = 0
+
+        pwd_last_set = (entry.get("pwdlastset") or [""])[0].strip()
+        lockout_raw = (entry.get("lockouttime") or ["0"])[0].strip()
+        try:
+            lockout_time = int(lockout_raw)
+        except ValueError:
+            lockout_time = 0
+
+        samba_tool_bin = _resolve_samba_tool()
+        cannot_change = _has_cannot_change_password_acl(samba_tool_bin, clean_dn)
+
+        return {
+            "ok": True,
+            "dn": clean_dn,
+            "cn": cn_val,
+            "domainName": upn_suffix,
+            "netbiosName": netbios_name,
+            "firstName": (entry.get("givenname") or [""])[0],
+            "initials": (entry.get("initials") or [""])[0],
+            "lastName": (entry.get("sn") or [""])[0],
+            "displayName": (entry.get("displayname") or [""])[0] or cn_val,
+            "description": (entry.get("description") or [""])[0],
+            "office": (entry.get("physicaldeliveryofficename") or [""])[0],
+            "telephone": (entry.get("telephonenumber") or [""])[0],
+            "email": (entry.get("mail") or [""])[0],
+            "webPage": (entry.get("wwwhomepage") or [""])[0],
+            "userLogonName": logon_prefix,
+            "samAccountName": sam,
+            "mustChangePassword": pwd_last_set == "0",
+            "cannotChangePassword": cannot_change,
+            "passwordNeverExpires": (uac & 0x10000) != 0,
+            "accountDisabled": (uac & 0x2) != 0,
+            "isLockedOut": lockout_time > 0 or (uac & 0x10) != 0,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _update_ad_user(req: dict[str, object]) -> dict[str, object]:
+    """Atualiza atributos das abas Geral e Conta de um usuário real no Samba 4 AD DC."""
+    try:
+        domain_name, _, base_dn = _get_ad_domain_info()
+        clean_dn = str(req.get("dn", "")).strip()
+        if not clean_dn or not clean_dn.lower().endswith(f",{base_dn.lower()}"):
+            return {"ok": False, "error": "Distinguished Name do usuário fora do domínio."}
+
+        entries = _run_ldbsearch(
+            [
+                "-b",
+                clean_dn,
+                "-s",
+                "base",
+                "(&(objectClass=user)(!(objectClass=computer)))",
+                "dn",
+                "cn",
+                "givenName",
+                "initials",
+                "sn",
+                "displayName",
+                "description",
+                "physicalDeliveryOfficeName",
+                "telephoneNumber",
+                "mail",
+                "wWWHomePage",
+                "userPrincipalName",
+                "sAMAccountName",
+                "userAccountControl",
+                "pwdLastSet",
+                "lockoutTime",
+            ]
+        )
+        if not entries:
+            return {"ok": False, "error": "Usuário não encontrado no Samba 4 AD DC."}
+
+        entry = entries[0]
+        current_sam = (entry.get("samaccountname") or [""])[0].strip()
+        current_upn = (entry.get("userprincipalname") or [""])[0].strip()
+        current_uac_raw = (entry.get("useraccountcontrol") or ["512"])[0].strip()
+        try:
+            current_uac = int(current_uac_raw)
+        except ValueError:
+            current_uac = 512
+        current_pwd_last_set = (entry.get("pwdlastset") or [""])[0].strip()
+
+        new_sam = str(req.get("samAccountName", current_sam)).strip()
+        if not re.match(r"^[a-zA-Z0-9._-]{1,20}$", new_sam):
+            return {
+                "ok": False,
+                "error": "O nome de logon (pré-Windows 2000) deve ter até 20 caracteres (letras, números, '.', '_' ou '-').",
+            }
+
+        is_protected_sam = current_sam.lower() in {"administrator", "guest", "krbtgt"}
+        if is_protected_sam and new_sam.lower() != current_sam.lower():
+            return {
+                "ok": False,
+                "error": f"Não é permitido alterar o logon da conta protegida '{current_sam}'.",
+            }
+
+        new_logon = str(req.get("userLogonName", "")).strip() or new_sam
+        if any(ord(c) < 32 for c in new_logon) or "@" in new_logon or "/" in new_logon or "\\" in new_logon:
+            return {"ok": False, "error": "Nome de logon do usuário inválido."}
+
+        upn_domain = current_upn.split("@", 1)[1] if "@" in current_upn else domain_name
+        new_upn = f"{new_logon}@{upn_domain}"
+
+        if new_sam.lower() != current_sam.lower():
+            dup_sam = _run_ldbsearch(["-b", base_dn, "-s", "sub", f"(sAMAccountName={new_sam})", "dn"])
+            if dup_sam and (dup_sam[0].get("dn") or [""])[0].strip().lower() != clean_dn.lower():
+                return {"ok": False, "error": f"Já existe uma conta com o logon '{new_sam}' no domínio."}
+
+        if new_upn.lower() != current_upn.lower():
+            dup_upn = _run_ldbsearch(["-b", base_dn, "-s", "sub", f"(userPrincipalName={new_upn})", "dn"])
+            if dup_upn and (dup_upn[0].get("dn") or [""])[0].strip().lower() != clean_dn.lower():
+                return {"ok": False, "error": f"Já existe uma conta com o UPN '{new_upn}' no domínio."}
+
+        must_change = bool(req.get("mustChangePassword", False))
+        cannot_change = bool(req.get("cannotChangePassword", False))
+        pwd_never_expires = bool(req.get("passwordNeverExpires", False))
+        account_disabled = bool(req.get("accountDisabled", False))
+        unlock_account = bool(req.get("unlockAccount", False))
+
+        if must_change and (cannot_change or pwd_never_expires):
+            return {
+                "ok": False,
+                "error": "A opção 'O usuário deve alterar a senha no próximo logon' não pode ser combinada com 'Não pode alterar a senha' ou 'A senha nunca expira'.",
+            }
+
+        if current_sam.lower() == "administrator" and account_disabled:
+            return {
+                "ok": False,
+                "error": "Não é permitido desabilitar a conta interna Administrator.",
+            }
+
+        attr_map = [
+            ("givenName", "givenname", str(req.get("firstName", "")).strip()),
+            ("initials", "initials", str(req.get("initials", "")).strip()[:6]),
+            ("sn", "sn", str(req.get("lastName", "")).strip()),
+            ("displayName", "displayname", str(req.get("displayName", "")).strip()),
+            ("description", "description", str(req.get("description", "")).strip()),
+            ("physicalDeliveryOfficeName", "physicaldeliveryofficename", str(req.get("office", "")).strip()),
+            ("telephoneNumber", "telephonenumber", str(req.get("telephone", "")).strip()),
+            ("mail", "mail", str(req.get("email", "")).strip()),
+            ("wWWHomePage", "wwwhomepage", str(req.get("webPage", "")).strip()),
+            ("userPrincipalName", "userprincipalname", new_upn),
+            ("sAMAccountName", "samaccountname", new_sam),
+        ]
+
+        ldif_ops: list[str] = []
+        for ldap_attr, entry_key, new_val in attr_map:
+            old_val = (entry.get(entry_key) or [""])[0]
+            if new_val == old_val:
+                continue
+            if new_val:
+                ldif_ops.append(f"replace: {ldap_attr}\n{_ldif_attr(ldap_attr, new_val)}")
+            elif old_val:
+                ldif_ops.append(f"delete: {ldap_attr}")
+
+        # Atualiza flags de userAccountControl (DONT_EXPIRE_PASSWD 0x10000 e ACCOUNTDISABLE 0x2)
+        new_uac = current_uac
+        if pwd_never_expires:
+            new_uac |= 0x10000
+        else:
+            new_uac &= ~0x10000
+
+        if account_disabled:
+            new_uac |= 0x2
+        else:
+            new_uac &= ~0x2
+
+        if new_uac != current_uac:
+            ldif_ops.append(f"replace: userAccountControl\nuserAccountControl: {new_uac}")
+
+        # Atualiza pwdLastSet conforme "O usuário deve alterar a senha no próximo logon"
+        if must_change and current_pwd_last_set != "0":
+            ldif_ops.append("replace: pwdLastSet\npwdLastSet: 0")
+        elif not must_change and current_pwd_last_set == "0":
+            ldif_ops.append("replace: pwdLastSet\npwdLastSet: -1")
+
+        if unlock_account:
+            ldif_ops.append("replace: lockoutTime\nlockoutTime: 0")
+
+        if ldif_ops:
+            ldif_body = "\n-\n".join(ldif_ops)
+            ldif_payload = f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\n{ldif_body}\n"
+            _run_ldbmodify(ldif_payload)
+
+        # Atualiza ACL de "O usuário não pode alterar a senha" se houve mudança
+        samba_tool_bin = _resolve_samba_tool()
+        if samba_tool_bin:
+            currently_cannot = _has_cannot_change_password_acl(samba_tool_bin, clean_dn)
+            change_pwd_guid = "ab721a53-1e2f-11d0-9819-00aa0040529b"
+            if cannot_change and not currently_cannot:
+                for trustee in ("WD", "PS"):
+                    acl_res = subprocess.run(
+                        [
+                            samba_tool_bin,
+                            "dsacl",
+                            "set",
+                            "-H",
+                            "/var/lib/samba/private/sam.ldb",
+                            "--action=deny",
+                            f"--objectdn={clean_dn}",
+                            f"--sddl=(OD;;CR;{change_pwd_guid};;{trustee})",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                        check=False,
+                    )
+                    if acl_res.returncode != 0:
+                        err_msg = (acl_res.stderr or acl_res.stdout or "").strip()
+                        return {
+                            "ok": False,
+                            "error": err_msg or f"Falha ao aplicar restrição de alteração de senha ({trustee}).",
+                        }
+            elif not cannot_change and currently_cannot:
+                for trustee in ("WD", "PS"):
+                    subprocess.run(
+                        [
+                            samba_tool_bin,
+                            "dsacl",
+                            "delete",
+                            "-H",
+                            "/var/lib/samba/private/sam.ldb",
+                            f"--objectdn={clean_dn}",
+                            f"--sddl=(OD;;CR;{change_pwd_guid};;{trustee})",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                        check=False,
+                    )
+
+        return _get_ad_user_details(clean_dn)
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 

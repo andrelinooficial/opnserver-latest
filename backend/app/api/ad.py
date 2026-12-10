@@ -128,6 +128,26 @@ class DeleteUserPayload(BaseModel):
     dn: str = Field(..., min_length=3, max_length=512)
 
 
+class UpdateUserPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+    firstName: str = Field(default="", max_length=64)
+    initials: str = Field(default="", max_length=6)
+    lastName: str = Field(default="", max_length=64)
+    displayName: str = Field(default="", max_length=128)
+    description: str = Field(default="", max_length=256)
+    office: str = Field(default="", max_length=128)
+    telephone: str = Field(default="", max_length=64)
+    email: str = Field(default="", max_length=128)
+    webPage: str = Field(default="", max_length=256)
+    userLogonName: str = Field(..., min_length=1, max_length=64)
+    samAccountName: str = Field(..., min_length=1, max_length=20)
+    mustChangePassword: bool = False
+    cannotChangePassword: bool = False
+    passwordNeverExpires: bool = False
+    accountDisabled: bool = False
+    unlockAccount: bool = False
+
+
 class CreateUserPayload(BaseModel):
     parentDn: str = Field(default="", max_length=512)
     firstName: str = Field(default="", max_length=64)
@@ -761,3 +781,112 @@ def delete_ad_user_post(
 ) -> dict[str, Any]:
     """Exclui uma conta de usuário via POST (compatível com proxies sem corpo em DELETE)."""
     return _execute_delete_ad_user(payload, request, session, db)
+
+
+@router.get("/user/details")
+def get_ad_user_details(
+    dn: str = Query(..., min_length=3, max_length=512),
+) -> dict[str, Any]:
+    """Retorna os atributos reais das abas Geral e Conta de um usuário do Samba 4 AD DC."""
+    try:
+        res = _call_authd({"action": "get_ad_user_details", "dn": dn}, timeout_sec=20.0)
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(res.get("error") or "Usuário não encontrado no Active Directory."),
+            )
+        return res
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em GET /api/ad/user/details")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao consultar detalhes do usuário: {exc}",
+        ) from exc
+
+
+def _execute_update_ad_user(
+    payload: UpdateUserPayload,
+    request: Request,
+    session: dict[str, Any],
+    db: Session,
+) -> dict[str, Any]:
+    """Atualiza atributos reais de um usuário no Samba 4 AD DC e registra auditoria."""
+    try:
+        actor = _ensure_admin_user(session)
+        res = _call_authd(
+            {
+                "action": "update_ad_user",
+                "dn": payload.dn,
+                "firstName": payload.firstName,
+                "initials": payload.initials,
+                "lastName": payload.lastName,
+                "displayName": payload.displayName,
+                "description": payload.description,
+                "office": payload.office,
+                "telephone": payload.telephone,
+                "email": payload.email,
+                "webPage": payload.webPage,
+                "userLogonName": payload.userLogonName,
+                "samAccountName": payload.samAccountName,
+                "mustChangePassword": payload.mustChangePassword,
+                "cannotChangePassword": payload.cannotChangePassword,
+                "passwordNeverExpires": payload.passwordNeverExpires,
+                "accountDisabled": payload.accountDisabled,
+                "unlockAccount": payload.unlockAccount,
+            },
+            timeout_sec=25.0,
+        )
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(
+                    res.get("error")
+                    or res.get("detail")
+                    or "Não foi possível atualizar o usuário no Active Directory."
+                ),
+            )
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="update_user",
+            target=payload.dn.strip(),
+            result="success",
+            source_ip=client_ip,
+        )
+        return res
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado ao atualizar usuário")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao atualizar usuário: {exc}",
+        ) from exc
+
+
+@router.put("/user")
+def update_ad_user(
+    payload: UpdateUserPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Atualiza propriedades reais de um usuário no Samba 4 AD DC."""
+    return _execute_update_ad_user(payload, request, session, db)
+
+
+@router.post("/user/update")
+def update_ad_user_post(
+    payload: UpdateUserPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Atualiza propriedades de um usuário via POST."""
+    return _execute_update_ad_user(payload, request, session, db)

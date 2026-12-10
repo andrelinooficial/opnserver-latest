@@ -140,3 +140,58 @@ export function deleteAdUser(dn: string) {
     body: JSON.stringify({ dn }),
   });
 }
+
+export interface AdUserDetails {
+  ok: boolean;
+  dn: string;
+  cn: string;
+  domainName: string;
+  netbiosName: string;
+  firstName: string;
+  initials: string;
+  lastName: string;
+  displayName: string;
+  description: string;
+  office: string;
+  telephone: string;
+  email: string;
+  webPage: string;
+  userLogonName: string;
+  samAccountName: string;
+  mustChangePassword: boolean;
+  cannotChangePassword: boolean;
+  passwordNeverExpires: boolean;
+  accountDisabled: boolean;
+  isLockedOut: boolean;
+}
+
+export interface UpdateAdUserPayload {
+  dn: string;
+  firstName: string;
+  initials: string;
+  lastName: string;
+  displayName: string;
+  description: string;
+  office: string;
+  telephone: string;
+  email: string;
+  webPage: string;
+  userLogonName: string;
+  samAccountName: string;
+  mustChangePassword: boolean;
+  cannotChangePassword: boolean;
+  passwordNeverExpires: boolean;
+  accountDisabled: boolean;
+  unlockAccount: boolean;
+}
+
+export function fetchAdUserDetails(dn: string) {
+  return apiRequest<AdUserDetails>(`/ad/user/details?dn=${encodeURIComponent(dn)}`);
+}
+
+export function updateAdUser(payload: UpdateAdUserPayload) {
+  return apiRequest<AdUserDetails>('/ad/user/update', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
