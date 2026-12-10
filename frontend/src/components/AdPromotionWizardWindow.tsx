@@ -1003,9 +1003,9 @@ export function AdPromotionWizardWindow({
                       alignItems: 'center',
                       gap: '8px',
                       padding: '8px 10px',
-                      border: `1px solid ${prereqs?.passed ? '#86EFAC' : '#FCA5A5'}`,
-                      backgroundColor: prereqs?.passed ? '#F0FDF4' : '#FEF2F2',
-                      color: prereqs?.passed ? '#166534' : '#991B1B',
+                      border: `1px solid ${prereqs?.passed ? '#D1D5DB' : '#FCA5A5'}`,
+                      backgroundColor: prereqs?.passed ? '#F3F4F6' : '#FEF2F2',
+                      color: prereqs?.passed ? '#1F2937' : '#991B1B',
                     }}
                   >
                     {prereqs?.passed ? (
