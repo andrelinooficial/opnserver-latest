@@ -3059,7 +3059,12 @@ def _create_ad_user(
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=25, check=False)
         if res.returncode != 0:
             err_msg = (res.stderr or res.stdout or "").strip()
-            return {"ok": False, "error": err_msg or f"samba-tool user create falhou (código {res.returncode})."}
+            return {
+                "ok": False,
+                "error": _format_samba_password_error(
+                    err_msg, f"samba-tool user create falhou (código {res.returncode})."
+                ),
+            }
 
         created_entries = _run_ldbsearch(
             [
@@ -3263,6 +3268,18 @@ def _create_ad_user(
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+def _format_samba_password_error(raw_err: str, fallback: str) -> str:
+    """Traduz erros brutos de política de senha do Samba AD (0000052D / check_password_restrictions)."""
+    lower = raw_err.lower()
+    if "0000052d" in lower or "check_password_restrictions" in lower or "password does not meet" in lower:
+        return (
+            "A senha informada foi rejeitada pela política de complexidade do Samba 4 AD DC "
+            "(utilize ao menos 7 caracteres combinando maiúsculas, minúsculas, números ou símbolos, "
+            "sem repetir o nome ou logon do usuário)."
+        )
+    return raw_err or fallback
 
 
 def _has_cannot_change_password_acl(samba_tool_bin: str | None, user_dn: str) -> bool:
@@ -4117,7 +4134,9 @@ def _reset_ad_user_password(
             err_msg = (res.stderr or res.stdout or "").strip()
             return {
                 "ok": False,
-                "error": err_msg or f"samba-tool user setpassword falhou (código {res.returncode}).",
+                "error": _format_samba_password_error(
+                    err_msg, f"samba-tool user setpassword falhou (código {res.returncode})."
+                ),
             }
 
         if unlock_account:

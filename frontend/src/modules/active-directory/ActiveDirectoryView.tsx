@@ -5409,8 +5409,10 @@ export function ActiveDirectoryView() {
                 )}
 
                 {userError && (
-                  <MessageBar intent="error">
-                    <MessageBarBody>{userError}</MessageBarBody>
+                  <MessageBar intent="error" style={{ maxWidth: '100%' }}>
+                    <MessageBarBody style={{ whiteSpace: 'normal', wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
+                      {userError}
+                    </MessageBarBody>
                   </MessageBar>
                 )}
 
