@@ -464,6 +464,9 @@ export function ActiveDirectoryView() {
   const [domainExpanded, setDomainExpanded] = useState(true);
   const [savestatesExpanded, setSavestatesExpanded] = useState(false);
   const [objects, setObjects] = useState<AdDirectoryObject[]>([]);
+  const [objectsOwnerDn, setObjectsOwnerDn] = useState<string>('');
+  const objectsOwnerDnRef = useRef<string>('');
+  const objectsLoadSeqRef = useRef<number>(0);
   const [selectedObjectDn, setSelectedObjectDn] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -906,22 +909,33 @@ export function ActiveDirectoryView() {
   }, [t]);
 
   const loadNodeObjects = useCallback(async (dn: string) => {
-    if (!dn) {
+    const seq = ++objectsLoadSeqRef.current;
+    if (!dn || dn === 'savestates') {
       setObjects([]);
-      return;
-    }
-    if (dn === 'savestates') {
-      setObjects([]);
+      objectsOwnerDnRef.current = dn;
+      setObjectsOwnerDn(dn);
+      setLoading(false);
       return;
     }
     setLoading(true);
     setSelectedObjectDn(null);
+    if (objectsOwnerDnRef.current.toLowerCase() !== dn.toLowerCase()) {
+      setObjects([]);
+      objectsOwnerDnRef.current = '';
+      setObjectsOwnerDn('');
+    }
     try {
       const items = await fetchAdObjects(dn);
+      if (seq !== objectsLoadSeqRef.current) return;
       setObjects(items);
+      objectsOwnerDnRef.current = dn;
+      setObjectsOwnerDn(dn);
       setError(null);
     } catch (err) {
+      if (seq !== objectsLoadSeqRef.current) return;
       setObjects([]);
+      objectsOwnerDnRef.current = dn;
+      setObjectsOwnerDn(dn);
       setError(
         err instanceof Error
           ? err.message
@@ -931,7 +945,9 @@ export function ActiveDirectoryView() {
             )
       );
     } finally {
-      setLoading(false);
+      if (seq === objectsLoadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [t]);
 
@@ -1560,6 +1576,9 @@ export function ActiveDirectoryView() {
   }, [resizing !== null]);
 
   const filteredObjects = useMemo(() => {
+    if (objectsOwnerDn.trim().toLowerCase() !== selectedNodeDn.trim().toLowerCase()) {
+      return [];
+    }
     const isUsersContainer = selectedNodeDn.trim().toUpperCase().startsWith('CN=USERS,');
     const systemAccounts = new Set([
       'administrator',
@@ -2091,9 +2110,11 @@ export function ActiveDirectoryView() {
         <main
           className={styles.listPane}
           onContextMenu={(event) => {
-            if (!isOuCreatableDn(selectedNodeDn)) return;
+            if (!isOuCreatableDn(selectedNodeDn) && !isUserCreatableDn(selectedNodeDn)) return;
             event.preventDefault();
             event.stopPropagation();
+            setComputerContextMenu(null);
+            setUserContextMenu(null);
             setTreeContextMenu({
               x: event.clientX,
               y: event.clientY,
@@ -2310,15 +2331,18 @@ export function ActiveDirectoryView() {
                         fontSize: '12px',
                       }}
                     >
-                      {selectedNodeDn === 'savestates'
-                        ? t(
-                            'No saved queries configured.',
-                            'Nenhuma consulta salva configurada.'
-                          )
-                        : t(
-                            'No objects displayed in this container. Real users, groups, computers, and OUs will appear after connecting to Samba 4 AD DC.',
-                            'Nenhum objeto exibido neste contêiner. Os usuários, grupos, computadores e OUs reais aparecerão após conectar ao Samba 4 AD DC.'
-                          )}
+                      {loading ||
+                      objectsOwnerDn.trim().toLowerCase() !== selectedNodeDn.trim().toLowerCase()
+                        ? t('Loading...', 'Carregando...')
+                        : selectedNodeDn === 'savestates'
+                          ? t(
+                              'No saved queries configured.',
+                              'Nenhuma consulta salva configurada.'
+                            )
+                          : t(
+                              'No objects displayed in this container. Real users, groups, computers, and OUs will appear after connecting to Samba 4 AD DC.',
+                              'Nenhum objeto exibido neste contêiner. Os usuários, grupos, computadores e OUs reais aparecerão após conectar ao Samba 4 AD DC.'
+                            )}
                     </td>
                   </tr>
                 )}
