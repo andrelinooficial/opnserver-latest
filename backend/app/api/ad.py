@@ -210,6 +210,15 @@ class CreateGroupPayload(BaseModel):
     description: str = Field(default="", max_length=256)
 
 
+class UpdateGroupPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+    samAccountName: str = Field(..., min_length=1, max_length=64)
+    description: str = Field(default="", max_length=256)
+    email: str = Field(default="", max_length=128)
+    memberDns: list[str] | None = None
+    memberOfDns: list[str] | None = None
+
+
 class AdViewPreferencesPayload(BaseModel):
     hideSystemUsersAndGroups: bool = True
 
@@ -412,6 +421,126 @@ def create_ad_group(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro interno ao criar grupo: {exc}",
         ) from exc
+
+
+@router.get("/principals")
+def list_ad_principals() -> list[dict[str, Any]]:
+    """Lista usuários, grupos e computadores do domínio para seleção de membros."""
+    try:
+        res = _call_authd({"action": "list_ad_principals"}, timeout_sec=20.0)
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(res.get("error") or "Não foi possível listar os objetos do Active Directory."),
+            )
+        principals = res.get("principals", [])
+        return principals if isinstance(principals, list) else []
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em GET /api/ad/principals")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao consultar objetos do Active Directory: {exc}",
+        ) from exc
+
+
+@router.get("/group/details")
+def get_ad_group_details(
+    dn: str = Query(..., min_length=3, max_length=512),
+) -> dict[str, Any]:
+    """Retorna os atributos e membros reais de um grupo do Samba 4 AD DC."""
+    try:
+        res = _call_authd({"action": "get_ad_group_details", "dn": dn}, timeout_sec=20.0)
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(res.get("error") or "Grupo não encontrado no Active Directory."),
+            )
+        return res
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em GET /api/ad/group/details")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao consultar detalhes do grupo: {exc}",
+        ) from exc
+
+
+def _execute_update_ad_group(
+    payload: UpdateGroupPayload,
+    request: Request,
+    session: dict[str, Any],
+    db: Session,
+) -> dict[str, Any]:
+    """Atualiza propriedades e membros reais de um grupo no Samba 4 AD DC com auditoria."""
+    try:
+        actor = _ensure_admin_user(session)
+        res = _call_authd(
+            {
+                "action": "update_ad_group",
+                "dn": payload.dn,
+                "samAccountName": payload.samAccountName,
+                "description": payload.description,
+                "email": payload.email,
+                "memberDns": payload.memberDns,
+                "memberOfDns": payload.memberOfDns,
+            },
+            timeout_sec=25.0,
+        )
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(
+                    res.get("error")
+                    or res.get("detail")
+                    or "Não foi possível atualizar o grupo no Active Directory."
+                ),
+            )
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="update_group",
+            target=payload.dn.strip(),
+            result="success",
+            source_ip=client_ip,
+        )
+        return res
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado ao atualizar grupo")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao atualizar grupo: {exc}",
+        ) from exc
+
+
+@router.put("/group")
+def update_ad_group(
+    payload: UpdateGroupPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Atualiza propriedades e membros de um grupo no Samba 4 AD DC."""
+    return _execute_update_ad_group(payload, request, session, db)
+
+
+@router.post("/group/update")
+def update_ad_group_post(
+    payload: UpdateGroupPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Atualiza propriedades e membros de um grupo via POST."""
+    return _execute_update_ad_group(payload, request, session, db)
 
 
 @router.get("/objects")

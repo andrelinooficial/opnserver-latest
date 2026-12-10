@@ -40,9 +40,11 @@ import {
   deleteAdOu,
   deleteAdUser,
   fetchAdGroups,
+  fetchAdGroupDetails,
   fetchAdObjects,
   fetchAdOuDetails,
   fetchAdOverview,
+  fetchAdPrincipals,
   fetchAdUserDetails,
   moveAdComputer,
   moveAdUser,
@@ -50,12 +52,15 @@ import {
   saveAdViewPreferences,
   setAdOuProtection,
   setAdUserStatus,
+  updateAdGroup,
   updateAdOu,
   updateAdUser,
   type AdContainerNode,
   type AdDirectoryObject,
+  type AdGroupDetails,
   type AdGroupItem,
   type AdOuDetails,
+  type AdPrincipalItem,
   type AdUserDetails,
   type AdUserGroupMembership,
   type AdObjectType,
@@ -555,6 +560,40 @@ export function ActiveDirectoryView() {
   const [groupDescription, setGroupDescription] = useState<string>('');
   const [groupSubmitting, setGroupSubmitting] = useState<boolean>(false);
   const [groupError, setGroupError] = useState<string | null>(null);
+  const [groupContextMenu, setGroupContextMenu] = useState<{
+    x: number;
+    y: number;
+    dn: string;
+    name: string;
+  } | null>(null);
+  const [groupPropsOpen, setGroupPropsOpen] = useState<boolean>(false);
+  const [groupPropsTab, setGroupPropsTab] = useState<'general' | 'members' | 'memberOf'>('general');
+  const [groupPropsLoading, setGroupPropsLoading] = useState<boolean>(false);
+  const [groupPropsSaving, setGroupPropsSaving] = useState<boolean>(false);
+  const [groupPropsError, setGroupPropsError] = useState<string | null>(null);
+  const [groupPropsTargetDn, setGroupPropsTargetDn] = useState<string>('');
+  const [groupPropsTitle, setGroupPropsTitle] = useState<string>('');
+  const [groupPropsInitial, setGroupPropsInitial] = useState<AdGroupDetails | null>(null);
+  const [groupPropsForm, setGroupPropsForm] = useState<{
+    name: string;
+    samAccountName: string;
+    description: string;
+    email: string;
+    groupScope: 'Global' | 'Domain' | 'Universal';
+    groupType: 'Security' | 'Distribution';
+    isSystemGroup: boolean;
+    members: AdPrincipalItem[];
+    memberOfGroups: AdUserGroupMembership[];
+  } | null>(null);
+  const [selectedGroupMemberDn, setSelectedGroupMemberDn] = useState<string>('');
+  const [selectedGroupMemberOfDn, setSelectedGroupMemberOfDn] = useState<string>('');
+  const [memberPickerOpen, setMemberPickerOpen] = useState<boolean>(false);
+  const [memberPickerLoading, setMemberPickerLoading] = useState<boolean>(false);
+  const [memberPickerError, setMemberPickerError] = useState<string | null>(null);
+  const [availablePrincipals, setAvailablePrincipals] = useState<AdPrincipalItem[]>([]);
+  const [memberPickerSearch, setMemberPickerSearch] = useState<string>('');
+  const [memberPickerSelectedDns, setMemberPickerSelectedDns] = useState<string[]>([]);
+  const [groupParentPickerMode, setGroupParentPickerMode] = useState<'user' | 'groupMemberOf'>('user');
   const [userError, setUserError] = useState<string | null>(null);
   const [passwordAlertMessage, setPasswordAlertMessage] = useState<string | null>(null);
   const [deleteOuTarget, setDeleteOuTarget] = useState<{
@@ -1164,7 +1203,7 @@ export function ActiveDirectoryView() {
   }, [selectedNodeDn, loadNodeObjects]);
 
   useEffect(() => {
-    if (!treeContextMenu && !computerContextMenu && !userContextMenu) return;
+    if (!treeContextMenu && !computerContextMenu && !userContextMenu && !groupContextMenu) return;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (treeMenuRef.current && target && treeMenuRef.current.contains(target)) {
@@ -1173,6 +1212,7 @@ export function ActiveDirectoryView() {
       setTreeContextMenu(null);
       setComputerContextMenu(null);
       setUserContextMenu(null);
+      setGroupContextMenu(null);
     };
     const handleContextMenu = (event: MouseEvent) => {
       const target = event.target as Node | null;
@@ -1182,18 +1222,21 @@ export function ActiveDirectoryView() {
       setTreeContextMenu(null);
       setComputerContextMenu(null);
       setUserContextMenu(null);
+      setGroupContextMenu(null);
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setTreeContextMenu(null);
         setComputerContextMenu(null);
         setUserContextMenu(null);
+        setGroupContextMenu(null);
       }
     };
     const handleBlur = () => {
       setTreeContextMenu(null);
       setComputerContextMenu(null);
       setUserContextMenu(null);
+      setGroupContextMenu(null);
     };
 
     window.addEventListener('pointerdown', handlePointerDown, true);
@@ -1206,7 +1249,7 @@ export function ActiveDirectoryView() {
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('blur', handleBlur);
     };
-  }, [treeContextMenu, computerContextMenu, userContextMenu]);
+  }, [treeContextMenu, computerContextMenu, userContextMenu, groupContextMenu]);
 
   async function handleCreateOuSubmit() {
     const trimmed = ouName.trim();
@@ -1549,7 +1592,8 @@ export function ActiveDirectoryView() {
         ouPropsForm.description.trim() !== (ouPropsInitial.description ?? '').trim())
   );
 
-  async function openGroupPickerDialog() {
+  async function openGroupPickerDialog(mode: 'user' | 'groupMemberOf' = 'user') {
+    setGroupParentPickerMode(mode);
     setGroupPickerOpen(true);
     setGroupPickerSearch('');
     setGroupPickerSelectedDns([]);
@@ -1566,6 +1610,114 @@ export function ActiveDirectoryView() {
       );
     } finally {
       setGroupPickerLoading(false);
+    }
+  }
+
+  function applyGroupDetailsToForm(details: AdGroupDetails) {
+    setGroupPropsInitial(details);
+    setGroupPropsTargetDn(details.dn);
+    setGroupPropsTitle(details.name || details.samAccountName);
+    setGroupPropsForm({
+      name: details.name ?? '',
+      samAccountName: details.samAccountName ?? '',
+      description: details.description ?? '',
+      email: details.email ?? '',
+      groupScope: details.groupScope,
+      groupType: details.groupType,
+      isSystemGroup: Boolean(details.isSystemGroup),
+      members: Array.isArray(details.members) ? details.members : [],
+      memberOfGroups: Array.isArray(details.memberOfGroups) ? details.memberOfGroups : [],
+    });
+    setSelectedGroupMemberDn('');
+    setSelectedGroupMemberOfDn('');
+  }
+
+  async function openGroupPropertiesDialog(dn: string, fallbackName: string) {
+    setGroupContextMenu(null);
+    setGroupPropsOpen(true);
+    setGroupPropsTab('general');
+    setGroupPropsTargetDn(dn);
+    setGroupPropsTitle(fallbackName);
+    setGroupPropsLoading(true);
+    setGroupPropsSaving(false);
+    setGroupPropsError(null);
+    setGroupPropsForm(null);
+    try {
+      const details = await fetchAdGroupDetails(dn);
+      applyGroupDetailsToForm(details);
+    } catch (err) {
+      setGroupPropsError(
+        err instanceof Error
+          ? err.message
+          : t('Could not load group properties.', 'Não foi possível carregar as propriedades do grupo.')
+      );
+    } finally {
+      setGroupPropsLoading(false);
+    }
+  }
+
+  const isGroupPropsDirty = Boolean(
+    groupPropsInitial &&
+      groupPropsForm &&
+      (groupPropsForm.samAccountName.trim() !== (groupPropsInitial.samAccountName ?? '').trim() ||
+        groupPropsForm.description.trim() !== (groupPropsInitial.description ?? '').trim() ||
+        groupPropsForm.email.trim() !== (groupPropsInitial.email ?? '').trim() ||
+        JSON.stringify(groupPropsForm.members.map((m) => m.dn.toLowerCase()).sort()) !==
+          JSON.stringify((groupPropsInitial.members ?? []).map((m) => m.dn.toLowerCase()).sort()) ||
+        JSON.stringify(groupPropsForm.memberOfGroups.map((g) => g.dn.toLowerCase()).sort()) !==
+          JSON.stringify((groupPropsInitial.memberOfGroups ?? []).map((g) => g.dn.toLowerCase()).sort()))
+  );
+
+  async function saveGroupProperties(closeAfter: boolean) {
+    if (!groupPropsForm || !groupPropsTargetDn || groupPropsSaving) return;
+    if (!groupPropsForm.samAccountName.trim()) {
+      setGroupPropsError(t('Group name is required.', 'O nome do grupo é obrigatório.'));
+      return;
+    }
+    setGroupPropsSaving(true);
+    setGroupPropsError(null);
+    try {
+      const updated = await updateAdGroup({
+        dn: groupPropsTargetDn,
+        samAccountName: groupPropsForm.samAccountName.trim(),
+        description: groupPropsForm.description.trim(),
+        email: groupPropsForm.email.trim(),
+        memberDns: groupPropsForm.members.map((m) => m.dn),
+        memberOfDns: groupPropsForm.memberOfGroups.map((g) => g.dn),
+      });
+      applyGroupDetailsToForm(updated);
+      await loadNodeObjects(selectedNodeDn);
+      if (closeAfter) {
+        setGroupPropsOpen(false);
+      }
+    } catch (err) {
+      setGroupPropsError(
+        err instanceof Error
+          ? err.message
+          : t('Could not save group properties.', 'Não foi possível salvar as propriedades do grupo.')
+      );
+    } finally {
+      setGroupPropsSaving(false);
+    }
+  }
+
+  async function openMemberPickerDialog() {
+    setMemberPickerOpen(true);
+    setMemberPickerSearch('');
+    setMemberPickerSelectedDns([]);
+    setMemberPickerError(null);
+    setMemberPickerLoading(true);
+    try {
+      const items = await fetchAdPrincipals();
+      setAvailablePrincipals(items);
+    } catch (err) {
+      setMemberPickerError(
+        err instanceof Error
+          ? err.message
+          : t('Could not load domain objects.', 'Não foi possível carregar os objetos do domínio.')
+      );
+    } finally {
+      setMemberPickerLoading(false);
     }
   }
 
@@ -2111,6 +2263,7 @@ export function ActiveDirectoryView() {
           disabled={
             !(
               selectedObject?.type === 'Usuário' ||
+              selectedObject?.type === 'Grupo de Segurança' ||
               selectedObject?.type === 'Unidade Organizacional' ||
               (!selectedObject && isDeletableOuDn(selectedNodeDn))
             )
@@ -2118,6 +2271,10 @@ export function ActiveDirectoryView() {
           onClick={() => {
             if (selectedObject?.type === 'Usuário') {
               void openUserPropertiesDialog(selectedObject.dn, selectedObject.name);
+              return;
+            }
+            if (selectedObject?.type === 'Grupo de Segurança') {
+              void openGroupPropertiesDialog(selectedObject.dn, selectedObject.name);
               return;
             }
             if (selectedObject?.type === 'Unidade Organizacional') {
@@ -2532,6 +2689,21 @@ export function ActiveDirectoryView() {
                         });
                         return;
                       }
+                      if (obj.type === 'Grupo de Segurança') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setSelectedObjectDn(obj.dn);
+                        setTreeContextMenu(null);
+                        setUserContextMenu(null);
+                        setComputerContextMenu(null);
+                        setGroupContextMenu({
+                          x: event.clientX,
+                          y: event.clientY,
+                          dn: obj.dn,
+                          name: obj.name,
+                        });
+                        return;
+                      }
                       if (obj.type !== 'Unidade Organizacional') return;
                       event.preventDefault();
                       event.stopPropagation();
@@ -2548,6 +2720,10 @@ export function ActiveDirectoryView() {
                     onDoubleClick={() => {
                       if (obj.type === 'Usuário') {
                         void openUserPropertiesDialog(obj.dn, obj.name);
+                        return;
+                      }
+                      if (obj.type === 'Grupo de Segurança') {
+                        void openGroupPropertiesDialog(obj.dn, obj.name);
                         return;
                       }
                       if (obj.type === 'Unidade Organizacional' || obj.type === 'Contêiner') {
@@ -2742,6 +2918,38 @@ export function ActiveDirectoryView() {
           </div>
         );
       })()}
+
+      {groupContextMenu && (
+        <div
+          ref={treeMenuRef}
+          onClick={(event) => event.stopPropagation()}
+          style={{
+            position: 'fixed',
+            left: `${groupContextMenu.x}px`,
+            top: `${groupContextMenu.y}px`,
+            minWidth: '175px',
+            backgroundColor: '#FFFFFF',
+            border: '1px solid #9CA3AF',
+            borderRadius: '2px',
+            padding: '4px 0',
+            zIndex: 2500,
+            display: 'flex',
+            flexDirection: 'column',
+          }}
+        >
+          <button
+            type="button"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              const target = groupContextMenu;
+              setGroupContextMenu(null);
+              void openGroupPropertiesDialog(target.dn, target.name);
+            }}
+          >
+            {t('Properties', 'Propriedades')}
+          </button>
+        </div>
+      )}
 
       {computerContextMenu && (
         <div
@@ -4461,9 +4669,11 @@ export function ActiveDirectoryView() {
                 availableGroups
                   .filter((g) => {
                     const q = groupPickerSearch.trim().toLowerCase();
-                    const alreadyMember = userPropsForm?.memberOfGroups.some(
-                      (m) => m.dn.toLowerCase() === g.dn.toLowerCase()
-                    );
+                    const alreadyMember =
+                      groupParentPickerMode === 'groupMemberOf'
+                        ? groupPropsForm?.memberOfGroups.some((m) => m.dn.toLowerCase() === g.dn.toLowerCase()) ||
+                          g.dn.toLowerCase() === groupPropsTargetDn.toLowerCase()
+                        : userPropsForm?.memberOfGroups.some((m) => m.dn.toLowerCase() === g.dn.toLowerCase());
                     if (alreadyMember) return false;
                     if (!q) return true;
                     return g.name.toLowerCase().includes(q) || g.description.toLowerCase().includes(q);
@@ -4506,14 +4716,25 @@ export function ActiveDirectoryView() {
                 disabled={groupPickerSelectedDns.length === 0}
                 onClick={() => {
                   const chosen = availableGroups.filter((g) => groupPickerSelectedDns.includes(g.dn));
-                  setUserPropsForm((prev) => {
-                    if (!prev) return prev;
-                    const existingLower = new Set(prev.memberOfGroups.map((m) => m.dn.toLowerCase()));
-                    const toAdd = chosen
-                      .filter((g) => !existingLower.has(g.dn.toLowerCase()))
-                      .map((g) => ({ dn: g.dn, name: g.name, isPrimary: false }));
-                    return { ...prev, memberOfGroups: [...prev.memberOfGroups, ...toAdd] };
-                  });
+                  if (groupParentPickerMode === 'groupMemberOf') {
+                    setGroupPropsForm((prev) => {
+                      if (!prev) return prev;
+                      const existingLower = new Set(prev.memberOfGroups.map((m) => m.dn.toLowerCase()));
+                      const toAdd = chosen
+                        .filter((g) => !existingLower.has(g.dn.toLowerCase()))
+                        .map((g) => ({ dn: g.dn, name: g.name, isPrimary: false }));
+                      return { ...prev, memberOfGroups: [...prev.memberOfGroups, ...toAdd] };
+                    });
+                  } else {
+                    setUserPropsForm((prev) => {
+                      if (!prev) return prev;
+                      const existingLower = new Set(prev.memberOfGroups.map((m) => m.dn.toLowerCase()));
+                      const toAdd = chosen
+                        .filter((g) => !existingLower.has(g.dn.toLowerCase()))
+                        .map((g) => ({ dn: g.dn, name: g.name, isPrimary: false }));
+                      return { ...prev, memberOfGroups: [...prev.memberOfGroups, ...toAdd] };
+                    });
+                  }
                   setGroupPickerOpen(false);
                 }}
                 style={{
@@ -5964,6 +6185,586 @@ export function ActiveDirectoryView() {
               </div>
             </div>
           )}
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow
+        open={groupPropsOpen}
+        width="430px"
+        onClose={() => {
+          if (!groupPropsSaving) setGroupPropsOpen(false);
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+          <div
+            data-mmc-titlebar="true"
+            style={{
+              height: '30px',
+              backgroundColor: '#FFFFFF',
+              padding: '0 8px 0 12px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              fontSize: '12px',
+              color: '#111827',
+              cursor: 'move',
+              userSelect: 'none',
+            }}
+          >
+            <span>
+              {t('Properties of', 'Propriedades de')} {groupPropsTitle}
+            </span>
+            <button
+              type="button"
+              disabled={groupPropsSaving}
+              onClick={() => setGroupPropsOpen(false)}
+              aria-label={t('Close', 'Fechar')}
+              style={{
+                width: '28px',
+                height: '24px',
+                border: 'none',
+                backgroundColor: 'transparent',
+                cursor: groupPropsSaving ? 'default' : 'pointer',
+                fontSize: '15px',
+                lineHeight: 1,
+                color: '#374151',
+              }}
+            >
+              ×
+            </button>
+          </div>
+
+          <div style={{ padding: '8px 12px 12px', backgroundColor: '#F0F0F0', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '2px', borderBottom: '1px solid #D1D5DB', paddingLeft: '2px' }}>
+              <button
+                type="button"
+                onClick={() => setGroupPropsTab('general')}
+                style={{
+                  padding: '4px 12px',
+                  fontSize: '12px',
+                  border: '1px solid #D1D5DB',
+                  borderBottom: groupPropsTab === 'general' ? '1px solid #FFFFFF' : '1px solid #D1D5DB',
+                  backgroundColor: groupPropsTab === 'general' ? '#FFFFFF' : '#E5E7EB',
+                  color: '#111827',
+                  marginBottom: '-1px',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('General', 'Geral')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setGroupPropsTab('members')}
+                style={{
+                  padding: '4px 12px',
+                  fontSize: '12px',
+                  border: '1px solid #D1D5DB',
+                  borderBottom: groupPropsTab === 'members' ? '1px solid #FFFFFF' : '1px solid #D1D5DB',
+                  backgroundColor: groupPropsTab === 'members' ? '#FFFFFF' : '#E5E7EB',
+                  color: '#111827',
+                  marginBottom: '-1px',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('Members', 'Membros')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setGroupPropsTab('memberOf')}
+                style={{
+                  padding: '4px 12px',
+                  fontSize: '12px',
+                  border: '1px solid #D1D5DB',
+                  borderBottom: groupPropsTab === 'memberOf' ? '1px solid #FFFFFF' : '1px solid #D1D5DB',
+                  backgroundColor: groupPropsTab === 'memberOf' ? '#FFFFFF' : '#E5E7EB',
+                  color: '#111827',
+                  marginBottom: '-1px',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('Member Of', 'Membro de')}
+              </button>
+            </div>
+
+            <div
+              style={{
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #D1D5DB',
+                borderTop: 'none',
+                marginTop: '-8px',
+                padding: '14px 16px',
+                minHeight: '300px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+                fontSize: '12px',
+                color: '#111827',
+              }}
+            >
+              {groupPropsLoading ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '12px 0' }}>
+                  <Spinner size="tiny" />
+                  <span>{t('Loading group properties...', 'Carregando propriedades do grupo...')}</span>
+                </div>
+              ) : groupPropsForm ? (
+                groupPropsTab === 'general' ? (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', paddingBottom: '6px' }}>
+                      <div style={{ transform: 'scale(1.6)', transformOrigin: 'center', width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                        <MmcGroupIcon />
+                      </div>
+                      <span style={{ fontSize: '13px', fontWeight: 500, color: '#111827' }}>
+                        {groupPropsForm.name || groupPropsTitle}
+                      </span>
+                    </div>
+
+                    <div style={{ height: '1px', backgroundColor: '#D1D5DB' }} />
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                      <label htmlFor="opn-gprop-sam">{t('Group name (pre-Windows 2000):', 'Nome do grupo (anterior ao Windows 2000):')}</label>
+                      <input
+                        id="opn-gprop-sam"
+                        type="text"
+                        maxLength={64}
+                        disabled={groupPropsSaving || groupPropsForm.isSystemGroup}
+                        value={groupPropsForm.samAccountName}
+                        onChange={(e) => setGroupPropsForm((p) => (p ? { ...p, samAccountName: e.target.value } : p))}
+                        style={{
+                          width: '100%',
+                          boxSizing: 'border-box',
+                          height: '22px',
+                          padding: '0 6px',
+                          border: '1px solid #9CA3AF',
+                          backgroundColor: groupPropsForm.isSystemGroup ? '#F3F4F6' : '#FFFFFF',
+                          fontSize: '12px',
+                        }}
+                      />
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '85px minmax(0, 1fr)', alignItems: 'center', gap: '8px' }}>
+                      <label htmlFor="opn-gprop-desc">{t('Description:', 'Descrição:')}</label>
+                      <input
+                        id="opn-gprop-desc"
+                        type="text"
+                        disabled={groupPropsSaving}
+                        value={groupPropsForm.description}
+                        onChange={(e) => setGroupPropsForm((p) => (p ? { ...p, description: e.target.value } : p))}
+                        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                      />
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '85px minmax(0, 1fr)', alignItems: 'center', gap: '8px' }}>
+                      <label htmlFor="opn-gprop-email">{t('E-mail:', 'E-mail:')}</label>
+                      <input
+                        id="opn-gprop-email"
+                        type="text"
+                        disabled={groupPropsSaving}
+                        value={groupPropsForm.email}
+                        onChange={(e) => setGroupPropsForm((p) => (p ? { ...p, email: e.target.value } : p))}
+                        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                      />
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '4px' }}>
+                      <div style={{ border: '1px solid #D1D5DB', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '4px', color: '#4B5563' }}>
+                        <span style={{ fontWeight: 600, color: '#111827' }}>{t('Group scope', 'Escopo do grupo')}</span>
+                        <span>
+                          {groupPropsForm.groupScope === 'Domain'
+                            ? t('Domain local', 'Local de domínio')
+                            : groupPropsForm.groupScope}
+                        </span>
+                      </div>
+                      <div style={{ border: '1px solid #D1D5DB', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '4px', color: '#4B5563' }}>
+                        <span style={{ fontWeight: 600, color: '#111827' }}>{t('Group type', 'Tipo de grupo')}</span>
+                        <span>
+                          {groupPropsForm.groupType === 'Security'
+                            ? t('Security', 'Segurança')
+                            : t('Distribution', 'Distribuição')}
+                        </span>
+                      </div>
+                    </div>
+                  </>
+                ) : groupPropsTab === 'members' ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
+                    <span>{t('Members:', 'Membros:')}</span>
+                    <div style={{ border: '1px solid #9CA3AF', backgroundColor: '#FFFFFF', height: '205px', overflowY: 'auto' }}>
+                      {groupPropsForm.members.length === 0 ? (
+                        <div style={{ padding: '10px', color: '#6B7280' }}>
+                          {t('No direct members in this group.', 'Nenhum membro direto neste grupo.')}
+                        </div>
+                      ) : (
+                        groupPropsForm.members.map((m) => {
+                          const isSelected = selectedGroupMemberDn.toLowerCase() === m.dn.toLowerCase();
+                          return (
+                            <div
+                              key={m.dn}
+                              onClick={() => setSelectedGroupMemberDn(m.dn)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '8px',
+                                padding: '4px 8px',
+                                cursor: 'pointer',
+                                backgroundColor: isSelected ? '#CCE8FF' : 'transparent',
+                              }}
+                            >
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                {renderAdObjectIcon(m.type)}
+                                <span>{m.name}</span>
+                              </span>
+                              <span style={{ fontSize: '11px', color: '#6B7280' }}>{m.samAccountName}</span>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        type="button"
+                        disabled={groupPropsSaving}
+                        onClick={() => void openMemberPickerDialog()}
+                        style={{
+                          minWidth: '84px',
+                          height: '23px',
+                          fontSize: '12px',
+                          backgroundColor: '#E1E1E1',
+                          border: '1px solid #ADADAD',
+                          color: '#111827',
+                          cursor: groupPropsSaving ? 'default' : 'pointer',
+                        }}
+                      >
+                        {t('Add...', 'Adicionar...')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={groupPropsSaving || !selectedGroupMemberDn}
+                        onClick={() => {
+                          setGroupPropsForm((p) =>
+                            p
+                              ? {
+                                  ...p,
+                                  members: p.members.filter(
+                                    (m) => m.dn.toLowerCase() !== selectedGroupMemberDn.toLowerCase()
+                                  ),
+                                }
+                              : p
+                          );
+                          setSelectedGroupMemberDn('');
+                        }}
+                        style={{
+                          minWidth: '84px',
+                          height: '23px',
+                          fontSize: '12px',
+                          backgroundColor: '#E1E1E1',
+                          border: '1px solid #ADADAD',
+                          color: '#111827',
+                          cursor: groupPropsSaving || !selectedGroupMemberDn ? 'default' : 'pointer',
+                        }}
+                      >
+                        {t('Remove', 'Remover')}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', flex: 1 }}>
+                    <span>{t('Member of:', 'Membro de:')}</span>
+                    <div style={{ border: '1px solid #9CA3AF', backgroundColor: '#FFFFFF', height: '205px', overflowY: 'auto' }}>
+                      {groupPropsForm.memberOfGroups.length === 0 ? (
+                        <div style={{ padding: '10px', color: '#6B7280' }}>
+                          {t('This group is not a member of any other group.', 'Este grupo não pertence a nenhum outro grupo.')}
+                        </div>
+                      ) : (
+                        groupPropsForm.memberOfGroups.map((grp) => {
+                          const isSelected = selectedGroupMemberOfDn.toLowerCase() === grp.dn.toLowerCase();
+                          return (
+                            <div
+                              key={grp.dn}
+                              onClick={() => setSelectedGroupMemberOfDn(grp.dn)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '4px 8px',
+                                cursor: 'pointer',
+                                backgroundColor: isSelected ? '#CCE8FF' : 'transparent',
+                              }}
+                            >
+                              <MmcGroupIcon />
+                              <span>{grp.name}</span>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        type="button"
+                        disabled={groupPropsSaving}
+                        onClick={() => void openGroupPickerDialog('groupMemberOf')}
+                        style={{
+                          minWidth: '84px',
+                          height: '23px',
+                          fontSize: '12px',
+                          backgroundColor: '#E1E1E1',
+                          border: '1px solid #ADADAD',
+                          color: '#111827',
+                          cursor: groupPropsSaving ? 'default' : 'pointer',
+                        }}
+                      >
+                        {t('Add...', 'Adicionar...')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={groupPropsSaving || !selectedGroupMemberOfDn}
+                        onClick={() => {
+                          setGroupPropsForm((p) =>
+                            p
+                              ? {
+                                  ...p,
+                                  memberOfGroups: p.memberOfGroups.filter(
+                                    (g) => g.dn.toLowerCase() !== selectedGroupMemberOfDn.toLowerCase()
+                                  ),
+                                }
+                              : p
+                          );
+                          setSelectedGroupMemberOfDn('');
+                        }}
+                        style={{
+                          minWidth: '84px',
+                          height: '23px',
+                          fontSize: '12px',
+                          backgroundColor: '#E1E1E1',
+                          border: '1px solid #ADADAD',
+                          color: '#111827',
+                          cursor: groupPropsSaving || !selectedGroupMemberOfDn ? 'default' : 'pointer',
+                        }}
+                      >
+                        {t('Remove', 'Remover')}
+                      </button>
+                    </div>
+                  </div>
+                )
+              ) : null}
+
+              {groupPropsError && (
+                <MessageBar intent="error" style={{ maxWidth: '100%' }}>
+                  <MessageBarBody style={{ whiteSpace: 'normal', wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
+                    {groupPropsError}
+                  </MessageBarBody>
+                </MessageBar>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '2px' }}>
+              <button
+                type="button"
+                disabled={groupPropsLoading || groupPropsSaving || !groupPropsForm}
+                onClick={() => void saveGroupProperties(true)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: '1px solid #0078D4',
+                  color: '#111827',
+                  cursor: groupPropsLoading || groupPropsSaving ? 'default' : 'pointer',
+                }}
+              >
+                {t('OK', 'OK')}
+              </button>
+              <button
+                type="button"
+                disabled={groupPropsSaving}
+                onClick={() => setGroupPropsOpen(false)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: '1px solid #ADADAD',
+                  color: '#111827',
+                  cursor: groupPropsSaving ? 'default' : 'pointer',
+                }}
+              >
+                {t('Cancel', 'Cancelar')}
+              </button>
+              <button
+                type="button"
+                disabled={groupPropsLoading || groupPropsSaving || !isGroupPropsDirty}
+                onClick={() => void saveGroupProperties(false)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: isGroupPropsDirty && !groupPropsSaving ? '1px solid #ADADAD' : '1px solid #CCCCCC',
+                  color: isGroupPropsDirty && !groupPropsSaving ? '#111827' : '#9CA3AF',
+                  cursor: isGroupPropsDirty && !groupPropsSaving ? 'pointer' : 'default',
+                }}
+              >
+                {groupPropsSaving ? t('Applying...', 'Aplicando...') : t('Apply', 'Aplicar')}
+              </button>
+            </div>
+          </div>
+        </div>
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow
+        open={memberPickerOpen}
+        width="430px"
+        onClose={() => setMemberPickerOpen(false)}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+          <div
+            data-mmc-titlebar="true"
+            style={{
+              height: '30px',
+              backgroundColor: '#FFFFFF',
+              padding: '0 8px 0 12px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              fontSize: '12px',
+              color: '#111827',
+              cursor: 'move',
+              userSelect: 'none',
+            }}
+          >
+            <span>{t('Select Users, Computers, or Groups', 'Selecionar Usuários, Computadores ou Grupos')}</span>
+            <button
+              type="button"
+              onClick={() => setMemberPickerOpen(false)}
+              aria-label={t('Close', 'Fechar')}
+              style={{
+                width: '28px',
+                height: '24px',
+                border: 'none',
+                backgroundColor: 'transparent',
+                cursor: 'pointer',
+                fontSize: '15px',
+                lineHeight: 1,
+                color: '#374151',
+              }}
+            >
+              ×
+            </button>
+          </div>
+
+          <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: '10px', fontSize: '12px', color: '#111827' }}>
+            <input
+              type="text"
+              placeholder={t('Filter by name or logon...', 'Filtrar por nome ou logon...')}
+              value={memberPickerSearch}
+              onChange={(e) => setMemberPickerSearch(e.target.value)}
+              style={{ width: '100%', boxSizing: 'border-box', height: '24px', padding: '0 8px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+            />
+
+            <div style={{ border: '1px solid #9CA3AF', height: '220px', overflowY: 'auto', backgroundColor: '#FFFFFF' }}>
+              {memberPickerLoading ? (
+                <div style={{ padding: '10px', display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Spinner size="tiny" />
+                  <span>{t('Loading objects...', 'Carregando objetos...')}</span>
+                </div>
+              ) : memberPickerError ? (
+                <div style={{ padding: '10px', color: '#B91C1C' }}>{memberPickerError}</div>
+              ) : (
+                availablePrincipals
+                  .filter((p) => {
+                    if (p.dn.toLowerCase() === groupPropsTargetDn.toLowerCase()) return false;
+                    const alreadyMember = groupPropsForm?.members.some(
+                      (m) => m.dn.toLowerCase() === p.dn.toLowerCase()
+                    );
+                    if (alreadyMember) return false;
+                    const q = memberPickerSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      p.name.toLowerCase().includes(q) ||
+                      p.samAccountName.toLowerCase().includes(q) ||
+                      p.type.toLowerCase().includes(q)
+                    );
+                  })
+                  .map((item) => {
+                    const checked = memberPickerSelectedDns.includes(item.dn);
+                    return (
+                      <label
+                        key={item.dn}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          padding: '5px 8px',
+                          cursor: 'pointer',
+                          backgroundColor: checked ? '#E8F3FF' : 'transparent',
+                        }}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const nextChecked = e.target.checked;
+                              setMemberPickerSelectedDns((prev) =>
+                                nextChecked ? [...prev, item.dn] : prev.filter((d) => d !== item.dn)
+                              );
+                            }}
+                          />
+                          {renderAdObjectIcon(item.type)}
+                          <span>{item.name}</span>
+                        </span>
+                        <span style={{ fontSize: '11px', color: '#6B7280' }}>{item.samAccountName}</span>
+                      </label>
+                    );
+                  })
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                disabled={memberPickerSelectedDns.length === 0}
+                onClick={() => {
+                  const chosen = availablePrincipals.filter((p) => memberPickerSelectedDns.includes(p.dn));
+                  setGroupPropsForm((prev) => {
+                    if (!prev) return prev;
+                    const existingLower = new Set(prev.members.map((m) => m.dn.toLowerCase()));
+                    const toAdd = chosen.filter((c) => !existingLower.has(c.dn.toLowerCase()));
+                    return { ...prev, members: [...prev.members, ...toAdd] };
+                  });
+                  setMemberPickerOpen(false);
+                }}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: memberPickerSelectedDns.length > 0 ? '1px solid #0078D4' : '1px solid #CCCCCC',
+                  color: memberPickerSelectedDns.length > 0 ? '#111827' : '#9CA3AF',
+                  cursor: memberPickerSelectedDns.length > 0 ? 'pointer' : 'default',
+                }}
+              >
+                {t('OK', 'OK')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMemberPickerOpen(false)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: '1px solid #ADADAD',
+                  color: '#111827',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('Cancel', 'Cancelar')}
+              </button>
+            </div>
+          </div>
+        </div>
       </DraggableMmcWindow>
 
       <DraggableMmcWindow

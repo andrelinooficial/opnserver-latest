@@ -274,6 +274,52 @@ export function createAdGroup(payload: CreateAdGroupPayload) {
   });
 }
 
+export interface AdPrincipalItem {
+  dn: string;
+  name: string;
+  samAccountName: string;
+  type: 'Usuário' | 'Computador' | 'Grupo de Segurança';
+  description?: string;
+}
+
+export interface AdGroupDetails {
+  ok: boolean;
+  dn: string;
+  name: string;
+  samAccountName: string;
+  description: string;
+  email: string;
+  groupScope: 'Global' | 'Domain' | 'Universal';
+  groupType: 'Security' | 'Distribution';
+  isSystemGroup: boolean;
+  members: AdPrincipalItem[];
+  memberOfGroups: AdUserGroupMembership[];
+}
+
+export interface UpdateAdGroupPayload {
+  dn: string;
+  samAccountName: string;
+  description: string;
+  email: string;
+  memberDns: string[];
+  memberOfDns: string[];
+}
+
+export function fetchAdPrincipals() {
+  return apiRequest<AdPrincipalItem[]>('/ad/principals');
+}
+
+export function fetchAdGroupDetails(dn: string) {
+  return apiRequest<AdGroupDetails>(`/ad/group/details?dn=${encodeURIComponent(dn)}`);
+}
+
+export function updateAdGroup(payload: UpdateAdGroupPayload) {
+  return apiRequest<AdGroupDetails>('/ad/group/update', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function fetchAdUserDetails(dn: string) {
   return apiRequest<AdUserDetails>(`/ad/user/details?dn=${encodeURIComponent(dn)}`);
 }
