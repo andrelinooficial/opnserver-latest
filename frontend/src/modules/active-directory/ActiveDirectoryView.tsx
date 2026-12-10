@@ -33,6 +33,7 @@ import {
   Search20Regular,
 } from '@fluentui/react-icons';
 import {
+  createAdGroup,
   createAdOu,
   createAdUser,
   deleteAdComputer,
@@ -544,7 +545,18 @@ export function ActiveDirectoryView() {
     memberOfDns: string[];
   } | null>(null);
   const [userSubmitting, setUserSubmitting] = useState<boolean>(false);
+  const [groupParentDn, setGroupParentDn] = useState<string>('');
+  const [groupParentLabel, setGroupParentLabel] = useState<string>('');
+  const [groupName, setGroupName] = useState<string>('');
+  const [groupSamName, setGroupSamName] = useState<string>('');
+  const [groupSamTouched, setGroupSamTouched] = useState<boolean>(false);
+  const [groupScope, setGroupScope] = useState<'Global' | 'Domain' | 'Universal'>('Global');
+  const [groupType, setGroupType] = useState<'Security' | 'Distribution'>('Security');
+  const [groupDescription, setGroupDescription] = useState<string>('');
+  const [groupSubmitting, setGroupSubmitting] = useState<boolean>(false);
+  const [groupError, setGroupError] = useState<string | null>(null);
   const [userError, setUserError] = useState<string | null>(null);
+  const [passwordAlertMessage, setPasswordAlertMessage] = useState<string | null>(null);
   const [deleteOuTarget, setDeleteOuTarget] = useState<{
     dn: string;
     name: string;
@@ -842,15 +854,18 @@ export function ActiveDirectoryView() {
   async function handleCreateUserSubmit() {
     if (userSubmitting) return;
     if (!userPassword) {
-      setUserError(t('Enter a password for the user.', 'Informe uma senha para o usuário.'));
+      setUserError(null);
+      setPasswordAlertMessage(t('Enter a password for the user.', 'Informe uma senha para o usuário.'));
       return;
     }
     if (userPassword !== userConfirmPassword) {
-      setUserError(t('The passwords do not match.', 'As senhas informadas não conferem.'));
+      setUserError(null);
+      setPasswordAlertMessage(t('The passwords do not match.', 'As senhas informadas não conferem.'));
       return;
     }
     setUserSubmitting(true);
     setUserError(null);
+    setPasswordAlertMessage(null);
     try {
       const sam = (userSamName.trim() || userLogonName.trim()).slice(0, 20);
       const replaceTemplateSam = (val: string) => {
@@ -893,13 +908,73 @@ export function ActiveDirectoryView() {
       await loadOverview();
       await loadNodeObjects(userParentDn);
     } catch (err) {
-      setUserError(
+      const msg =
         err instanceof Error
           ? err.message
-          : t('Could not create user in Active Directory.', 'Não foi possível criar o usuário no Active Directory.')
-      );
+          : t('Could not create user in Active Directory.', 'Não foi possível criar o usuário no Active Directory.');
+      const lower = msg.toLowerCase();
+      if (
+        lower.includes('senha') ||
+        lower.includes('password') ||
+        lower.includes('0000052d') ||
+        lower.includes('complexidade') ||
+        lower.includes('check_password_restrictions')
+      ) {
+        setPasswordAlertMessage(msg);
+      } else {
+        setUserError(msg);
+      }
     } finally {
       setUserSubmitting(false);
+    }
+  }
+
+  function openCreateGroupDialog(preferredDn?: string) {
+    setTreeContextMenu(null);
+    const targetDn = resolveUserTargetDn(preferredDn);
+    setGroupParentDn(targetDn);
+    setGroupParentLabel(formatDnBreadcrumb(targetDn));
+    setGroupName('');
+    setGroupSamName('');
+    setGroupSamTouched(false);
+    setGroupScope('Global');
+    setGroupType('Security');
+    setGroupDescription('');
+    setGroupError(null);
+    setCreateDialog('group');
+  }
+
+  async function handleCreateGroupSubmit() {
+    if (groupSubmitting) return;
+    const trimmedName = groupName.trim();
+    if (!trimmedName) {
+      setGroupError(t('Enter a group name.', 'Informe o nome do grupo.'));
+      return;
+    }
+    const sam = (groupSamName.trim() || trimmedName).slice(0, 64);
+    setGroupSubmitting(true);
+    setGroupError(null);
+    try {
+      await createAdGroup({
+        parentDn: groupParentDn,
+        name: trimmedName,
+        samAccountName: sam,
+        groupScope,
+        groupType,
+        description: groupDescription.trim(),
+      });
+      setCreateDialog(null);
+      setSelectedNodeDn(groupParentDn);
+      await loadOverview();
+      await loadNodeObjects(groupParentDn);
+    } catch (err) {
+      setGroupError(
+        err instanceof Error
+          ? err.message
+          : t('Could not create group in Active Directory.', 'Não foi possível criar o grupo no Active Directory.')
+      );
+    } finally {
+      setGroupSubmitting(false);
     }
   }
 
@@ -1619,17 +1694,20 @@ export function ActiveDirectoryView() {
   async function handleConfirmResetPassword() {
     if (!resetPwdTarget || resetPwdSubmitting || resetPwdTarget.isProtected) return;
     if (!resetPwdValue) {
-      setResetPwdError(t('Enter the new password.', 'Informe a nova senha.'));
+      setResetPwdError(null);
+      setPasswordAlertMessage(t('Enter the new password.', 'Informe a nova senha.'));
       return;
     }
     if (resetPwdValue !== resetPwdConfirm) {
-      setResetPwdError(
+      setResetPwdError(null);
+      setPasswordAlertMessage(
         t('The passwords you typed do not match.', 'As senhas digitadas não conferem.')
       );
       return;
     }
     setResetPwdSubmitting(true);
     setResetPwdError(null);
+    setPasswordAlertMessage(null);
     try {
       await resetAdUserPassword({
         dn: resetPwdTarget.dn,
@@ -1642,11 +1720,22 @@ export function ActiveDirectoryView() {
       setResetPwdTarget(null);
       await loadNodeObjects(selectedNodeDn);
     } catch (err) {
-      setResetPwdError(
+      const msg =
         err instanceof Error
           ? err.message
-          : t('Could not reset user password.', 'Não foi possível redefinir a senha do usuário.')
-      );
+          : t('Could not reset user password.', 'Não foi possível redefinir a senha do usuário.');
+      const lower = msg.toLowerCase();
+      if (
+        lower.includes('senha') ||
+        lower.includes('password') ||
+        lower.includes('0000052d') ||
+        lower.includes('complexidade') ||
+        lower.includes('check_password_restrictions')
+      ) {
+        setPasswordAlertMessage(msg);
+      } else {
+        setResetPwdError(msg);
+      }
     } finally {
       setResetPwdSubmitting(false);
     }
@@ -1858,7 +1947,7 @@ export function ActiveDirectoryView() {
               </MenuItem>
               <MenuItem
                 icon={<PeopleAdd20Regular />}
-                onClick={() => setCreateDialog('group')}
+                onClick={() => openCreateGroupDialog()}
               >
                 {t('New Group', 'Novo Grupo')}
               </MenuItem>
@@ -2082,7 +2171,7 @@ export function ActiveDirectoryView() {
           icon={<PeopleAdd20Regular style={{ color: '#15803D' }} />}
           title={t('Create a new group in the current container', 'Criar novo grupo')}
           aria-label={t('New Group', 'Novo Grupo')}
-          onClick={() => setCreateDialog('group')}
+          onClick={() => openCreateGroupDialog()}
         />
         <Button
           size="small"
@@ -2588,13 +2677,22 @@ export function ActiveDirectoryView() {
               </button>
             )}
             {isUserCreatableDn(treeContextMenu.dn) && (
-              <button
-                type="button"
-                className={styles.contextMenuItem}
-                onClick={() => openCreateUserDialog(treeContextMenu.dn)}
-              >
-                {t('New User...', 'Novo Usuário...')}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={styles.contextMenuItem}
+                  onClick={() => openCreateUserDialog(treeContextMenu.dn)}
+                >
+                  {t('New User...', 'Novo Usuário...')}
+                </button>
+                <button
+                  type="button"
+                  className={styles.contextMenuItem}
+                  onClick={() => openCreateGroupDialog(treeContextMenu.dn)}
+                >
+                  {t('New Group...', 'Novo Grupo...')}
+                </button>
+              </>
             )}
 
             {isOuNode && (
@@ -5674,9 +5772,10 @@ export function ActiveDirectoryView() {
                   userSelect: 'none',
                 }}
               >
-                <span>{t('New Security Group', 'Novo Grupo de Segurança')}</span>
+                <span>{t('New Object - Group', 'Novo Objeto - Grupo')}</span>
                 <button
                   type="button"
+                  disabled={groupSubmitting}
                   onClick={() => setCreateDialog(null)}
                   aria-label={t('Close', 'Fechar')}
                   style={{
@@ -5684,7 +5783,7 @@ export function ActiveDirectoryView() {
                     height: '24px',
                     border: 'none',
                     backgroundColor: 'transparent',
-                    cursor: 'pointer',
+                    cursor: groupSubmitting ? 'default' : 'pointer',
                     fontSize: '15px',
                     lineHeight: 1,
                     color: '#374151',
@@ -5693,16 +5792,161 @@ export function ActiveDirectoryView() {
                   ×
                 </button>
               </div>
-              <div style={{ padding: '16px 18px', fontSize: '12px', color: '#111827', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                <span>
-                  {t(
-                    'Form ready to submit to the FastAPI backend (`/api/ad/`), integrating directly with Samba 4 AD DC.',
-                    'Formulário pronto para envio ao backend FastAPI (`/api/ad/`), integrando diretamente com o Samba 4 AD DC.'
-                  )}
-                </span>
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+              <div style={{ padding: '14px 18px 16px', fontSize: '12px', color: '#111827', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+                  <div style={{ transform: 'scale(1.6)', transformOrigin: 'center', width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <MmcGroupIcon />
+                  </div>
+                  <div style={{ fontSize: '12px', color: '#111827', display: 'flex', gap: '10px', minWidth: 0 }}>
+                    <span style={{ flexShrink: 0 }}>{t('Create in:', 'Criar em:')}</span>
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {groupParentLabel}
+                    </span>
+                  </div>
+                </div>
+
+                <div style={{ height: '1px', backgroundColor: '#D1D5DB' }} />
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label htmlFor="opn-group-name">{t('Group name:', 'Nome do grupo:')}</label>
+                  <input
+                    id="opn-group-name"
+                    type="text"
+                    maxLength={64}
+                    disabled={groupSubmitting}
+                    value={groupName}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setGroupName(val);
+                      setGroupError(null);
+                      if (!groupSamTouched) {
+                        setGroupSamName(val.slice(0, 64));
+                      }
+                    }}
+                    style={{ width: '100%', boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label htmlFor="opn-group-sam">{t('Group name (pre-Windows 2000):', 'Nome do grupo (anterior ao Windows 2000):')}</label>
+                  <input
+                    id="opn-group-sam"
+                    type="text"
+                    maxLength={64}
+                    disabled={groupSubmitting}
+                    value={groupSamName}
+                    onChange={(e) => {
+                      setGroupSamTouched(true);
+                      setGroupSamName(e.target.value);
+                      setGroupError(null);
+                    }}
+                    style={{ width: '100%', boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label htmlFor="opn-group-desc">{t('Description:', 'Descrição:')}</label>
+                  <input
+                    id="opn-group-desc"
+                    type="text"
+                    maxLength={256}
+                    disabled={groupSubmitting}
+                    value={groupDescription}
+                    onChange={(e) => setGroupDescription(e.target.value)}
+                    style={{ width: '100%', boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                  />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '2px' }}>
+                  <div style={{ border: '1px solid #D1D5DB', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <span style={{ fontWeight: 600, color: '#111827' }}>{t('Group scope', 'Escopo do grupo')}</span>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="radio"
+                        name="opn-group-scope"
+                        disabled={groupSubmitting}
+                        checked={groupScope === 'Domain'}
+                        onChange={() => setGroupScope('Domain')}
+                      />
+                      <span>{t('Domain local', 'Local de domínio')}</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="radio"
+                        name="opn-group-scope"
+                        disabled={groupSubmitting}
+                        checked={groupScope === 'Global'}
+                        onChange={() => setGroupScope('Global')}
+                      />
+                      <span>{t('Global', 'Global')}</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="radio"
+                        name="opn-group-scope"
+                        disabled={groupSubmitting}
+                        checked={groupScope === 'Universal'}
+                        onChange={() => setGroupScope('Universal')}
+                      />
+                      <span>{t('Universal', 'Universal')}</span>
+                    </label>
+                  </div>
+
+                  <div style={{ border: '1px solid #D1D5DB', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <span style={{ fontWeight: 600, color: '#111827' }}>{t('Group type', 'Tipo de grupo')}</span>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="radio"
+                        name="opn-group-type"
+                        disabled={groupSubmitting}
+                        checked={groupType === 'Security'}
+                        onChange={() => setGroupType('Security')}
+                      />
+                      <span>{t('Security', 'Segurança')}</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                      <input
+                        type="radio"
+                        name="opn-group-type"
+                        disabled={groupSubmitting}
+                        checked={groupType === 'Distribution'}
+                        onChange={() => setGroupType('Distribution')}
+                      />
+                      <span>{t('Distribution', 'Distribuição')}</span>
+                    </label>
+                  </div>
+                </div>
+
+                {groupError && (
+                  <MessageBar intent="error" style={{ maxWidth: '100%' }}>
+                    <MessageBarBody style={{ whiteSpace: 'normal', wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
+                      {groupError}
+                    </MessageBarBody>
+                  </MessageBar>
+                )}
+
+                <div style={{ height: '1px', backgroundColor: '#D1D5DB', marginTop: '2px' }} />
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
                   <button
                     type="button"
+                    disabled={groupSubmitting || !groupName.trim()}
+                    onClick={() => void handleCreateGroupSubmit()}
+                    style={{
+                      minWidth: '76px',
+                      height: '24px',
+                      fontSize: '12px',
+                      backgroundColor: '#E1E1E1',
+                      border: !groupSubmitting && groupName.trim() ? '1px solid #0078D4' : '1px solid #CCCCCC',
+                      color: !groupSubmitting && groupName.trim() ? '#111827' : '#9CA3AF',
+                      cursor: !groupSubmitting && groupName.trim() ? 'pointer' : 'default',
+                    }}
+                  >
+                    {groupSubmitting ? t('Creating...', 'Criando...') : t('OK', 'OK')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={groupSubmitting}
                     onClick={() => setCreateDialog(null)}
                     style={{
                       minWidth: '76px',
@@ -5711,15 +5955,104 @@ export function ActiveDirectoryView() {
                       backgroundColor: '#E1E1E1',
                       border: '1px solid #ADADAD',
                       color: '#111827',
-                      cursor: 'pointer',
+                      cursor: groupSubmitting ? 'default' : 'pointer',
                     }}
                   >
-                    {t('Close', 'Fechar')}
+                    {t('Cancel', 'Cancelar')}
                   </button>
                 </div>
               </div>
             </div>
           )}
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow
+        open={passwordAlertMessage !== null}
+        width="400px"
+        onClose={() => setPasswordAlertMessage(null)}
+      >
+        {passwordAlertMessage && (
+          <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+            <div
+              data-mmc-titlebar="true"
+              style={{
+                height: '30px',
+                backgroundColor: '#FFFFFF',
+                padding: '0 8px 0 12px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '12px',
+                color: '#111827',
+                cursor: 'move',
+                userSelect: 'none',
+              }}
+            >
+              <span>{t('Active Directory Users and Computers', 'Usuários e Computadores do Active Directory')}</span>
+              <button
+                type="button"
+                onClick={() => setPasswordAlertMessage(null)}
+                aria-label={t('Close', 'Fechar')}
+                style={{
+                  width: '28px',
+                  height: '24px',
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  cursor: 'pointer',
+                  fontSize: '15px',
+                  lineHeight: 1,
+                  color: '#374151',
+                }}
+              >
+                ×
+              </button>
+            </div>
+
+            <div style={{ padding: '16px 18px', display: 'flex', alignItems: 'flex-start', gap: '14px', backgroundColor: '#FFFFFF' }}>
+              <svg width="32" height="32" viewBox="0 0 32 32" style={{ flexShrink: 0, marginTop: '2px' }}>
+                <circle cx="16" cy="16" r="14" fill="#DC2626" />
+                <path d="M11 11l10 10M21 11l-10 10" stroke="#FFFFFF" strokeWidth="2.6" strokeLinecap="round" />
+              </svg>
+              <div
+                style={{
+                  fontSize: '12px',
+                  color: '#111827',
+                  lineHeight: 1.5,
+                  whiteSpace: 'normal',
+                  wordBreak: 'break-word',
+                }}
+              >
+                {passwordAlertMessage}
+              </div>
+            </div>
+
+            <div
+              style={{
+                padding: '10px 18px 12px',
+                backgroundColor: '#F0F0F0',
+                borderTop: '1px solid #D1D5DB',
+                display: 'flex',
+                justifyContent: 'flex-end',
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setPasswordAlertMessage(null)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: '1px solid #0078D4',
+                  color: '#111827',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('OK', 'OK')}
+              </button>
+            </div>
+          </div>
+        )}
       </DraggableMmcWindow>
     </div>
   );

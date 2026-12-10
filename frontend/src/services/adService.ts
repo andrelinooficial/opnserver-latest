@@ -250,6 +250,30 @@ export function fetchAdGroups() {
   return apiRequest<AdGroupItem[]>('/ad/groups');
 }
 
+export interface CreateAdGroupPayload {
+  parentDn: string;
+  name: string;
+  samAccountName: string;
+  groupScope: 'Global' | 'Domain' | 'Universal';
+  groupType: 'Security' | 'Distribution';
+  description?: string;
+}
+
+export function createAdGroup(payload: CreateAdGroupPayload) {
+  return apiRequest<{
+    ok: boolean;
+    dn: string;
+    name: string;
+    samAccountName: string;
+    groupScope: string;
+    groupType: string;
+    parentDn: string;
+  }>('/ad/group', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function fetchAdUserDetails(dn: string) {
   return apiRequest<AdUserDetails>(`/ad/user/details?dn=${encodeURIComponent(dn)}`);
 }

@@ -201,6 +201,15 @@ class MoveUserPayload(BaseModel):
     targetOuDn: str = Field(..., min_length=3, max_length=512)
 
 
+class CreateGroupPayload(BaseModel):
+    parentDn: str = Field(default="", max_length=512)
+    name: str = Field(..., min_length=1, max_length=64)
+    samAccountName: str = Field(default="", max_length=64)
+    groupScope: str = Field(default="Global", max_length=20)
+    groupType: str = Field(default="Security", max_length=20)
+    description: str = Field(default="", max_length=256)
+
+
 class AdViewPreferencesPayload(BaseModel):
     hideSystemUsersAndGroups: bool = True
 
@@ -337,6 +346,71 @@ def list_ad_groups() -> list[dict[str, Any]]:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro interno ao consultar grupos do Active Directory: {exc}",
+        ) from exc
+
+
+@router.post("/group")
+def create_ad_group(
+    payload: CreateGroupPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Cria um grupo real (Security ou Distribution) no Samba 4 AD DC."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_parent = payload.parentDn.strip()
+        lower_parent = clean_parent.lower()
+        if (
+            lower_parent.startswith("ou=domain controllers,")
+            or lower_parent.startswith("cn=builtin,")
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Não é permitido criar grupos em contêineres críticos do sistema.",
+            )
+
+        res = _call_authd(
+            {
+                "action": "create_ad_group",
+                "parentDn": clean_parent,
+                "name": payload.name.strip(),
+                "samAccountName": payload.samAccountName.strip(),
+                "groupScope": payload.groupScope.strip(),
+                "groupType": payload.groupType.strip(),
+                "description": payload.description.strip(),
+            },
+            timeout_sec=25.0,
+        )
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=str(
+                    res.get("error")
+                    or res.get("detail")
+                    or "Não foi possível criar o grupo no Active Directory."
+                ),
+            )
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="create_group",
+            target=str(res.get("dn") or payload.name),
+            result="success",
+            source_ip=client_ip,
+        )
+        return res
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em POST /api/ad/group")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao criar grupo: {exc}",
         ) from exc
 
 

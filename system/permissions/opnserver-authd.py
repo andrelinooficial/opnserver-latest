@@ -2143,6 +2143,16 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
     if action == "list_ad_groups":
         return _list_ad_groups(), None
 
+    if action == "create_ad_group":
+        return _create_ad_group(
+            raw_parent_dn=str(req.get("parentDn", "")),
+            name=str(req.get("name", "")),
+            sam_account_name=str(req.get("samAccountName", "")),
+            group_scope=str(req.get("groupScope", "Global")),
+            group_type=str(req.get("groupType", "Security")),
+            description=str(req.get("description", "")),
+        ), None
+
     if action == "create_ad_user":
         return _create_ad_user(
             raw_parent_dn=str(req.get("parentDn", "")),
@@ -4424,6 +4434,170 @@ def _list_ad_groups() -> dict[str, object]:
             groups.append({"dn": dn, "name": name, "samAccountName": sam, "description": desc})
         groups.sort(key=lambda g: g["name"].lower())
         return {"ok": True, "groups": groups}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _create_ad_group(
+    *,
+    raw_parent_dn: str,
+    name: str,
+    sam_account_name: str,
+    group_scope: str,
+    group_type: str,
+    description: str = "",
+) -> dict[str, object]:
+    """Cria um grupo real (Security ou Distribution) no Samba 4 AD DC."""
+    try:
+        _, _, base_dn = _get_ad_domain_info()
+        clean_parent = raw_parent_dn.strip()
+        if not clean_parent or clean_parent == "domain-root":
+            target_parent = f"CN=Users,{base_dn}"
+        else:
+            is_valid_ou = clean_parent.upper().startswith("OU=")
+            is_users_container = clean_parent.lower() == f"cn=users,{base_dn.lower()}"
+            if (not is_valid_ou and not is_users_container) or not clean_parent.lower().endswith(f",{base_dn.lower()}"):
+                return {
+                    "ok": False,
+                    "error": "Grupos só podem ser criados em Unidades Organizacionais (OU) ou na pasta padrão Users.",
+                }
+            target_parent = clean_parent
+
+        if target_parent.lower() == f"ou=domain controllers,{base_dn.lower()}":
+            return {
+                "ok": False,
+                "error": "Não é permitido criar grupos dentro da OU crítica 'Domain Controllers'.",
+            }
+
+        parent_entries = _run_ldbsearch(
+            ["-b", target_parent, "-s", "base", "(|(objectClass=organizationalUnit)(objectClass=container))", "dn"]
+        )
+        if not parent_entries:
+            return {"ok": False, "error": "Unidade Organizacional ou contêiner Users de destino não encontrado."}
+
+        clean_name = name.strip()
+        if (
+            not clean_name
+            or len(clean_name) > 64
+            or clean_name.startswith("-")
+            or any(c in clean_name for c in ',=+<>;"/\\')
+            or any(ord(c) < 32 for c in clean_name)
+        ):
+            return {"ok": False, "error": "Nome do grupo inválido."}
+
+        clean_sam = (sam_account_name.strip() or clean_name).strip()
+        if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,63}$", clean_sam):
+            return {
+                "ok": False,
+                "error": "Nome do grupo (pré-Windows 2000) inválido. Use letras, números, espaços, '.', '_' ou '-'.",
+            }
+
+        reserved_groups = {
+            "domain admins",
+            "enterprise admins",
+            "schema admins",
+            "administrators",
+            "account operators",
+            "server operators",
+            "backup operators",
+            "print operators",
+            "replicator",
+            "guests",
+            "users",
+            "krbtgt",
+            "dnsadmins",
+            "dnsupdateproxy",
+            "domain users",
+            "domain guests",
+            "domain computers",
+            "domain controllers",
+        }
+        if clean_name.lower() in reserved_groups or clean_sam.lower() in reserved_groups:
+            return {
+                "ok": False,
+                "error": f"O nome '{clean_name}' é reservado pelo sistema e não pode ser utilizado.",
+            }
+
+        scope_norm_map = {
+            "global": "Global",
+            "domain": "Domain",
+            "domain local": "Domain",
+            "domainlocal": "Domain",
+            "universal": "Universal",
+        }
+        mapped_scope = scope_norm_map.get(group_scope.strip().lower())
+        if not mapped_scope:
+            return {"ok": False, "error": "Escopo de grupo inválido (use Global, Domain local ou Universal)."}
+
+        type_norm_map = {
+            "security": "Security",
+            "distribution": "Distribution",
+        }
+        mapped_type = type_norm_map.get(group_type.strip().lower())
+        if not mapped_type:
+            return {"ok": False, "error": "Tipo de grupo inválido (use Security ou Distribution)."}
+
+        dup_sam = _run_ldbsearch(["-b", base_dn, "-s", "sub", f"(sAMAccountName={clean_sam})", "dn"])
+        if dup_sam:
+            return {"ok": False, "error": f"Já existe um objeto com o nome pré-Windows 2000 '{clean_sam}' no domínio."}
+
+        dup_cn = _run_ldbsearch(["-b", target_parent, "-s", "one", f"(cn={clean_name})", "dn"])
+        if dup_cn:
+            return {"ok": False, "error": f"Já existe um grupo chamado '{clean_name}' neste local."}
+
+        samba_tool_bin = _resolve_samba_tool()
+        if not samba_tool_bin:
+            return {"ok": False, "error": "Binário 'samba-tool' não encontrado no servidor."}
+
+        suffix = f",{base_dn}"
+        relative_ou = (
+            target_parent[: -len(suffix)]
+            if target_parent.lower().endswith(suffix.lower())
+            else target_parent
+        )
+
+        cmd = [
+            samba_tool_bin,
+            "group",
+            "add",
+            clean_name,
+            f"--group-scope={mapped_scope}",
+            f"--group-type={mapped_type}",
+        ]
+        if relative_ou and relative_ou.lower() != "cn=users":
+            cmd.append(f"--groupou={relative_ou}")
+        clean_desc = description.strip()
+        if clean_desc:
+            cmd.append(f"--description={clean_desc}")
+
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+        if res.returncode != 0:
+            err_msg = (res.stderr or res.stdout or "").strip()
+            return {"ok": False, "error": err_msg or f"samba-tool group add falhou (código {res.returncode})."}
+
+        created_entries = _run_ldbsearch(
+            ["-b", target_parent, "-s", "one", f"(cn={clean_name})", "dn", "sAMAccountName"]
+        )
+        created_dn = (
+            (created_entries[0].get("dn") or [""])[0].strip()
+            if created_entries
+            else f"CN={clean_name},{target_parent}"
+        )
+
+        if created_entries and clean_sam != clean_name:
+            _run_ldbmodify(
+                f"{_ldif_attr('dn', created_dn)}\nchangetype: modify\nreplace: sAMAccountName\n{_ldif_attr('sAMAccountName', clean_sam)}\n"
+            )
+
+        return {
+            "ok": True,
+            "dn": created_dn,
+            "name": clean_name,
+            "samAccountName": clean_sam,
+            "groupScope": mapped_scope,
+            "groupType": mapped_type,
+            "parentDn": target_parent,
+        }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
