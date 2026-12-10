@@ -39,13 +39,16 @@ import {
   deleteAdOu,
   deleteAdUser,
   fetchAdObjects,
+  fetchAdOuDetails,
   fetchAdOverview,
   fetchAdUserDetails,
   moveAdComputer,
   setAdOuProtection,
+  updateAdOu,
   updateAdUser,
   type AdContainerNode,
   type AdDirectoryObject,
+  type AdOuDetails,
   type AdUserDetails,
   type AdObjectType,
 } from '../../services/adService';
@@ -585,6 +588,18 @@ export function ActiveDirectoryView() {
     accountDisabled: boolean;
     isLockedOut: boolean;
     unlockAccount: boolean;
+  } | null>(null);
+  const [ouPropsOpen, setOuPropsOpen] = useState<boolean>(false);
+  const [ouPropsLoading, setOuPropsLoading] = useState<boolean>(false);
+  const [ouPropsSaving, setOuPropsSaving] = useState<boolean>(false);
+  const [ouPropsError, setOuPropsError] = useState<string | null>(null);
+  const [ouPropsTargetDn, setOuPropsTargetDn] = useState<string>('');
+  const [ouPropsTitle, setOuPropsTitle] = useState<string>('');
+  const [ouPropsInitial, setOuPropsInitial] = useState<AdOuDetails | null>(null);
+  const [ouPropsForm, setOuPropsForm] = useState<{
+    name: string;
+    description: string;
+    isDomainControllers: boolean;
   } | null>(null);
 
   function isProtectedAdUser(dn: string, name: string): boolean {
@@ -1153,6 +1168,97 @@ export function ActiveDirectoryView() {
     }
   }
 
+  function applyOuDetailsToForm(details: AdOuDetails) {
+    setOuPropsInitial(details);
+    setOuPropsTargetDn(details.dn);
+    setOuPropsTitle(details.name);
+    setOuPropsForm({
+      name: details.name ?? '',
+      description: details.description ?? '',
+      isDomainControllers: Boolean(details.isDomainControllers),
+    });
+  }
+
+  async function openOuPropertiesDialog(dn: string, fallbackName?: string) {
+    setTreeContextMenu(null);
+    setOuPropsOpen(true);
+    setOuPropsTargetDn(dn);
+    setOuPropsTitle(fallbackName || dn.split(',')[0].replace(/^OU=/i, ''));
+    setOuPropsLoading(true);
+    setOuPropsSaving(false);
+    setOuPropsError(null);
+    setOuPropsForm(null);
+    try {
+      const details = await fetchAdOuDetails(dn);
+      applyOuDetailsToForm(details);
+    } catch (err) {
+      setOuPropsError(
+        err instanceof Error
+          ? err.message
+          : t('Could not load OU properties.', 'Não foi possível carregar as propriedades da OU.')
+      );
+    } finally {
+      setOuPropsLoading(false);
+    }
+  }
+
+  const isOuPropsDirty = Boolean(
+    ouPropsInitial &&
+      ouPropsForm &&
+      (ouPropsForm.name.trim() !== (ouPropsInitial.name ?? '').trim() ||
+        ouPropsForm.description.trim() !== (ouPropsInitial.description ?? '').trim())
+  );
+
+  async function saveOuProperties(closeAfter: boolean) {
+    if (!ouPropsForm || !ouPropsTargetDn || ouPropsSaving) return;
+    const trimmedName = ouPropsForm.name.trim();
+    if (!trimmedName) {
+      setOuPropsError(t('OU name is required.', 'Informe o nome da Unidade Organizacional.'));
+      return;
+    }
+    setOuPropsSaving(true);
+    setOuPropsError(null);
+    try {
+      const updated = await updateAdOu({
+        dn: ouPropsTargetDn,
+        name: trimmedName,
+        description: ouPropsForm.description.trim(),
+      });
+      const oldDn = updated.oldDn || ouPropsTargetDn;
+      const newDn = updated.newDn || updated.dn;
+      applyOuDetailsToForm(updated);
+
+      let nextSelectedNode = selectedNodeDn;
+      if (oldDn.toLowerCase() !== newDn.toLowerCase()) {
+        if (selectedNodeDn.toLowerCase() === oldDn.toLowerCase()) {
+          nextSelectedNode = newDn;
+          setSelectedNodeDn(newDn);
+        } else if (selectedNodeDn.toLowerCase().endsWith(`,${oldDn.toLowerCase()}`)) {
+          const prefix = selectedNodeDn.slice(0, selectedNodeDn.length - oldDn.length);
+          nextSelectedNode = `${prefix}${newDn}`;
+          setSelectedNodeDn(nextSelectedNode);
+        }
+        if (selectedObjectDn?.toLowerCase() === oldDn.toLowerCase()) {
+          setSelectedObjectDn(newDn);
+        }
+      }
+
+      await loadOverview();
+      await loadNodeObjects(nextSelectedNode);
+      if (closeAfter) {
+        setOuPropsOpen(false);
+      }
+    } catch (err) {
+      setOuPropsError(
+        err instanceof Error
+          ? err.message
+          : t('Could not save OU properties.', 'Não foi possível salvar as propriedades da OU.')
+      );
+    } finally {
+      setOuPropsSaving(false);
+    }
+  }
+
   function flattenMovableOus(list: AdContainerNode[], depth = 0): Array<{ dn: string; name: string; label: string; depth: number }> {
     const result: Array<{ dn: string; name: string; label: string; depth: number }> = [];
     for (const node of list) {
@@ -1411,10 +1517,24 @@ export function ActiveDirectoryView() {
           icon={<Document20Regular style={{ color: '#2563EB' }} />}
           title={t('Properties', 'Propriedades')}
           aria-label={t('Properties', 'Propriedades')}
-          disabled={!selectedObject || selectedObject.type !== 'Usuário'}
+          disabled={
+            !(
+              selectedObject?.type === 'Usuário' ||
+              selectedObject?.type === 'Unidade Organizacional' ||
+              (!selectedObject && isDeletableOuDn(selectedNodeDn))
+            )
+          }
           onClick={() => {
             if (selectedObject?.type === 'Usuário') {
               void openUserPropertiesDialog(selectedObject.dn, selectedObject.name);
+              return;
+            }
+            if (selectedObject?.type === 'Unidade Organizacional') {
+              void openOuPropertiesDialog(selectedObject.dn, selectedObject.name);
+              return;
+            }
+            if (isDeletableOuDn(selectedNodeDn)) {
+              void openOuPropertiesDialog(selectedNodeDn);
             }
           }}
         />
@@ -1991,6 +2111,14 @@ export function ActiveDirectoryView() {
                   onClick={() => openDeleteOuDialog(treeContextMenu.dn)}
                 >
                   {t('Delete Organizational Unit...', 'Excluir Unidade Organizacional...')}
+                </button>
+                <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 0' }} />
+                <button
+                  type="button"
+                  className={styles.contextMenuItem}
+                  onClick={() => void openOuPropertiesDialog(treeContextMenu.dn)}
+                >
+                  {t('Properties', 'Propriedades')}
                 </button>
               </>
             )}
@@ -3235,6 +3363,218 @@ export function ActiveDirectoryView() {
                 }}
               >
                 {userPropsSaving ? t('Applying...', 'Aplicando...') : t('Apply', 'Aplicar')}
+              </button>
+            </div>
+          </div>
+        </div>
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow
+        open={ouPropsOpen}
+        width="410px"
+        onClose={() => {
+          if (!ouPropsSaving) setOuPropsOpen(false);
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+          <div
+            data-mmc-titlebar="true"
+            style={{
+              height: '30px',
+              backgroundColor: '#FFFFFF',
+              padding: '0 8px 0 12px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              fontSize: '12px',
+              color: '#111827',
+              cursor: 'move',
+              userSelect: 'none',
+            }}
+          >
+            <span>
+              {t('Properties of', 'Propriedades de')} {ouPropsTitle}
+            </span>
+            <button
+              type="button"
+              disabled={ouPropsSaving}
+              onClick={() => setOuPropsOpen(false)}
+              aria-label={t('Close', 'Fechar')}
+              style={{
+                width: '28px',
+                height: '24px',
+                border: 'none',
+                backgroundColor: 'transparent',
+                cursor: ouPropsSaving ? 'default' : 'pointer',
+                fontSize: '15px',
+                lineHeight: 1,
+                color: '#374151',
+              }}
+            >
+              ×
+            </button>
+          </div>
+
+          <div style={{ padding: '8px 12px 12px', backgroundColor: '#F0F0F0', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '2px', borderBottom: '1px solid #D1D5DB', paddingLeft: '2px' }}>
+              <button
+                type="button"
+                style={{
+                  padding: '4px 12px',
+                  fontSize: '12px',
+                  border: '1px solid #D1D5DB',
+                  borderBottom: '1px solid #FFFFFF',
+                  backgroundColor: '#FFFFFF',
+                  color: '#111827',
+                  marginBottom: '-1px',
+                  cursor: 'default',
+                }}
+              >
+                {t('General', 'Geral')}
+              </button>
+            </div>
+
+            <div
+              style={{
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #D1D5DB',
+                borderTop: 'none',
+                marginTop: '-8px',
+                padding: '14px 16px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '10px',
+                fontSize: '12px',
+                color: '#111827',
+              }}
+            >
+              {ouPropsLoading ? (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '12px 0' }}>
+                  <Spinner size="tiny" />
+                  <span>{t('Loading OU properties...', 'Carregando propriedades da OU...')}</span>
+                </div>
+              ) : ouPropsForm ? (
+                <>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px', paddingBottom: '4px' }}>
+                    <div style={{ transform: 'scale(1.6)', transformOrigin: 'center', width: '24px', height: '24px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                      <MmcFolderIcon isOu />
+                    </div>
+                    <span style={{ fontSize: '13px', fontWeight: 500, color: '#111827' }}>
+                      {ouPropsForm.name || ouPropsTitle}
+                    </span>
+                  </div>
+
+                  <div style={{ height: '1px', backgroundColor: '#D1D5DB' }} />
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '90px minmax(0, 1fr)', alignItems: 'center', gap: '8px' }}>
+                    <label htmlFor="opn-ou-prop-name">{t('Name:', 'Nome:')}</label>
+                    <input
+                      id="opn-ou-prop-name"
+                      type="text"
+                      maxLength={64}
+                      disabled={ouPropsSaving || ouPropsForm.isDomainControllers}
+                      value={ouPropsForm.name}
+                      onChange={(e) => setOuPropsForm((p) => (p ? { ...p, name: e.target.value } : p))}
+                      style={{
+                        width: '100%',
+                        minWidth: 0,
+                        boxSizing: 'border-box',
+                        height: '22px',
+                        padding: '0 6px',
+                        border: '1px solid #9CA3AF',
+                        backgroundColor: ouPropsForm.isDomainControllers ? '#F3F4F6' : '#FFFFFF',
+                        fontSize: '12px',
+                      }}
+                    />
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '90px minmax(0, 1fr)', alignItems: 'center', gap: '8px' }}>
+                    <label htmlFor="opn-ou-prop-desc">{t('Description:', 'Descrição:')}</label>
+                    <input
+                      id="opn-ou-prop-desc"
+                      type="text"
+                      maxLength={256}
+                      disabled={ouPropsSaving}
+                      value={ouPropsForm.description}
+                      onChange={(e) => setOuPropsForm((p) => (p ? { ...p, description: e.target.value } : p))}
+                      style={{
+                        width: '100%',
+                        minWidth: 0,
+                        boxSizing: 'border-box',
+                        height: '22px',
+                        padding: '0 6px',
+                        border: '1px solid #9CA3AF',
+                        fontSize: '12px',
+                      }}
+                    />
+                  </div>
+
+                  {ouPropsForm.isDomainControllers && (
+                    <div style={{ fontSize: '11.5px', color: '#4B5563', paddingTop: '2px' }}>
+                      {t(
+                        'The Domain Controllers OU cannot be renamed.',
+                        'A Unidade Organizacional Domain Controllers não pode ser renomeada.'
+                      )}
+                    </div>
+                  )}
+                </>
+              ) : null}
+
+              {ouPropsError && (
+                <MessageBar intent="error">
+                  <MessageBarBody>{ouPropsError}</MessageBarBody>
+                </MessageBar>
+              )}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '2px' }}>
+              <button
+                type="button"
+                disabled={ouPropsLoading || ouPropsSaving || !ouPropsForm}
+                onClick={() => void saveOuProperties(true)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: '1px solid #0078D4',
+                  color: '#111827',
+                  cursor: ouPropsLoading || ouPropsSaving ? 'default' : 'pointer',
+                }}
+              >
+                {t('OK', 'OK')}
+              </button>
+              <button
+                type="button"
+                disabled={ouPropsSaving}
+                onClick={() => setOuPropsOpen(false)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: '1px solid #ADADAD',
+                  color: '#111827',
+                  cursor: ouPropsSaving ? 'default' : 'pointer',
+                }}
+              >
+                {t('Cancel', 'Cancelar')}
+              </button>
+              <button
+                type="button"
+                disabled={ouPropsLoading || ouPropsSaving || !isOuPropsDirty}
+                onClick={() => void saveOuProperties(false)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: isOuPropsDirty && !ouPropsSaving ? '1px solid #ADADAD' : '1px solid #CCCCCC',
+                  color: isOuPropsDirty && !ouPropsSaving ? '#111827' : '#9CA3AF',
+                  cursor: isOuPropsDirty && !ouPropsSaving ? 'pointer' : 'default',
+                }}
+              >
+                {ouPropsSaving ? t('Applying...', 'Aplicando...') : t('Apply', 'Aplicar')}
               </button>
             </div>
           </div>

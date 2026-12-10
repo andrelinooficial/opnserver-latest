@@ -148,6 +148,12 @@ class UpdateUserPayload(BaseModel):
     unlockAccount: bool = False
 
 
+class UpdateOuPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+    name: str = Field(..., min_length=1, max_length=64)
+    description: str = Field(default="", max_length=256)
+
+
 class CreateUserPayload(BaseModel):
     parentDn: str = Field(default="", max_length=512)
     firstName: str = Field(default="", max_length=64)
@@ -890,3 +896,127 @@ def update_ad_user_post(
 ) -> dict[str, Any]:
     """Atualiza propriedades de um usuário via POST."""
     return _execute_update_ad_user(payload, request, session, db)
+
+
+@router.get("/ou/details")
+def get_ad_ou_details(
+    dn: str = Query(..., min_length=3, max_length=512),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Retorna os atributos reais de uma Unidade Organizacional no Samba 4 AD DC."""
+    try:
+        res = _call_authd({"action": "get_ad_ou_details", "dn": dn}, timeout_sec=20.0)
+        if not res.get("ok"):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=str(res.get("error") or "Unidade Organizacional não encontrada."),
+            )
+        protected_set = _load_protected_ous(db)
+        norm_dn = str(res.get("dn") or dn).strip().lower()
+        res["protected"] = _is_domain_controllers_ou(norm_dn) or (norm_dn in protected_set)
+        return res
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em GET /api/ad/ou/details")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao consultar Unidade Organizacional: {exc}",
+        ) from exc
+
+
+def _execute_update_ad_ou(
+    payload: UpdateOuPayload,
+    request: Request,
+    session: dict[str, Any],
+    db: Session,
+) -> dict[str, Any]:
+    """Renomeia (apenas a OU clicada) e/ou atualiza descrição de uma OU real no Samba 4 AD DC."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_dn = payload.dn.strip()
+        res = _call_authd(
+            {
+                "action": "update_ad_ou",
+                "dn": clean_dn,
+                "name": payload.name.strip(),
+                "description": payload.description.strip(),
+            },
+            timeout_sec=25.0,
+        )
+        if not res.get("ok"):
+            err_detail = str(
+                res.get("error")
+                or res.get("detail")
+                or "Não foi possível atualizar a Unidade Organizacional."
+            )
+            err_status = (
+                status.HTTP_403_FORBIDDEN
+                if "domain controllers" in err_detail.lower() or "não é permitido" in err_detail.lower()
+                else status.HTTP_400_BAD_REQUEST
+            )
+            raise HTTPException(status_code=err_status, detail=err_detail)
+
+        old_dn = str(res.get("oldDn") or clean_dn).strip()
+        new_dn = str(res.get("newDn") or old_dn).strip()
+        if old_dn.lower() != new_dn.lower():
+            protected_set = _load_protected_ous(db)
+            old_lower = old_dn.lower()
+            new_lower = new_dn.lower()
+            updated_protected: set[str] = set()
+            changed = False
+            for item in protected_set:
+                if item == old_lower:
+                    updated_protected.add(new_lower)
+                    changed = True
+                elif item.endswith(f",{old_lower}"):
+                    prefix = item[: -len(old_lower)]
+                    updated_protected.add(f"{prefix}{new_lower}")
+                    changed = True
+                else:
+                    updated_protected.add(item)
+            if changed:
+                _save_protected_ous(db, updated_protected)
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="update_ou",
+            target=f"{old_dn} -> {new_dn}" if old_dn.lower() != new_dn.lower() else new_dn,
+            result="success",
+            source_ip=client_ip,
+        )
+        return res
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado ao atualizar OU")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao atualizar Unidade Organizacional: {exc}",
+        ) from exc
+
+
+@router.put("/ou")
+def update_ad_ou(
+    payload: UpdateOuPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Atualiza nome/descrição de uma Unidade Organizacional no Samba 4 AD DC."""
+    return _execute_update_ad_ou(payload, request, session, db)
+
+
+@router.post("/ou/update")
+def update_ad_ou_post(
+    payload: UpdateOuPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Atualiza nome/descrição de uma Unidade Organizacional via POST."""
+    return _execute_update_ad_ou(payload, request, session, db)

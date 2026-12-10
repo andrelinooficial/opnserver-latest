@@ -195,3 +195,25 @@ export function updateAdUser(payload: UpdateAdUserPayload) {
     body: JSON.stringify(payload),
   });
 }
+
+export interface AdOuDetails {
+  ok: boolean;
+  dn: string;
+  name: string;
+  description: string;
+  isDomainControllers: boolean;
+  protected?: boolean;
+  oldDn?: string;
+  newDn?: string;
+}
+
+export function fetchAdOuDetails(dn: string) {
+  return apiRequest<AdOuDetails>(`/ad/ou/details?dn=${encodeURIComponent(dn)}`);
+}
+
+export function updateAdOu(payload: { dn: string; name: string; description: string }) {
+  return apiRequest<AdOuDetails>('/ad/ou/update', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
