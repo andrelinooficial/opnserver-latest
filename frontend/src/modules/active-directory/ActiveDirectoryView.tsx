@@ -37,6 +37,7 @@ import {
   createAdOu,
   createAdUser,
   deleteAdComputer,
+  deleteAdGroup,
   deleteAdOu,
   deleteAdUser,
   fetchAdGroups,
@@ -661,6 +662,54 @@ export function ActiveDirectoryView() {
   } | null>(null);
   const [deleteUserSubmitting, setDeleteUserSubmitting] = useState<boolean>(false);
   const [deleteUserError, setDeleteUserError] = useState<string | null>(null);
+  const [deleteGroupTarget, setDeleteGroupTarget] = useState<{
+    dn: string;
+    name: string;
+    isProtectedGroup: boolean;
+  } | null>(null);
+  const [deleteGroupSubmitting, setDeleteGroupSubmitting] = useState<boolean>(false);
+  const [deleteGroupError, setDeleteGroupError] = useState<string | null>(null);
+
+  function isProtectedAdGroup(dn: string, name: string): boolean {
+    const lowerDn = dn.trim().toLowerCase();
+    const lowerName = name.trim().toLowerCase();
+    const reserved = new Set([
+      'domain admins',
+      'enterprise admins',
+      'schema admins',
+      'administrators',
+      'account operators',
+      'server operators',
+      'backup operators',
+      'print operators',
+      'replicator',
+      'guests',
+      'users',
+      'krbtgt',
+      'dnsadmins',
+      'dnsupdateproxy',
+      'domain users',
+      'domain guests',
+      'domain computers',
+      'domain controllers',
+      'cert publishers',
+      'ras and ias servers',
+      'group policy creator owners',
+      'read-only domain controllers',
+      'enterprise read-only domain controllers',
+      'allowed rodc password replication group',
+      'denied rodc password replication group',
+      'cloneable domain controllers',
+      'protected users',
+      'key admins',
+      'enterprise key admins',
+    ]);
+    return (
+      lowerDn.includes(',cn=builtin,') ||
+      lowerDn.includes(',ou=domain controllers,') ||
+      reserved.has(lowerName)
+    );
+  }
   const [userPropsOpen, setUserPropsOpen] = useState<boolean>(false);
   const [userPropsTab, setUserPropsTab] = useState<'general' | 'account' | 'profile' | 'memberOf'>('general');
   const [userPropsLoading, setUserPropsLoading] = useState<boolean>(false);
@@ -1378,6 +1427,30 @@ export function ActiveDirectoryView() {
       );
     } finally {
       setDeleteUserSubmitting(false);
+    }
+  }
+
+  async function handleConfirmDeleteGroup() {
+    if (!deleteGroupTarget || deleteGroupSubmitting || deleteGroupTarget.isProtectedGroup) return;
+    setDeleteGroupSubmitting(true);
+    setDeleteGroupError(null);
+    try {
+      await deleteAdGroup(deleteGroupTarget.dn);
+      const deletedDn = deleteGroupTarget.dn;
+      setDeleteGroupTarget(null);
+      if (selectedObjectDn?.toLowerCase() === deletedDn.toLowerCase()) {
+        setSelectedObjectDn(null);
+      }
+      await loadOverview();
+      await loadNodeObjects(selectedNodeDn);
+    } catch (err) {
+      setDeleteGroupError(
+        err instanceof Error
+          ? err.message
+          : t('Could not delete Group.', 'Não foi possível excluir o grupo.')
+      );
+    } finally {
+      setDeleteGroupSubmitting(false);
     }
   }
 
@@ -2223,6 +2296,7 @@ export function ActiveDirectoryView() {
               (selectedObject &&
                 (selectedObject.type === 'Computador' ||
                   selectedObject.type === 'Usuário' ||
+                  selectedObject.type === 'Grupo de Segurança' ||
                   (selectedObject.type === 'Unidade Organizacional' && isDeletableOuDn(selectedObject.dn)))) ||
               (!selectedObject && isDeletableOuDn(selectedNodeDn))
             )
@@ -2243,6 +2317,15 @@ export function ActiveDirectoryView() {
                 dn: selectedObject.dn,
                 name: selectedObject.name,
                 isProtectedAccount: isProtectedAdUser(selectedObject.dn, selectedObject.name),
+              });
+              return;
+            }
+            if (selectedObject?.type === 'Grupo de Segurança') {
+              setDeleteGroupError(null);
+              setDeleteGroupTarget({
+                dn: selectedObject.dn,
+                name: selectedObject.name,
+                isProtectedGroup: isProtectedAdGroup(selectedObject.dn, selectedObject.name),
               });
               return;
             }
@@ -2937,6 +3020,23 @@ export function ActiveDirectoryView() {
             flexDirection: 'column',
           }}
         >
+          <button
+            type="button"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              const target = groupContextMenu;
+              setGroupContextMenu(null);
+              setDeleteGroupError(null);
+              setDeleteGroupTarget({
+                dn: target.dn,
+                name: target.name,
+                isProtectedGroup: isProtectedAdGroup(target.dn, target.name),
+              });
+            }}
+          >
+            {t('Delete Group...', 'Excluir Grupo...')}
+          </button>
+          <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 0' }} />
           <button
             type="button"
             className={styles.contextMenuItem}
@@ -6765,6 +6865,142 @@ export function ActiveDirectoryView() {
             </div>
           </div>
         </div>
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow
+        open={deleteGroupTarget !== null}
+        width="420px"
+        onClose={() => {
+          if (!deleteGroupSubmitting) setDeleteGroupTarget(null);
+        }}
+      >
+        {deleteGroupTarget && (
+          <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+            <div
+              data-mmc-titlebar="true"
+              style={{
+                height: '30px',
+                backgroundColor: '#FFFFFF',
+                padding: '0 8px 0 12px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '12px',
+                color: '#111827',
+                cursor: 'move',
+                userSelect: 'none',
+              }}
+            >
+              <span>{t('Active Directory Users and Computers', 'Usuários e Computadores do Active Directory')}</span>
+              <button
+                type="button"
+                disabled={deleteGroupSubmitting}
+                onClick={() => setDeleteGroupTarget(null)}
+                aria-label={t('Close', 'Fechar')}
+                style={{
+                  width: '28px',
+                  height: '24px',
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  cursor: deleteGroupSubmitting ? 'default' : 'pointer',
+                  fontSize: '15px',
+                  lineHeight: 1,
+                  color: '#374151',
+                }}
+              >
+                ×
+              </button>
+            </div>
+
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', color: '#111827', lineHeight: 1.45 }}>
+                <div>
+                  {t(
+                    `Are you sure you want to delete the group "${deleteGroupTarget.name}"?`,
+                    `Tem certeza de que deseja excluir o grupo "${deleteGroupTarget.name}"?`
+                  )}
+                </div>
+                <div style={{ color: '#4B5563' }}>
+                  {t(
+                    'This action is irreversible and will permanently remove this group and its SID from Samba 4 AD DC. Any ACLs or permissions assigned to this group will stop working.',
+                    'Esta ação é irreversível e removerá definitivamente este grupo e seu SID do Samba 4 AD DC. Permissões e ACLs vinculadas a ele deixarão de funcionar.'
+                  )}
+                </div>
+              </div>
+
+              {deleteGroupTarget.isProtectedGroup && (
+                <div
+                  style={{
+                    border: '1px solid #D1D5DB',
+                    backgroundColor: '#FFFFFF',
+                    padding: '10px 12px',
+                    fontSize: '12px',
+                    color: '#374151',
+                  }}
+                >
+                  {t(
+                    'This built-in or system-critical domain group cannot be deleted.',
+                    'Este grupo interno ou crítico do domínio não pode ser excluído.'
+                  )}
+                </div>
+              )}
+
+              {deleteGroupError && (
+                <MessageBar intent="error" style={{ maxWidth: '100%' }}>
+                  <MessageBarBody style={{ whiteSpace: 'normal', wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
+                    {deleteGroupError}
+                  </MessageBarBody>
+                </MessageBar>
+              )}
+
+              <div style={{ height: '1px', backgroundColor: '#D1D5DB', marginTop: '4px' }} />
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={deleteGroupSubmitting || deleteGroupTarget.isProtectedGroup}
+                  onClick={() => void handleConfirmDeleteGroup()}
+                  style={{
+                    minWidth: '80px',
+                    height: '24px',
+                    fontSize: '12px',
+                    backgroundColor: '#E1E1E1',
+                    border:
+                      deleteGroupSubmitting || deleteGroupTarget.isProtectedGroup
+                        ? '1px solid #CCCCCC'
+                        : '1px solid #0078D4',
+                    color:
+                      deleteGroupSubmitting || deleteGroupTarget.isProtectedGroup
+                        ? '#9CA3AF'
+                        : '#111827',
+                    cursor:
+                      deleteGroupSubmitting || deleteGroupTarget.isProtectedGroup
+                        ? 'default'
+                        : 'pointer',
+                  }}
+                >
+                  {deleteGroupSubmitting ? t('Deleting...', 'Excluindo...') : t('Delete', 'Excluir')}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleteGroupSubmitting}
+                  onClick={() => setDeleteGroupTarget(null)}
+                  style={{
+                    minWidth: '80px',
+                    height: '24px',
+                    fontSize: '12px',
+                    backgroundColor: '#E1E1E1',
+                    border: '1px solid #ADADAD',
+                    color: '#111827',
+                    cursor: deleteGroupSubmitting ? 'default' : 'pointer',
+                  }}
+                >
+                  {t('Cancel', 'Cancelar')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </DraggableMmcWindow>
 
       <DraggableMmcWindow

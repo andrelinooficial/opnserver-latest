@@ -2162,6 +2162,9 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
     if action == "update_ad_group":
         return _update_ad_group(req), None
 
+    if action == "delete_ad_group":
+        return _delete_ad_group(str(req.get("dn", ""))), None
+
     if action == "create_ad_user":
         return _create_ad_user(
             raw_parent_dn=str(req.get("parentDn", "")),
@@ -4924,6 +4927,142 @@ def _update_ad_group(req: dict[str, object]) -> dict[str, object]:
                     return {"ok": False, "error": err_msg or f"Falha ao remover grupo de '{g_sam}'."}
 
         return _get_ad_group_details(clean_dn)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _delete_ad_group(raw_dn: str) -> dict[str, object]:
+    """Exclui um grupo real no Samba 4 AD DC (bloqueando grupos internos/críticos e grupos primários)."""
+    try:
+        _, _, base_dn = _get_ad_domain_info()
+        clean_dn = raw_dn.strip()
+        lower_dn = clean_dn.lower()
+
+        if not clean_dn or not lower_dn.endswith(f",{base_dn.lower()}"):
+            return {"ok": False, "error": "Distinguished Name do grupo fora do domínio."}
+
+        if f",cn=builtin,{base_dn.lower()}" in lower_dn or f",ou=domain controllers,{base_dn.lower()}" in lower_dn:
+            return {
+                "ok": False,
+                "error": "Não é permitido excluir grupos internos (Builtin) ou de Controladores de Domínio.",
+            }
+
+        entries = _run_ldbsearch(
+            [
+                "-b",
+                clean_dn,
+                "-s",
+                "base",
+                "(objectClass=group)",
+                "dn",
+                "cn",
+                "sAMAccountName",
+                "isCriticalSystemObject",
+                "primaryGroupToken",
+            ]
+        )
+        if not entries:
+            return {"ok": False, "error": "Grupo não encontrado no Samba 4 AD DC."}
+
+        entry = entries[0]
+        grp_cn = (entry.get("cn") or [""])[0].strip()
+        grp_sam = (entry.get("samaccountname") or [""])[0].strip()
+        is_critical = (entry.get("iscriticalsystemobject") or [""])[0].strip().upper() == "TRUE"
+        primary_token = (entry.get("primarygrouptoken") or [""])[0].strip()
+
+        protected_groups = {
+            "domain admins",
+            "enterprise admins",
+            "schema admins",
+            "administrators",
+            "account operators",
+            "server operators",
+            "backup operators",
+            "print operators",
+            "replicator",
+            "guests",
+            "users",
+            "krbtgt",
+            "dnsadmins",
+            "dnsupdateproxy",
+            "domain users",
+            "domain guests",
+            "domain computers",
+            "domain controllers",
+            "cert publishers",
+            "ras and ias servers",
+            "group policy creator owners",
+            "read-only domain controllers",
+            "enterprise read-only domain controllers",
+            "allowed rodc password replication group",
+            "denied rodc password replication group",
+            "cloneable domain controllers",
+            "protected users",
+            "key admins",
+            "enterprise key admins",
+        }
+        if (
+            is_critical
+            or grp_sam.lower() in protected_groups
+            or grp_cn.lower() in protected_groups
+        ):
+            return {
+                "ok": False,
+                "error": f"O grupo '{grp_cn or grp_sam}' é protegido pelo sistema e não pode ser excluído.",
+            }
+
+        if primary_token and primary_token.isdigit():
+            primary_holders = _run_ldbsearch(
+                ["-b", base_dn, "-s", "sub", f"(&(objectClass=user)(primaryGroupID={primary_token}))", "dn"]
+            )
+            if primary_holders:
+                return {
+                    "ok": False,
+                    "error": f"Não é permitido excluir o grupo '{grp_cn or grp_sam}' porque ele é o grupo primário de uma ou mais contas do domínio.",
+                }
+
+        samba_tool_bin = _resolve_samba_tool()
+        target_name = grp_sam or grp_cn
+        if samba_tool_bin and target_name:
+            res = subprocess.run(
+                [samba_tool_bin, "group", "delete", target_name],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if res.returncode == 0:
+                return {
+                    "ok": True,
+                    "deletedDn": clean_dn,
+                    "name": grp_cn or target_name,
+                    "samAccountName": grp_sam,
+                }
+            tool_err = (res.stderr or res.stdout or "").strip()
+        else:
+            tool_err = ""
+
+        ldbdel_bin = shutil.which("ldbdel") or "/usr/bin/ldbdel"
+        if not Path(ldbdel_bin).is_file():
+            return {"ok": False, "error": tool_err or "Falha ao excluir grupo: samba-tool/ldbdel indisponível."}
+
+        del_res = subprocess.run(
+            [ldbdel_bin, "-H", "/var/lib/samba/private/sam.ldb", clean_dn],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if del_res.returncode != 0:
+            err_msg = (del_res.stderr or del_res.stdout or "").strip()
+            return {"ok": False, "error": err_msg or tool_err or f"ldbdel falhou ao remover grupo (código {del_res.returncode})."}
+
+        return {
+            "ok": True,
+            "deletedDn": clean_dn,
+            "name": grp_cn or target_name,
+            "samAccountName": grp_sam,
+        }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 

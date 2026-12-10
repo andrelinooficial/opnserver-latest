@@ -219,6 +219,10 @@ class UpdateGroupPayload(BaseModel):
     memberOfDns: list[str] | None = None
 
 
+class DeleteGroupPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+
+
 class AdViewPreferencesPayload(BaseModel):
     hideSystemUsersAndGroups: bool = True
 
@@ -541,6 +545,106 @@ def update_ad_group_post(
 ) -> dict[str, Any]:
     """Atualiza propriedades e membros de um grupo via POST."""
     return _execute_update_ad_group(payload, request, session, db)
+
+
+def _execute_delete_ad_group(
+    payload: DeleteGroupPayload,
+    request: Request,
+    session: dict[str, Any],
+    db: Session,
+) -> dict[str, Any]:
+    """Executa exclusão segura de um grupo real no Samba 4 AD DC."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_dn = payload.dn.strip()
+        lower_dn = clean_dn.lower()
+
+        protected_prefixes = (
+            "cn=domain admins,",
+            "cn=enterprise admins,",
+            "cn=schema admins,",
+            "cn=domain users,",
+            "cn=domain computers,",
+            "cn=domain controllers,",
+            "cn=domain guests,",
+            "cn=administrators,",
+            "cn=dnsadmins,",
+            "cn=dnsupdateproxy,",
+        )
+        if (
+            lower_dn.startswith(protected_prefixes)
+            or ",cn=builtin," in lower_dn
+            or ",ou=domain controllers," in lower_dn
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Este grupo é protegido pelo Active Directory e não pode ser excluído.",
+            )
+
+        res = _call_authd({"action": "delete_ad_group", "dn": clean_dn}, timeout_sec=25.0)
+        if not res.get("ok"):
+            err_detail = str(
+                res.get("error")
+                or res.get("detail")
+                or "Não foi possível excluir o grupo no Active Directory."
+            )
+            err_status = (
+                status.HTTP_403_FORBIDDEN
+                if "protegid" in err_detail.lower()
+                or "não é permitido" in err_detail.lower()
+                or "grupo primário" in err_detail.lower()
+                else status.HTTP_400_BAD_REQUEST
+            )
+            raise HTTPException(status_code=err_status, detail=err_detail)
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="delete_group",
+            target=clean_dn,
+            result="success",
+            source_ip=client_ip,
+        )
+
+        return {
+            "ok": True,
+            "deletedDn": str(res.get("deletedDn") or clean_dn),
+            "name": str(res.get("name") or ""),
+            "samAccountName": str(res.get("samAccountName") or ""),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado ao excluir grupo")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao excluir grupo: {exc}",
+        ) from exc
+
+
+@router.delete("/group")
+def delete_ad_group(
+    payload: DeleteGroupPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Exclui um grupo real do Samba 4 AD DC."""
+    return _execute_delete_ad_group(payload, request, session, db)
+
+
+@router.post("/group/delete")
+def delete_ad_group_post(
+    payload: DeleteGroupPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Exclui um grupo via POST (compatível com proxies sem corpo em DELETE)."""
+    return _execute_delete_ad_group(payload, request, session, db)
 
 
 @router.get("/objects")

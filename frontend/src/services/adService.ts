@@ -320,6 +320,18 @@ export function updateAdGroup(payload: UpdateAdGroupPayload) {
   });
 }
 
+export function deleteAdGroup(dn: string) {
+  return apiRequest<{
+    ok: boolean;
+    deletedDn: string;
+    name?: string;
+    samAccountName?: string;
+  }>('/ad/group/delete', {
+    method: 'POST',
+    body: JSON.stringify({ dn }),
+  });
+}
+
 export function fetchAdUserDetails(dn: string) {
   return apiRequest<AdUserDetails>(`/ad/user/details?dn=${encodeURIComponent(dn)}`);
 }
