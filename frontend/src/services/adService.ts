@@ -131,6 +131,17 @@ export interface CreateAdUserPayload {
   cannotChangePassword: boolean;
   passwordNeverExpires: boolean;
   accountDisabled: boolean;
+  templateDn?: string;
+  office?: string;
+  description?: string;
+  profilePath?: string;
+  scriptPath?: string;
+  homeDirectory?: string;
+  homeDrive?: string;
+  logonHours?: boolean[];
+  accountExpiresNever?: boolean;
+  accountExpiresDate?: string;
+  memberOfDns?: string[];
 }
 
 export interface CreateAdUserResponse {

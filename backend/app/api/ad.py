@@ -218,6 +218,17 @@ class CreateUserPayload(BaseModel):
     cannotChangePassword: bool = False
     passwordNeverExpires: bool = False
     accountDisabled: bool = False
+    templateDn: str = Field(default="", max_length=512)
+    office: str = Field(default="", max_length=128)
+    description: str = Field(default="", max_length=256)
+    profilePath: str = Field(default="", max_length=260)
+    scriptPath: str = Field(default="", max_length=260)
+    homeDirectory: str = Field(default="", max_length=260)
+    homeDrive: str = Field(default="", max_length=4)
+    logonHours: list[bool] | None = Field(default=None, min_length=168, max_length=168)
+    accountExpiresNever: bool = True
+    accountExpiresDate: str = Field(default="", max_length=10)
+    memberOfDns: list[str] | None = None
 
 
 def _call_authd(payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str, Any]:
@@ -730,6 +741,21 @@ def create_ad_user(
     """Cria um usuário real no Samba 4 AD DC em uma OU ou na pasta padrão Users."""
     try:
         actor = _ensure_admin_user(session)
+        clean_tpl = payload.templateDn.strip()
+        if clean_tpl:
+            lower_tpl = clean_tpl.lower()
+            if (
+                lower_tpl.startswith("cn=administrator,")
+                or lower_tpl.startswith("cn=guest,")
+                or lower_tpl.startswith("cn=krbtgt,")
+                or ",cn=builtin," in lower_tpl
+                or ",ou=domain controllers," in lower_tpl
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Não é permitido copiar uma conta interna ou protegida como modelo.",
+                )
+
         res = _call_authd(
             {
                 "action": "create_ad_user",
@@ -745,6 +771,17 @@ def create_ad_user(
                 "cannotChangePassword": payload.cannotChangePassword,
                 "passwordNeverExpires": payload.passwordNeverExpires,
                 "accountDisabled": payload.accountDisabled,
+                "templateDn": clean_tpl,
+                "office": payload.office,
+                "description": payload.description,
+                "profilePath": payload.profilePath,
+                "scriptPath": payload.scriptPath,
+                "homeDirectory": payload.homeDirectory,
+                "homeDrive": payload.homeDrive,
+                "logonHours": payload.logonHours,
+                "accountExpiresNever": payload.accountExpiresNever,
+                "accountExpiresDate": payload.accountExpiresDate,
+                "memberOfDns": payload.memberOfDns,
             },
             timeout_sec=25.0,
         )
@@ -764,7 +801,7 @@ def create_ad_user(
         _record_audit_log(
             db,
             username=actor,
-            operation="create_user",
+            operation="copy_user" if clean_tpl else "create_user",
             target=str(res.get("dn") or payload.samAccountName),
             result="success",
             source_ip=client_ip,

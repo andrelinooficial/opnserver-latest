@@ -2157,6 +2157,17 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
             cannot_change_password=bool(req.get("cannotChangePassword", False)),
             password_never_expires=bool(req.get("passwordNeverExpires", False)),
             account_disabled=bool(req.get("accountDisabled", False)),
+            template_dn=str(req.get("templateDn", "")),
+            office=str(req.get("office", "")),
+            description=str(req.get("description", "")),
+            profile_path=str(req.get("profilePath", "")),
+            script_path=str(req.get("scriptPath", "")),
+            home_directory=str(req.get("homeDirectory", "")),
+            home_drive=str(req.get("homeDrive", "")),
+            logon_hours=req.get("logonHours") if isinstance(req.get("logonHours"), list) else None,
+            account_expires_never=bool(req.get("accountExpiresNever", True)),
+            account_expires_date=str(req.get("accountExpiresDate", "")),
+            member_of_dns=req.get("memberOfDns") if isinstance(req.get("memberOfDns"), list) else None,
         ), None
 
     return {"ok": False, "error": "Ação não suportada."}, None
@@ -2898,10 +2909,58 @@ def _create_ad_user(
     cannot_change_password: bool,
     password_never_expires: bool,
     account_disabled: bool,
+    template_dn: str = "",
+    office: str = "",
+    description: str = "",
+    profile_path: str = "",
+    script_path: str = "",
+    home_directory: str = "",
+    home_drive: str = "",
+    logon_hours: list[object] | None = None,
+    account_expires_never: bool = True,
+    account_expires_date: str = "",
+    member_of_dns: list[object] | None = None,
 ) -> dict[str, object]:
     """Cria um usuário real no Samba 4 AD DC em uma OU ou no contêiner padrão Users."""
     try:
         domain_name, _, base_dn = _get_ad_domain_info()
+        clean_template_dn = template_dn.strip()
+        if clean_template_dn:
+            lower_tpl = clean_template_dn.lower()
+            if (
+                not lower_tpl.endswith(f",{base_dn.lower()}")
+                or lower_tpl.startswith("cn=administrator,")
+                or lower_tpl.startswith("cn=guest,")
+                or lower_tpl.startswith("cn=krbtgt,")
+                or ",cn=builtin," in lower_tpl
+                or ",ou=domain controllers," in lower_tpl
+            ):
+                return {
+                    "ok": False,
+                    "error": "Não é permitido utilizar esta conta protegida como modelo de cópia.",
+                }
+            tpl_entries = _run_ldbsearch(
+                [
+                    "-b",
+                    clean_template_dn,
+                    "-s",
+                    "base",
+                    "(&(objectClass=user)(!(objectClass=computer)))",
+                    "dn",
+                    "sAMAccountName",
+                    "isCriticalSystemObject",
+                ]
+            )
+            if not tpl_entries:
+                return {"ok": False, "error": "Usuário modelo informado não foi encontrado no Samba 4 AD DC."}
+            tpl_entry = tpl_entries[0]
+            tpl_sam = (tpl_entry.get("samaccountname") or [""])[0].strip().lower()
+            tpl_critical = (tpl_entry.get("iscriticalsystemobject") or [""])[0].strip().upper() == "TRUE"
+            if tpl_critical or tpl_sam in {"administrator", "guest", "krbtgt"} or tpl_sam.startswith("dns-"):
+                return {
+                    "ok": False,
+                    "error": "Não é permitido utilizar esta conta crítica do sistema como modelo de cópia.",
+                }
         clean_parent = raw_parent_dn.strip()
         if not clean_parent or clean_parent == "domain-root":
             target_parent = f"CN=Users,{base_dn}"
@@ -2928,15 +2987,15 @@ def _create_ad_user(
             return {"ok": False, "error": "Unidade Organizacional ou contêiner Users de destino não encontrado."}
 
         sam = sam_account_name.strip()
-        if not re.match(r"^[a-zA-Z0-9._-]{1,20}$", sam):
+        if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,19}$", sam):
             return {
                 "ok": False,
-                "error": "O nome de logon (pré-Windows 2000) deve ter até 20 caracteres (letras, números, '.', '_' ou '-').",
+                "error": "O nome de logon (pré-Windows 2000) deve iniciar com letra ou número e ter até 20 caracteres ('.', '_' ou '-').",
             }
 
         logon = user_logon_name.strip() or sam
-        if any(ord(c) < 32 for c in logon) or "@" in logon or "/" in logon or "\\" in logon:
-            return {"ok": False, "error": "Nome de logon do usuário inválido."}
+        if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", logon):
+            return {"ok": False, "error": "Nome de logon do usuário inválido (use apenas letras, números, '.', '_' ou '-')."}
 
         if not password or "\x00" in password or "\n" in password or "\r" in password:
             return {"ok": False, "error": "Senha inválida."}
@@ -3101,6 +3160,98 @@ def _create_ad_user(
                     "ok": False,
                     "error": err_msg or f"Usuário criado, mas falhou ao desabilitar a conta (código {dis_res.returncode}).",
                 }
+
+        # Aplica atributos opcionais herdados de modelo (Copiar Usuário...)
+        extra_ldif_ops: list[str] = []
+
+        def _expand_tpl_username(val: str) -> str:
+            return re.sub(r"%username%", sam, val, flags=re.IGNORECASE)
+
+        def _has_unsafe_tpl_path(val: str) -> bool:
+            if any(ord(c) < 32 for c in val):
+                return True
+            if any(ch in val for ch in ('"', "<", ">", "|", "*", "?")):
+                return True
+            return any(p == ".." for p in re.split(r"[\\/]+", val))
+
+        clean_office = office.strip()
+        clean_desc = description.strip()
+        clean_profile = _expand_tpl_username(profile_path.strip())
+        clean_script = _expand_tpl_username(script_path.strip())
+        clean_home_dir = _expand_tpl_username(home_directory.strip())
+        clean_home_drive = home_drive.strip().upper() if clean_home_dir else ""
+
+        if clean_office:
+            extra_ldif_ops.append(f"replace: physicalDeliveryOfficeName\n{_ldif_attr('physicalDeliveryOfficeName', clean_office)}")
+        if clean_desc:
+            extra_ldif_ops.append(f"replace: description\n{_ldif_attr('description', clean_desc)}")
+        if clean_profile and not _has_unsafe_tpl_path(clean_profile) and re.match(r"^\\\\[^\\]+\\[^\\]+", clean_profile):
+            extra_ldif_ops.append(f"replace: profilePath\n{_ldif_attr('profilePath', clean_profile)}")
+        if (
+            clean_script
+            and not _has_unsafe_tpl_path(clean_script)
+            and not clean_script.startswith(("\\", "/"))
+            and ":" not in clean_script
+        ):
+            extra_ldif_ops.append(f"replace: scriptPath\n{_ldif_attr('scriptPath', clean_script)}")
+        if clean_home_dir and not _has_unsafe_tpl_path(clean_home_dir):
+            if clean_home_drive and re.match(r"^[D-Z]:$", clean_home_drive) and re.match(r"^\\\\[^\\]+\\[^\\]+", clean_home_dir):
+                extra_ldif_ops.append(f"replace: homeDrive\n{_ldif_attr('homeDrive', clean_home_drive)}")
+                extra_ldif_ops.append(f"replace: homeDirectory\n{_ldif_attr('homeDirectory', clean_home_dir)}")
+            elif not clean_home_drive and (re.match(r"^\\\\[^\\]+\\[^\\]+", clean_home_dir) or re.match(r"^[A-Za-z]:\\", clean_home_dir)):
+                extra_ldif_ops.append(f"replace: homeDirectory\n{_ldif_attr('homeDirectory', clean_home_dir)}")
+
+        if isinstance(logon_hours, list) and len(logon_hours) == 168:
+            lh_bools = [bool(x) for x in logon_hours]
+            if not all(lh_bools):
+                lh_bytes = _encode_logon_hours(lh_bools)
+                lh_b64 = base64.b64encode(lh_bytes).decode("ascii")
+                extra_ldif_ops.append(f"replace: logonHours\nlogonHours:: {lh_b64}")
+
+        clean_exp_date = account_expires_date.strip()
+        if not account_expires_never and re.match(r"^\d{4}-\d{2}-\d{2}$", clean_exp_date):
+            try:
+                parsed_day = datetime.strptime(clean_exp_date, "%Y-%m-%d")
+                local_tz = datetime.now().astimezone().tzinfo
+                end_of_day_utc = (
+                    (parsed_day + timedelta(days=1))
+                    .replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=local_tz)
+                    .astimezone(timezone.utc)
+                )
+                target_ft = int((end_of_day_utc.timestamp() + 11644473600) * 10_000_000)
+                extra_ldif_ops.append(f"replace: accountExpires\naccountExpires: {target_ft}")
+            except ValueError:
+                pass
+
+        if extra_ldif_ops:
+            extra_body = "\n-\n".join(extra_ldif_ops)
+            _run_ldbmodify(f"{_ldif_attr('dn', created_dn)}\nchangetype: modify\n{extra_body}\n")
+
+        if isinstance(member_of_dns, list) and member_of_dns:
+            seen_groups: set[str] = set()
+            for raw_g in member_of_dns:
+                g_dn = str(raw_g).strip()
+                if not g_dn or not g_dn.lower().endswith(f",{base_dn.lower()}"):
+                    continue
+                if g_dn.lower() in seen_groups:
+                    continue
+                seen_groups.add(g_dn.lower())
+                grp_sam = _resolve_group_sam_by_dn(g_dn)
+                if not grp_sam:
+                    continue
+                add_res = subprocess.run(
+                    [samba_tool_bin, "group", "addmembers", grp_sam, sam],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if add_res.returncode != 0:
+                    err_msg = (add_res.stderr or add_res.stdout or "").strip()
+                    return {
+                        "ok": False,
+                        "error": err_msg or f"Usuário criado, mas falhou ao adicionar ao grupo '{grp_sam}'.",
+                    }
 
         return {
             "ok": True,
@@ -3411,10 +3562,10 @@ def _update_ad_user(req: dict[str, object]) -> dict[str, object]:
         current_pwd_last_set = (entry.get("pwdlastset") or [""])[0].strip()
 
         new_sam = str(req.get("samAccountName", current_sam)).strip()
-        if not re.match(r"^[a-zA-Z0-9._-]{1,20}$", new_sam):
+        if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,19}$", new_sam):
             return {
                 "ok": False,
-                "error": "O nome de logon (pré-Windows 2000) deve ter até 20 caracteres (letras, números, '.', '_' ou '-').",
+                "error": "O nome de logon (pré-Windows 2000) deve iniciar com letra ou número e ter até 20 caracteres ('.', '_' ou '-').",
             }
 
         is_protected_sam = current_sam.lower() in {"administrator", "guest", "krbtgt"}
@@ -3425,8 +3576,8 @@ def _update_ad_user(req: dict[str, object]) -> dict[str, object]:
             }
 
         new_logon = str(req.get("userLogonName", "")).strip() or new_sam
-        if any(ord(c) < 32 for c in new_logon) or "@" in new_logon or "/" in new_logon or "\\" in new_logon:
-            return {"ok": False, "error": "Nome de logon do usuário inválido."}
+        if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$", new_logon):
+            return {"ok": False, "error": "Nome de logon do usuário inválido (use apenas letras, números, '.', '_' ou '-')."}
 
         upn_domain = current_upn.split("@", 1)[1] if "@" in current_upn else domain_name
         new_upn = f"{new_logon}@{upn_domain}"

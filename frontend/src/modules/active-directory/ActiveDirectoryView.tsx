@@ -443,6 +443,19 @@ function MmcGroupIcon() {
   );
 }
 
+function extractParentDn(dn: string): string {
+  for (let i = 0; i < dn.length; i += 1) {
+    if (dn[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (dn[i] === ',') {
+      return dn.slice(i + 1).trim();
+    }
+  }
+  return '';
+}
+
 function renderAdObjectIcon(type: AdObjectType) {
   if (type === 'Usuário') {
     return <MmcUserIcon />;
@@ -515,6 +528,21 @@ export function ActiveDirectoryView() {
   const [userCannotChangePwd, setUserCannotChangePwd] = useState<boolean>(false);
   const [userPwdNeverExpires, setUserPwdNeverExpires] = useState<boolean>(false);
   const [userAccountDisabled, setUserAccountDisabled] = useState<boolean>(false);
+  const [userCopyTemplate, setUserCopyTemplate] = useState<{
+    dn: string;
+    name: string;
+    samAccountName: string;
+    office: string;
+    description: string;
+    profilePath: string;
+    scriptPath: string;
+    homeDirectory: string;
+    homeDrive: string;
+    logonHours?: boolean[];
+    accountExpiresNever: boolean;
+    accountExpiresDate: string;
+    memberOfDns: string[];
+  } | null>(null);
   const [userSubmitting, setUserSubmitting] = useState<boolean>(false);
   const [userError, setUserError] = useState<string | null>(null);
   const [deleteOuTarget, setDeleteOuTarget] = useState<{
@@ -746,8 +774,69 @@ export function ActiveDirectoryView() {
     setUserCannotChangePwd(false);
     setUserPwdNeverExpires(false);
     setUserAccountDisabled(false);
+    setUserCopyTemplate(null);
     setUserError(null);
     setCreateDialog('user');
+  }
+
+  async function handleCopyUserFromTemplate(dn: string, name: string) {
+    setUserContextMenu(null);
+    if (isProtectedAdUser(dn, name)) return;
+    setError(null);
+    try {
+      const details = await fetchAdUserDetails(dn);
+      const parentDn = extractParentDn(dn) || resolveUserTargetDn();
+      const targetDn = resolveUserTargetDn(parentDn);
+      const nonPrimaryGroups = (details.memberOfGroups ?? [])
+        .filter((g) => !g.isPrimary)
+        .map((g) => g.dn);
+
+      setUserParentDn(targetDn);
+      setUserParentLabel(formatDnBreadcrumb(targetDn));
+      setUserStep(1);
+      setUserFirstName('');
+      setUserInitials('');
+      setUserLastName('');
+      setUserFullName('');
+      setUserFullNameTouched(false);
+      setUserLogonName('');
+      setUserSamName('');
+      setUserSamTouched(false);
+      setUserPassword('');
+      setUserConfirmPassword('');
+      const cannotChange = Boolean(details.cannotChangePassword);
+      const neverExp = Boolean(details.passwordNeverExpires);
+      setUserMustChangePwd(!cannotChange && !neverExp ? Boolean(details.mustChangePassword) : false);
+      setUserCannotChangePwd(cannotChange);
+      setUserPwdNeverExpires(neverExp);
+      setUserAccountDisabled(Boolean(details.accountDisabled));
+      setUserCopyTemplate({
+        dn,
+        name: details.displayName || details.cn || name,
+        samAccountName: details.samAccountName || '',
+        office: details.office ?? '',
+        description: details.description ?? '',
+        profilePath: details.profilePath ?? '',
+        scriptPath: details.scriptPath ?? '',
+        homeDirectory: details.homeDirectory ?? '',
+        homeDrive: details.homeDrive ?? '',
+        logonHours:
+          Array.isArray(details.logonHours) && details.logonHours.length === 168
+            ? details.logonHours.map(Boolean)
+            : undefined,
+        accountExpiresNever: details.accountExpiresNever !== false,
+        accountExpiresDate: details.accountExpiresDate ?? '',
+        memberOfDns: nonPrimaryGroups,
+      });
+      setUserError(null);
+      setCreateDialog('user');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : t('Could not load template user details.', 'Não foi possível carregar os dados do usuário modelo.')
+      );
+    }
   }
 
   async function handleCreateUserSubmit() {
@@ -764,6 +853,11 @@ export function ActiveDirectoryView() {
     setUserError(null);
     try {
       const sam = (userSamName.trim() || userLogonName.trim()).slice(0, 20);
+      const replaceTemplateSam = (val: string) => {
+        if (!val || !userCopyTemplate?.samAccountName) return val;
+        const escaped = userCopyTemplate.samAccountName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return val.replace(new RegExp(escaped, 'gi'), sam);
+      };
       await createAdUser({
         parentDn: userParentDn,
         firstName: userFirstName.trim(),
@@ -777,7 +871,23 @@ export function ActiveDirectoryView() {
         cannotChangePassword: userCannotChangePwd,
         passwordNeverExpires: userPwdNeverExpires,
         accountDisabled: userAccountDisabled,
+        ...(userCopyTemplate
+          ? {
+              templateDn: userCopyTemplate.dn,
+              office: userCopyTemplate.office,
+              description: userCopyTemplate.description,
+              profilePath: replaceTemplateSam(userCopyTemplate.profilePath),
+              scriptPath: userCopyTemplate.scriptPath,
+              homeDirectory: replaceTemplateSam(userCopyTemplate.homeDirectory),
+              homeDrive: userCopyTemplate.homeDrive,
+              logonHours: userCopyTemplate.logonHours,
+              accountExpiresNever: userCopyTemplate.accountExpiresNever,
+              accountExpiresDate: userCopyTemplate.accountExpiresDate,
+              memberOfDns: userCopyTemplate.memberOfDns,
+            }
+          : {}),
       });
+      setUserCopyTemplate(null);
       setCreateDialog(null);
       setSelectedNodeDn(userParentDn);
       await loadOverview();
@@ -1086,7 +1196,7 @@ export function ActiveDirectoryView() {
     try {
       await deleteAdOu(deleteOuTarget.dn, true);
       const deletedDn = deleteOuTarget.dn;
-      const parentDn = deletedDn.includes(',') ? deletedDn.split(',', 2)[1] : 'domain-root';
+      const parentDn = extractParentDn(deletedDn) || 'domain-root';
       setDeleteOuTarget(null);
       setSelectedObjectDn(null);
       if (selectedNodeDn.toLowerCase() === deletedDn.toLowerCase()) {
@@ -1587,7 +1697,7 @@ export function ActiveDirectoryView() {
   ) {
     if (!isMovableTargetDn(targetOuDn, kind)) return;
     if (kind === 'user' && isProtectedAdUser(dn, name)) return;
-    const currentParent = dn.includes(',') ? dn.split(',', 2)[1] : '';
+    const currentParent = extractParentDn(dn);
     if (currentParent.toLowerCase() === targetOuDn.toLowerCase()) return;
     setMoveError(null);
     setMoveConfirmTarget({
@@ -2651,6 +2761,14 @@ export function ActiveDirectoryView() {
             }}
           >
             {t('Move...', 'Mover para Unidade Organizacional...')}
+          </button>
+          <button
+            type="button"
+            className={styles.contextMenuItem}
+            disabled={isProtectedAdUser(userContextMenu.dn, userContextMenu.name)}
+            onClick={() => void handleCopyUserFromTemplate(userContextMenu.dn, userContextMenu.name)}
+          >
+            {t('Copy...', 'Copiar...')}
           </button>
           <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 0' }} />
           <button
@@ -5007,7 +5125,11 @@ export function ActiveDirectoryView() {
                   userSelect: 'none',
                 }}
               >
-                <span>{t('New Object - User', 'Novo Objeto - Usuário')}</span>
+                <span>
+                  {userCopyTemplate
+                    ? t('Copy Object - User', 'Copiar Objeto - Usuário')
+                    : t('New Object - User', 'Novo Objeto - Usuário')}
+                </span>
                 <button
                   type="button"
                   disabled={userSubmitting}
@@ -5045,6 +5167,24 @@ export function ActiveDirectoryView() {
                 </div>
 
                 <div style={{ height: '1px', backgroundColor: '#D1D5DB' }} />
+
+                {userCopyTemplate && (
+                  <div
+                    style={{
+                      backgroundColor: '#F3F4F6',
+                      border: '1px solid #D1D5DB',
+                      padding: '6px 10px',
+                      fontSize: '11.5px',
+                      color: '#374151',
+                      lineHeight: 1.4,
+                    }}
+                  >
+                    {t(
+                      `Template: ${userCopyTemplate.name} (${userCopyTemplate.memberOfDns.length} group(s), logon hours, profile & account options inherited).`,
+                      `Modelo: ${userCopyTemplate.name} (${userCopyTemplate.memberOfDns.length} grupo(s), horário de logon, perfil e opções de conta herdados).`
+                    )}
+                  </div>
+                )}
 
                 {userStep === 1 ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '12px', color: '#111827' }}>
