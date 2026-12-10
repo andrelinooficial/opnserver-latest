@@ -413,9 +413,9 @@ function MmcComputerIcon() {
   );
 }
 
-function MmcUserIcon() {
+function MmcUserIcon({ size = 16 }: { size?: number }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+    <svg width={size} height={size} viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
       <circle cx="8" cy="5.2" r="2.7" fill="#93C5FD" stroke="#1D4ED8" strokeWidth="1" />
       <path d="M3 13.5c.4-2.8 2.4-4.2 5-4.2s4.6 1.4 5 4.2z" fill="#60A5FA" stroke="#1D4ED8" strokeWidth="1" />
     </svg>
@@ -2650,455 +2650,6 @@ export function ActiveDirectoryView() {
       </DraggableMmcWindow>
 
       <DraggableMmcWindow
-        open={userPropsOpen}
-        width="430px"
-        onClose={() => {
-          if (!userPropsSaving) setUserPropsOpen(false);
-        }}
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
-          <div
-            data-mmc-titlebar="true"
-            style={{
-              height: '30px',
-              backgroundColor: '#FFFFFF',
-              padding: '0 8px 0 12px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              fontSize: '12px',
-              color: '#111827',
-              cursor: 'move',
-              userSelect: 'none',
-            }}
-          >
-            <span>
-              {t('Properties of', 'Propriedades de')} {userPropsTitle}
-            </span>
-            <button
-              type="button"
-              disabled={userPropsSaving}
-              onClick={() => setUserPropsOpen(false)}
-              aria-label={t('Close', 'Fechar')}
-              style={{
-                width: '28px',
-                height: '24px',
-                border: 'none',
-                backgroundColor: 'transparent',
-                cursor: userPropsSaving ? 'default' : 'pointer',
-                fontSize: '15px',
-                lineHeight: 1,
-                color: '#374151',
-              }}
-            >
-              ×
-            </button>
-          </div>
-
-          <div style={{ padding: '8px 12px 12px', backgroundColor: '#F0F0F0', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-            {/* Abas estilo Windows Server ADUC */}
-            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '2px', borderBottom: '1px solid #D1D5DB', paddingLeft: '2px' }}>
-              <button
-                type="button"
-                onClick={() => setUserPropsTab('general')}
-                style={{
-                  padding: '4px 12px',
-                  fontSize: '12px',
-                  border: '1px solid #D1D5DB',
-                  borderBottom: userPropsTab === 'general' ? '1px solid #FFFFFF' : '1px solid #D1D5DB',
-                  backgroundColor: userPropsTab === 'general' ? '#FFFFFF' : '#E5E7EB',
-                  color: '#111827',
-                  marginBottom: '-1px',
-                  cursor: 'pointer',
-                }}
-              >
-                {t('General', 'Geral')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setUserPropsTab('account')}
-                style={{
-                  padding: '4px 12px',
-                  fontSize: '12px',
-                  border: '1px solid #D1D5DB',
-                  borderBottom: userPropsTab === 'account' ? '1px solid #FFFFFF' : '1px solid #D1D5DB',
-                  backgroundColor: userPropsTab === 'account' ? '#FFFFFF' : '#E5E7EB',
-                  color: '#111827',
-                  marginBottom: '-1px',
-                  cursor: 'pointer',
-                }}
-              >
-                {t('Account', 'Conta')}
-              </button>
-            </div>
-
-            <div
-              style={{
-                backgroundColor: '#FFFFFF',
-                border: '1px solid #D1D5DB',
-                borderTop: 'none',
-                marginTop: '-8px',
-                padding: '14px 16px',
-                minHeight: '340px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '10px',
-                fontSize: '12px',
-                color: '#111827',
-              }}
-            >
-              {userPropsLoading ? (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '12px 0' }}>
-                  <Spinner size="tiny" />
-                  <span>{t('Loading user properties...', 'Carregando propriedades do usuário...')}</span>
-                </div>
-              ) : userPropsForm ? (
-                userPropsTab === 'general' ? (
-                  <>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', paddingBottom: '6px' }}>
-                      <img
-                        src="/icons/Identity/user.svg"
-                        alt="Usuário"
-                        style={{ width: '32px', height: '32px', objectFit: 'contain' }}
-                      />
-                      <span style={{ fontSize: '13px', color: '#111827' }}>
-                        {userPropsForm.displayName || userPropsTitle}
-                      </span>
-                    </div>
-
-                    <div style={{ height: '1px', backgroundColor: '#D1D5DB' }} />
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr 48px 72px', alignItems: 'center', gap: '6px' }}>
-                      <label htmlFor="opn-prop-first">{t('First name:', 'Nome:')}</label>
-                      <input
-                        id="opn-prop-first"
-                        type="text"
-                        disabled={userPropsSaving}
-                        value={userPropsForm.firstName}
-                        onChange={(e) => setUserPropsForm((p) => (p ? { ...p, firstName: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
-                      />
-                      <label htmlFor="opn-prop-initials" style={{ textAlign: 'right' }}>{t('Initials:', 'Iniciais:')}</label>
-                      <input
-                        id="opn-prop-initials"
-                        type="text"
-                        maxLength={6}
-                        disabled={userPropsSaving}
-                        value={userPropsForm.initials}
-                        onChange={(e) => setUserPropsForm((p) => (p ? { ...p, initials: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
-                      />
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
-                      <label htmlFor="opn-prop-last">{t('Last name:', 'Sobrenome:')}</label>
-                      <input
-                        id="opn-prop-last"
-                        type="text"
-                        disabled={userPropsSaving}
-                        value={userPropsForm.lastName}
-                        onChange={(e) => setUserPropsForm((p) => (p ? { ...p, lastName: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
-                      />
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
-                      <label htmlFor="opn-prop-display">{t('Display name:', 'Nome para exibição:')}</label>
-                      <input
-                        id="opn-prop-display"
-                        type="text"
-                        disabled={userPropsSaving}
-                        value={userPropsForm.displayName}
-                        onChange={(e) => setUserPropsForm((p) => (p ? { ...p, displayName: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
-                      />
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
-                      <label htmlFor="opn-prop-desc">{t('Description:', 'Descrição:')}</label>
-                      <input
-                        id="opn-prop-desc"
-                        type="text"
-                        disabled={userPropsSaving}
-                        value={userPropsForm.description}
-                        onChange={(e) => setUserPropsForm((p) => (p ? { ...p, description: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
-                      />
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
-                      <label htmlFor="opn-prop-office">{t('Office:', 'Escritório:')}</label>
-                      <input
-                        id="opn-prop-office"
-                        type="text"
-                        disabled={userPropsSaving}
-                        value={userPropsForm.office}
-                        onChange={(e) => setUserPropsForm((p) => (p ? { ...p, office: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
-                      />
-                    </div>
-
-                    <div style={{ height: '1px', backgroundColor: '#D1D5DB', margin: '2px 0' }} />
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
-                      <label htmlFor="opn-prop-phone">{t('Telephone number:', 'Telefone:')}</label>
-                      <input
-                        id="opn-prop-phone"
-                        type="text"
-                        disabled={userPropsSaving}
-                        value={userPropsForm.telephone}
-                        onChange={(e) => setUserPropsForm((p) => (p ? { ...p, telephone: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
-                      />
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
-                      <label htmlFor="opn-prop-email">{t('E-mail:', 'Email:')}</label>
-                      <input
-                        id="opn-prop-email"
-                        type="text"
-                        disabled={userPropsSaving}
-                        value={userPropsForm.email}
-                        onChange={(e) => setUserPropsForm((p) => (p ? { ...p, email: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
-                      />
-                    </div>
-
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
-                      <label htmlFor="opn-prop-web">{t('Web page:', 'Página da Web:')}</label>
-                      <input
-                        id="opn-prop-web"
-                        type="text"
-                        disabled={userPropsSaving}
-                        value={userPropsForm.webPage}
-                        onChange={(e) => setUserPropsForm((p) => (p ? { ...p, webPage: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
-                      />
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                      <label htmlFor="opn-prop-upn">{t('User logon name:', 'Nome de logon do usuário:')}</label>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
-                        <input
-                          id="opn-prop-upn"
-                          type="text"
-                          disabled={userPropsSaving}
-                          value={userPropsForm.userLogonName}
-                          onChange={(e) => setUserPropsForm((p) => (p ? { ...p, userLogonName: e.target.value } : p))}
-                          style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
-                        />
-                        <input
-                          type="text"
-                          readOnly
-                          value={`@${userPropsForm.domainName}`}
-                          style={{
-                            height: '22px',
-                            padding: '0 6px',
-                            border: '1px solid #D1D5DB',
-                            backgroundColor: '#F3F4F6',
-                            color: '#4B5563',
-                            fontSize: '12px',
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                      <label htmlFor="opn-prop-sam">{t('User logon name (pre-Windows 2000):', 'Nome de logon do usuário (anterior ao Windows 2000):')}</label>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
-                        <input
-                          type="text"
-                          readOnly
-                          value={`${userPropsForm.netbiosName}\\`}
-                          style={{
-                            height: '22px',
-                            padding: '0 6px',
-                            border: '1px solid #D1D5DB',
-                            backgroundColor: '#F3F4F6',
-                            color: '#4B5563',
-                            fontSize: '12px',
-                          }}
-                        />
-                        <input
-                          id="opn-prop-sam"
-                          type="text"
-                          maxLength={20}
-                          disabled={
-                            userPropsSaving ||
-                            ['administrator', 'guest', 'krbtgt'].includes(
-                              (userPropsInitial?.samAccountName || '').toLowerCase()
-                            )
-                          }
-                          value={userPropsForm.samAccountName}
-                          onChange={(e) => setUserPropsForm((p) => (p ? { ...p, samAccountName: e.target.value } : p))}
-                          style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
-                        />
-                      </div>
-                    </div>
-
-                    <label style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px', cursor: 'pointer' }}>
-                      <input
-                        type="checkbox"
-                        disabled={userPropsSaving || !userPropsForm.isLockedOut}
-                        checked={userPropsForm.unlockAccount}
-                        onChange={(e) => setUserPropsForm((p) => (p ? { ...p, unlockAccount: e.target.checked } : p))}
-                      />
-                      <span style={{ color: userPropsForm.isLockedOut ? '#111827' : '#6B7280' }}>
-                        {t('Unlock account', 'Desbloquear conta')}
-                        {userPropsForm.isLockedOut ? ` (${t('Locked', 'Bloqueada')})` : ''}
-                      </span>
-                    </label>
-
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginTop: '4px' }}>
-                      <span>{t('Account options:', 'Opções de conta:')}</span>
-                      <div
-                        style={{
-                          border: '1px solid #9CA3AF',
-                          backgroundColor: '#FFFFFF',
-                          padding: '8px 10px',
-                          display: 'flex',
-                          flexDirection: 'column',
-                          gap: '7px',
-                        }}
-                      >
-                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-                          <input
-                            type="checkbox"
-                            disabled={userPropsSaving || userPropsForm.cannotChangePassword || userPropsForm.passwordNeverExpires}
-                            checked={userPropsForm.mustChangePassword}
-                            onChange={(e) =>
-                              setUserPropsForm((p) => (p ? { ...p, mustChangePassword: e.target.checked } : p))
-                            }
-                          />
-                          <span>{t('User must change password at next logon', 'O usuário deve alterar a senha no próximo logon')}</span>
-                        </label>
-
-                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-                          <input
-                            type="checkbox"
-                            disabled={userPropsSaving}
-                            checked={userPropsForm.cannotChangePassword}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setUserPropsForm((p) =>
-                                p
-                                  ? {
-                                      ...p,
-                                      cannotChangePassword: checked,
-                                      mustChangePassword: checked ? false : p.mustChangePassword,
-                                    }
-                                  : p
-                              );
-                            }}
-                          />
-                          <span>{t('User cannot change password', 'O usuário não pode alterar a senha')}</span>
-                        </label>
-
-                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-                          <input
-                            type="checkbox"
-                            disabled={userPropsSaving}
-                            checked={userPropsForm.passwordNeverExpires}
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              setUserPropsForm((p) =>
-                                p
-                                  ? {
-                                      ...p,
-                                      passwordNeverExpires: checked,
-                                      mustChangePassword: checked ? false : p.mustChangePassword,
-                                    }
-                                  : p
-                              );
-                            }}
-                          />
-                          <span>{t('Password never expires', 'A senha nunca expira')}</span>
-                        </label>
-
-                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
-                          <input
-                            type="checkbox"
-                            disabled={
-                              userPropsSaving ||
-                              (userPropsInitial?.samAccountName || '').toLowerCase() === 'administrator'
-                            }
-                            checked={userPropsForm.accountDisabled}
-                            onChange={(e) =>
-                              setUserPropsForm((p) => (p ? { ...p, accountDisabled: e.target.checked } : p))
-                            }
-                          />
-                          <span>{t('Account is disabled', 'A conta está desabilitada')}</span>
-                        </label>
-                      </div>
-                    </div>
-                  </>
-                )
-              ) : null}
-
-              {userPropsError && (
-                <MessageBar intent="error">
-                  <MessageBarBody>{userPropsError}</MessageBarBody>
-                </MessageBar>
-              )}
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', paddingTop: '2px' }}>
-              <button
-                type="button"
-                disabled={userPropsLoading || userPropsSaving || !userPropsForm}
-                onClick={() => void saveUserProperties(true)}
-                style={{
-                  minWidth: '76px',
-                  height: '24px',
-                  fontSize: '12px',
-                  backgroundColor: '#E1E1E1',
-                  border: '1px solid #0078D4',
-                  color: '#111827',
-                  cursor: userPropsLoading || userPropsSaving ? 'default' : 'pointer',
-                }}
-              >
-                {t('OK', 'OK')}
-              </button>
-              <button
-                type="button"
-                disabled={userPropsSaving}
-                onClick={() => setUserPropsOpen(false)}
-                style={{
-                  minWidth: '76px',
-                  height: '24px',
-                  fontSize: '12px',
-                  backgroundColor: '#E1E1E1',
-                  border: '1px solid #ADADAD',
-                  color: '#111827',
-                  cursor: userPropsSaving ? 'default' : 'pointer',
-                }}
-              >
-                {t('Cancel', 'Cancelar')}
-              </button>
-              <button
-                type="button"
-                disabled={userPropsLoading || userPropsSaving || !isUserPropsDirty}
-                onClick={() => void saveUserProperties(false)}
-                style={{
-                  minWidth: '76px',
-                  height: '24px',
-                  fontSize: '12px',
-                  backgroundColor: '#E1E1E1',
-                  border: isUserPropsDirty && !userPropsSaving ? '1px solid #ADADAD' : '1px solid #CCCCCC',
-                  color: isUserPropsDirty && !userPropsSaving ? '#111827' : '#9CA3AF',
-                  cursor: isUserPropsDirty && !userPropsSaving ? 'pointer' : 'default',
-                }}
-              >
-                {userPropsSaving ? t('Applying...', 'Aplicando...') : t('Apply', 'Aplicar')}
-              </button>
-            </div>
-          </div>
-        </div>
-      </DraggableMmcWindow>
-
-      <DraggableMmcWindow
         open={deleteUserTarget !== null}
         width="420px"
         onClose={() => {
@@ -3346,19 +2897,15 @@ export function ActiveDirectoryView() {
                 userPropsTab === 'general' ? (
                   <>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '12px', paddingBottom: '6px' }}>
-                      <img
-                        src="/icons/Identity/user.svg"
-                        alt="Usuário"
-                        style={{ width: '32px', height: '32px', objectFit: 'contain' }}
-                      />
-                      <span style={{ fontSize: '13px', color: '#111827' }}>
+                      <MmcUserIcon size={32} />
+                      <span style={{ fontSize: '13px', fontWeight: 500, color: '#111827' }}>
                         {userPropsForm.displayName || userPropsTitle}
                       </span>
                     </div>
 
                     <div style={{ height: '1px', backgroundColor: '#D1D5DB' }} />
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr 48px 72px', alignItems: 'center', gap: '6px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '112px minmax(0, 1fr) auto 58px', alignItems: 'center', gap: '6px' }}>
                       <label htmlFor="opn-prop-first">{t('First name:', 'Nome:')}</label>
                       <input
                         id="opn-prop-first"
@@ -3366,9 +2913,9 @@ export function ActiveDirectoryView() {
                         disabled={userPropsSaving}
                         value={userPropsForm.firstName}
                         onChange={(e) => setUserPropsForm((p) => (p ? { ...p, firstName: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
                       />
-                      <label htmlFor="opn-prop-initials" style={{ textAlign: 'right' }}>{t('Initials:', 'Iniciais:')}</label>
+                      <label htmlFor="opn-prop-initials" style={{ paddingLeft: '6px', whiteSpace: 'nowrap' }}>{t('Initials:', 'Iniciais:')}</label>
                       <input
                         id="opn-prop-initials"
                         type="text"
@@ -3376,11 +2923,11 @@ export function ActiveDirectoryView() {
                         disabled={userPropsSaving}
                         value={userPropsForm.initials}
                         onChange={(e) => setUserPropsForm((p) => (p ? { ...p, initials: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
                       />
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '112px minmax(0, 1fr)', alignItems: 'center', gap: '6px' }}>
                       <label htmlFor="opn-prop-last">{t('Last name:', 'Sobrenome:')}</label>
                       <input
                         id="opn-prop-last"
@@ -3388,11 +2935,11 @@ export function ActiveDirectoryView() {
                         disabled={userPropsSaving}
                         value={userPropsForm.lastName}
                         onChange={(e) => setUserPropsForm((p) => (p ? { ...p, lastName: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
                       />
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '112px minmax(0, 1fr)', alignItems: 'center', gap: '6px' }}>
                       <label htmlFor="opn-prop-display">{t('Display name:', 'Nome para exibição:')}</label>
                       <input
                         id="opn-prop-display"
@@ -3400,11 +2947,11 @@ export function ActiveDirectoryView() {
                         disabled={userPropsSaving}
                         value={userPropsForm.displayName}
                         onChange={(e) => setUserPropsForm((p) => (p ? { ...p, displayName: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
                       />
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '112px minmax(0, 1fr)', alignItems: 'center', gap: '6px' }}>
                       <label htmlFor="opn-prop-desc">{t('Description:', 'Descrição:')}</label>
                       <input
                         id="opn-prop-desc"
@@ -3412,11 +2959,11 @@ export function ActiveDirectoryView() {
                         disabled={userPropsSaving}
                         value={userPropsForm.description}
                         onChange={(e) => setUserPropsForm((p) => (p ? { ...p, description: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
                       />
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '112px minmax(0, 1fr)', alignItems: 'center', gap: '6px' }}>
                       <label htmlFor="opn-prop-office">{t('Office:', 'Escritório:')}</label>
                       <input
                         id="opn-prop-office"
@@ -3424,13 +2971,13 @@ export function ActiveDirectoryView() {
                         disabled={userPropsSaving}
                         value={userPropsForm.office}
                         onChange={(e) => setUserPropsForm((p) => (p ? { ...p, office: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
                       />
                     </div>
 
                     <div style={{ height: '1px', backgroundColor: '#D1D5DB', margin: '2px 0' }} />
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '112px minmax(0, 1fr)', alignItems: 'center', gap: '6px' }}>
                       <label htmlFor="opn-prop-phone">{t('Telephone number:', 'Telefone:')}</label>
                       <input
                         id="opn-prop-phone"
@@ -3438,11 +2985,11 @@ export function ActiveDirectoryView() {
                         disabled={userPropsSaving}
                         value={userPropsForm.telephone}
                         onChange={(e) => setUserPropsForm((p) => (p ? { ...p, telephone: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
                       />
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '112px minmax(0, 1fr)', alignItems: 'center', gap: '6px' }}>
                       <label htmlFor="opn-prop-email">{t('E-mail:', 'Email:')}</label>
                       <input
                         id="opn-prop-email"
@@ -3450,11 +2997,11 @@ export function ActiveDirectoryView() {
                         disabled={userPropsSaving}
                         value={userPropsForm.email}
                         onChange={(e) => setUserPropsForm((p) => (p ? { ...p, email: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
                       />
                     </div>
 
-                    <div style={{ display: 'grid', gridTemplateColumns: '122px 1fr', alignItems: 'center', gap: '6px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '112px minmax(0, 1fr)', alignItems: 'center', gap: '6px' }}>
                       <label htmlFor="opn-prop-web">{t('Web page:', 'Página da Web:')}</label>
                       <input
                         id="opn-prop-web"
@@ -3462,7 +3009,7 @@ export function ActiveDirectoryView() {
                         disabled={userPropsSaving}
                         value={userPropsForm.webPage}
                         onChange={(e) => setUserPropsForm((p) => (p ? { ...p, webPage: e.target.value } : p))}
-                        style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                        style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
                       />
                     </div>
                   </>
@@ -3470,20 +3017,23 @@ export function ActiveDirectoryView() {
                   <>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                       <label htmlFor="opn-prop-upn">{t('User logon name:', 'Nome de logon do usuário:')}</label>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '6px' }}>
                         <input
                           id="opn-prop-upn"
                           type="text"
                           disabled={userPropsSaving}
                           value={userPropsForm.userLogonName}
                           onChange={(e) => setUserPropsForm((p) => (p ? { ...p, userLogonName: e.target.value } : p))}
-                          style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                          style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
                         />
                         <input
                           type="text"
                           readOnly
                           value={`@${userPropsForm.domainName}`}
                           style={{
+                            width: '100%',
+                            minWidth: 0,
+                            boxSizing: 'border-box',
                             height: '22px',
                             padding: '0 6px',
                             border: '1px solid #D1D5DB',
@@ -3497,12 +3047,15 @@ export function ActiveDirectoryView() {
 
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                       <label htmlFor="opn-prop-sam">{t('User logon name (pre-Windows 2000):', 'Nome de logon do usuário (anterior ao Windows 2000):')}</label>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '6px' }}>
                         <input
                           type="text"
                           readOnly
                           value={`${userPropsForm.netbiosName}\\`}
                           style={{
+                            width: '100%',
+                            minWidth: 0,
+                            boxSizing: 'border-box',
                             height: '22px',
                             padding: '0 6px',
                             border: '1px solid #D1D5DB',
@@ -3523,7 +3076,7 @@ export function ActiveDirectoryView() {
                           }
                           value={userPropsForm.samAccountName}
                           onChange={(e) => setUserPropsForm((p) => (p ? { ...p, samAccountName: e.target.value } : p))}
-                          style={{ height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
+                          style={{ width: '100%', minWidth: 0, boxSizing: 'border-box', height: '22px', padding: '0 6px', border: '1px solid #9CA3AF', fontSize: '12px' }}
                         />
                       </div>
                     </div>
