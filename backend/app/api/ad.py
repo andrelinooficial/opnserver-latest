@@ -23,6 +23,7 @@ router = APIRouter(
 logger = logging.getLogger(__name__)
 _ALLOWED_ADMIN_USERS = {"opnserver", ".\\opnserver"}
 _PROTECTED_OUS_KEY = "ad_protected_ous"
+_HIDE_SYSTEM_OBJECTS_KEY = "ad_hide_system_users_groups"
 
 
 def _ensure_admin_user(session: dict[str, Any]) -> str:
@@ -55,6 +56,27 @@ def _save_protected_ous(db: Session, protected_ous: set[str]) -> None:
         row.value = payload
     else:
         db.add(AppSetting(key=_PROTECTED_OUS_KEY, value=payload))
+    db.commit()
+
+
+def _load_hide_system_objects(db: Session) -> bool:
+    try:
+        row = db.query(AppSetting).filter(AppSetting.key == _HIDE_SYSTEM_OBJECTS_KEY).first()
+        if not row or row.value is None:
+            return True
+        return str(row.value).strip().lower() != "false"
+    except Exception as exc:
+        logger.warning("Falha ao ler preferência de exibição do AD: %s", exc)
+    return True
+
+
+def _save_hide_system_objects(db: Session, hide: bool) -> None:
+    payload = "true" if hide else "false"
+    row = db.query(AppSetting).filter(AppSetting.key == _HIDE_SYSTEM_OBJECTS_KEY).first()
+    if row:
+        row.value = payload
+    else:
+        db.add(AppSetting(key=_HIDE_SYSTEM_OBJECTS_KEY, value=payload))
     db.commit()
 
 
@@ -167,6 +189,15 @@ class SetUserStatusPayload(BaseModel):
     enabled: bool
 
 
+class MoveUserPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+    targetOuDn: str = Field(..., min_length=3, max_length=512)
+
+
+class AdViewPreferencesPayload(BaseModel):
+    hideSystemUsersAndGroups: bool = True
+
+
 class CreateUserPayload(BaseModel):
     parentDn: str = Field(default="", max_length=512)
     firstName: str = Field(default="", max_length=64)
@@ -241,6 +272,7 @@ def get_ad_overview(db: Session = Depends(get_db)) -> dict[str, Any]:
             "netbiosName": str(res.get("netbiosName") or ""),
             "containers": containers,
             "savestates": res.get("savestates", []),
+            "hideSystemUsersAndGroups": _load_hide_system_objects(db),
         }
     except HTTPException:
         raise
@@ -250,6 +282,22 @@ def get_ad_overview(db: Session = Depends(get_db)) -> dict[str, Any]:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro interno ao consultar Active Directory: {exc}",
         ) from exc
+
+
+@router.put("/preferences")
+@router.post("/preferences")
+def save_ad_view_preferences(
+    payload: AdViewPreferencesPayload,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Persiste a preferência de exibição (ocultar usuários e grupos do sistema) no SQLite."""
+    _ensure_admin_user(session)
+    _save_hide_system_objects(db, payload.hideSystemUsersAndGroups)
+    return {
+        "ok": True,
+        "hideSystemUsersAndGroups": payload.hideSystemUsersAndGroups,
+    }
 
 
 @router.get("/objects")
@@ -1184,4 +1232,77 @@ def set_ad_user_status(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro interno ao alterar status do usuário: {exc}",
+        ) from exc
+
+
+@router.post("/user/move")
+def move_ad_user(
+    payload: MoveUserPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Move um usuário real do Samba 4 AD DC para uma OU ou para a pasta padrão Users."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_dn = payload.dn.strip()
+        lower_dn = clean_dn.lower()
+        if (
+            lower_dn.startswith("cn=administrator,")
+            or lower_dn.startswith("cn=guest,")
+            or lower_dn.startswith("cn=krbtgt,")
+            or ",cn=builtin," in lower_dn
+            or ",ou=domain controllers," in lower_dn
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Esta conta protegida não pode ser movida.",
+            )
+
+        res = _call_authd(
+            {
+                "action": "move_ad_user",
+                "dn": clean_dn,
+                "targetOuDn": payload.targetOuDn.strip(),
+            },
+            timeout_sec=25.0,
+        )
+        if not res.get("ok"):
+            err_detail = str(
+                res.get("error")
+                or res.get("detail")
+                or "Não foi possível mover o usuário para o destino informado."
+            )
+            err_status = (
+                status.HTTP_403_FORBIDDEN
+                if "protegid" in err_detail.lower() or "não é permitido" in err_detail.lower()
+                else status.HTTP_400_BAD_REQUEST
+            )
+            raise HTTPException(status_code=err_status, detail=err_detail)
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="move_user",
+            target=f"{clean_dn} -> {payload.targetOuDn.strip()}",
+            result="success",
+            source_ip=client_ip,
+        )
+
+        return {
+            "ok": True,
+            "oldDn": str(res.get("oldDn") or clean_dn),
+            "newDn": str(res.get("newDn") or ""),
+            "targetOuDn": str(res.get("targetOuDn") or payload.targetOuDn),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado em POST /api/ad/user/move")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao mover usuário: {exc}",
         ) from exc

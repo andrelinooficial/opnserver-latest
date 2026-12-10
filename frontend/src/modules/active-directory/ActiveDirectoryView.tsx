@@ -43,7 +43,9 @@ import {
   fetchAdOverview,
   fetchAdUserDetails,
   moveAdComputer,
+  moveAdUser,
   resetAdUserPassword,
+  saveAdViewPreferences,
   setAdOuProtection,
   setAdUserStatus,
   updateAdOu,
@@ -518,21 +520,32 @@ export function ActiveDirectoryView() {
   } | null>(null);
   const [deleteOuSubmitting, setDeleteOuSubmitting] = useState<boolean>(false);
   const [deleteOuError, setDeleteOuError] = useState<string | null>(null);
-  const [draggedComputer, setDraggedComputer] = useState<{
+  const [draggedItem, setDraggedItem] = useState<{
     dn: string;
     name: string;
+    kind: 'computer' | 'user';
   } | null>(null);
   const [dropTargetOuDn, setDropTargetOuDn] = useState<string | null>(null);
   const [moveConfirmTarget, setMoveConfirmTarget] = useState<{
-    computerDn: string;
-    computerName: string;
+    dn: string;
+    name: string;
+    kind: 'computer' | 'user';
     targetOuDn: string;
     targetOuLabel: string;
   } | null>(null);
-  const [movePickerComputer, setMovePickerComputer] = useState<{
+  const [movePickerTarget, setMovePickerTarget] = useState<{
     dn: string;
     name: string;
+    kind: 'computer' | 'user';
   } | null>(null);
+  const [hideSystemUsersAndGroups, setHideSystemUsersAndGroups] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('opnserver.ad.hideSystemUsersAndGroups');
+      return saved === null ? true : saved !== 'false';
+    } catch {
+      return true;
+    }
+  });
   const [selectedMoveOuDn, setSelectedMoveOuDn] = useState<string>('');
   const [moveSubmitting, setMoveSubmitting] = useState<boolean>(false);
   const [moveError, setMoveError] = useState<string | null>(null);
@@ -764,9 +777,12 @@ export function ActiveDirectoryView() {
     return upper.startsWith('OU=') && !upper.startsWith('OU=DOMAIN CONTROLLERS,');
   }
 
-  function isComputerMovableTargetDn(dn: string): boolean {
+  function isMovableTargetDn(dn: string, kind: 'computer' | 'user'): boolean {
     if (!dn) return false;
     const upper = dn.toUpperCase();
+    if (kind === 'user') {
+      return isDeletableOuDn(dn) || upper.startsWith('CN=USERS,');
+    }
     return isDeletableOuDn(dn) || upper.startsWith('CN=COMPUTERS,');
   }
 
@@ -852,6 +868,17 @@ export function ActiveDirectoryView() {
         overview.netbiosName || (overview.domainName.split('.')[0] ?? '').toUpperCase()
       );
       setContainers(overview.containers);
+      if (typeof overview.hideSystemUsersAndGroups === 'boolean') {
+        setHideSystemUsersAndGroups(overview.hideSystemUsersAndGroups);
+        try {
+          window.localStorage.setItem(
+            'opnserver.ad.hideSystemUsersAndGroups',
+            String(overview.hideSystemUsersAndGroups)
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
       setSelectedNodeDn((prev) => {
         if (prev && (prev === 'domain-root' || prev === 'savestates' || nodeExistsInTree(overview.containers, prev))) {
           return prev;
@@ -1432,10 +1459,14 @@ export function ActiveDirectoryView() {
     }
   }
 
-  function flattenMovableOus(list: AdContainerNode[], depth = 0): Array<{ dn: string; name: string; label: string; depth: number }> {
+  function flattenMovableOus(
+    list: AdContainerNode[],
+    kind: 'computer' | 'user',
+    depth = 0
+  ): Array<{ dn: string; name: string; label: string; depth: number }> {
     const result: Array<{ dn: string; name: string; label: string; depth: number }> = [];
     for (const node of list) {
-      if (isComputerMovableTargetDn(node.dn)) {
+      if (isMovableTargetDn(node.dn, kind)) {
         result.push({
           dn: node.dn,
           name: node.name,
@@ -1444,34 +1475,45 @@ export function ActiveDirectoryView() {
         });
       }
       if (node.children && node.children.length > 0) {
-        result.push(...flattenMovableOus(node.children, depth + 1));
+        result.push(...flattenMovableOus(node.children, kind, depth + 1));
       }
     }
     return result;
   }
 
-  function requestMoveComputer(computerDn: string, computerName: string, targetOuDn: string) {
-    if (!isComputerMovableTargetDn(targetOuDn)) return;
-    const currentParent = computerDn.includes(',') ? computerDn.split(',', 2)[1] : '';
+  function requestMoveObject(
+    dn: string,
+    name: string,
+    kind: 'computer' | 'user',
+    targetOuDn: string
+  ) {
+    if (!isMovableTargetDn(targetOuDn, kind)) return;
+    if (kind === 'user' && isProtectedAdUser(dn, name)) return;
+    const currentParent = dn.includes(',') ? dn.split(',', 2)[1] : '';
     if (currentParent.toLowerCase() === targetOuDn.toLowerCase()) return;
     setMoveError(null);
     setMoveConfirmTarget({
-      computerDn,
-      computerName,
+      dn,
+      name,
+      kind,
       targetOuDn,
       targetOuLabel: formatDnBreadcrumb(targetOuDn),
     });
   }
 
-  async function handleConfirmMoveComputer() {
+  async function handleConfirmMoveObject() {
     if (!moveConfirmTarget || moveSubmitting) return;
     setMoveSubmitting(true);
     setMoveError(null);
     try {
-      await moveAdComputer(moveConfirmTarget.computerDn, moveConfirmTarget.targetOuDn);
+      if (moveConfirmTarget.kind === 'user') {
+        await moveAdUser(moveConfirmTarget.dn, moveConfirmTarget.targetOuDn);
+      } else {
+        await moveAdComputer(moveConfirmTarget.dn, moveConfirmTarget.targetOuDn);
+      }
       const targetOuDn = moveConfirmTarget.targetOuDn;
       setMoveConfirmTarget(null);
-      setMovePickerComputer(null);
+      setMovePickerTarget(null);
       setSelectedObjectDn(null);
       setExpandedOus((prev) => ({ ...prev, [targetOuDn]: true }));
       await loadOverview();
@@ -1480,7 +1522,7 @@ export function ActiveDirectoryView() {
       setMoveError(
         err instanceof Error
           ? err.message
-          : t('Could not move computer to the selected OU.', 'Não foi possível mover o computador para a OU selecionada.')
+          : t('Could not move object to the selected destination.', 'Não foi possível mover o objeto para o destino selecionado.')
       );
     } finally {
       setMoveSubmitting(false);
@@ -1518,17 +1560,55 @@ export function ActiveDirectoryView() {
   }, [resizing !== null]);
 
   const filteredObjects = useMemo(() => {
+    const isUsersContainer = selectedNodeDn.trim().toUpperCase().startsWith('CN=USERS,');
+    const systemAccounts = new Set([
+      'administrator',
+      'guest',
+      'krbtgt',
+      'domain admins',
+      'domain users',
+      'domain guests',
+      'domain computers',
+      'domain controllers',
+      'enterprise admins',
+      'enterprise read-only domain controllers',
+      'schema admins',
+      'group policy creator owners',
+      'read-only domain controllers',
+      'allowed rodc password replication group',
+      'denied rodc password replication group',
+      'cert publishers',
+      'ras and ias servers',
+      'dnsadmins',
+      'dnsupdateproxy',
+      'cloneable domain controllers',
+      'protected users',
+      'key admins',
+      'enterprise key admins',
+    ]);
+    const baseList =
+      hideSystemUsersAndGroups && isUsersContainer
+        ? objects.filter((obj) => {
+            if (obj.type !== 'Usuário' && obj.type !== 'Grupo de Segurança') return true;
+            const lowerName = obj.name.trim().toLowerCase();
+            if (systemAccounts.has(lowerName) || lowerName.startsWith('dns-')) {
+              return false;
+            }
+            return true;
+          })
+        : objects;
+
     const q = searchQuery.trim().toLowerCase();
     if (!q) {
-      return objects;
+      return baseList;
     }
-    return objects.filter(
+    return baseList.filter(
       (obj) =>
         obj.name.toLowerCase().includes(q) ||
         obj.type.toLowerCase().includes(q) ||
         obj.description.toLowerCase().includes(q)
     );
-  }, [objects, searchQuery]);
+  }, [objects, searchQuery, hideSystemUsersAndGroups, selectedNodeDn]);
 
   const selectedObject = objects.find((item) => item.dn === selectedObjectDn) ?? null;
 
@@ -1591,13 +1671,51 @@ export function ActiveDirectoryView() {
           </MenuPopover>
         </Menu>
 
-        <Button
-          appearance="subtle"
-          className={styles.menuBarBtn}
-          onClick={() => setSearchOpen((prev) => !prev)}
-        >
-          {t('View', 'Exibir')}
-        </Button>
+        <Menu>
+          <MenuTrigger disableButtonEnhancement>
+            <Button appearance="subtle" className={styles.menuBarBtn}>
+              {t('View', 'Exibir')}
+            </Button>
+          </MenuTrigger>
+          <MenuPopover className="opn-mmc-menu-popover">
+            <MenuList>
+              <MenuItem onClick={() => setSearchOpen((prev) => !prev)}>
+                {t('Find...', 'Localizar...')}
+              </MenuItem>
+              <MenuItem
+                icon={
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      width: '16px',
+                      fontWeight: 700,
+                      fontSize: '13px',
+                      color: '#111827',
+                    }}
+                  >
+                    {hideSystemUsersAndGroups ? '✓' : ''}
+                  </span>
+                }
+                onClick={() => {
+                  const next = !hideSystemUsersAndGroups;
+                  setHideSystemUsersAndGroups(next);
+                  try {
+                    window.localStorage.setItem('opnserver.ad.hideSystemUsersAndGroups', String(next));
+                  } catch {
+                    // ignore storage errors
+                  }
+                  void saveAdViewPreferences(next).catch(() => {
+                    // fallback local já salvo
+                  });
+                }}
+              >
+                {t('Hide System Users and Groups', 'Ocultar Usuários e Grupos do sistema')}
+              </MenuItem>
+            </MenuList>
+          </MenuPopover>
+        </Menu>
         <Button appearance="subtle" className={styles.menuBarBtn}>
           {t('Help', 'Ajuda')}
         </Button>
@@ -1871,7 +1989,7 @@ export function ActiveDirectoryView() {
                 (() => {
                   const renderContainerNode = (node: AdContainerNode, depth: number) => {
                     const isOu = node.kind === 'dc' || node.dn.toUpperCase().startsWith('OU=');
-                    const canDropHere = Boolean(draggedComputer) && isComputerMovableTargetDn(node.dn);
+                    const canDropHere = Boolean(draggedItem) && isMovableTargetDn(node.dn, draggedItem!.kind);
                     const isDropHovered = canDropHere && dropTargetOuDn === node.dn;
                     const hasChildren = Boolean(node.children && node.children.length > 0);
                     const isExpanded = Boolean(expandedOus[node.dn]);
@@ -1914,13 +2032,13 @@ export function ActiveDirectoryView() {
                             }
                           }}
                           onDrop={(event) => {
-                            if (!canDropHere || !draggedComputer) return;
+                            if (!canDropHere || !draggedItem) return;
                             event.preventDefault();
                             event.stopPropagation();
                             setDropTargetOuDn(null);
-                            const comp = draggedComputer;
-                            setDraggedComputer(null);
-                            requestMoveComputer(comp.dn, comp.name, node.dn);
+                            const item = draggedItem;
+                            setDraggedItem(null);
+                            requestMoveObject(item.dn, item.name, item.kind, node.dn);
                           }}
                           onContextMenu={(event) => {
                             const canCtx = isOu || node.dn.toUpperCase().startsWith('CN=USERS,');
@@ -2034,23 +2152,29 @@ export function ActiveDirectoryView() {
               <tbody>
                 {filteredObjects.map((obj) => {
                   const isComputer = obj.type === 'Computador';
+                  const isMovableUser = obj.type === 'Usuário' && !isProtectedAdUser(obj.dn, obj.name);
+                  const isDraggableRow = isComputer || isMovableUser;
                   const isRowDropOu =
-                    Boolean(draggedComputer) &&
+                    Boolean(draggedItem) &&
                     (obj.type === 'Unidade Organizacional' || obj.type === 'Contêiner') &&
-                    isComputerMovableTargetDn(obj.dn);
+                    isMovableTargetDn(obj.dn, draggedItem!.kind);
                   const isRowDropHovered = isRowDropOu && dropTargetOuDn === obj.dn;
                   return (
                   <tr
                     key={obj.dn}
-                    draggable={isComputer}
+                    draggable={isDraggableRow}
                     onDragStart={(event) => {
-                      if (!isComputer) return;
-                      setDraggedComputer({ dn: obj.dn, name: obj.name });
+                      if (!isDraggableRow) return;
+                      setDraggedItem({
+                        dn: obj.dn,
+                        name: obj.name,
+                        kind: isComputer ? 'computer' : 'user',
+                      });
                       event.dataTransfer.effectAllowed = 'move';
                       event.dataTransfer.setData('text/plain', obj.dn);
                     }}
                     onDragEnd={() => {
-                      setDraggedComputer(null);
+                      setDraggedItem(null);
                       setDropTargetOuDn(null);
                     }}
                     onDragOver={(event) => {
@@ -2067,13 +2191,13 @@ export function ActiveDirectoryView() {
                       }
                     }}
                     onDrop={(event) => {
-                      if (!isRowDropOu || !draggedComputer) return;
+                      if (!isRowDropOu || !draggedItem) return;
                       event.preventDefault();
                       event.stopPropagation();
                       setDropTargetOuDn(null);
-                      const comp = draggedComputer;
-                      setDraggedComputer(null);
-                      requestMoveComputer(comp.dn, comp.name, obj.dn);
+                      const item = draggedItem;
+                      setDraggedItem(null);
+                      requestMoveObject(item.dn, item.name, item.kind, obj.dn);
                     }}
                     onClick={() => setSelectedObjectDn(obj.dn)}
                     onContextMenu={(event) => {
@@ -2137,7 +2261,7 @@ export function ActiveDirectoryView() {
                       selectedObjectDn === obj.dn ? styles.mmcTrSelected : ''
                     }`}
                     style={{
-                      cursor: isComputer ? 'grab' : 'default',
+                      cursor: isDraggableRow ? 'grab' : 'default',
                       ...(isRowDropHovered
                         ? {
                             backgroundColor: '#DBEAFE',
@@ -2328,11 +2452,11 @@ export function ActiveDirectoryView() {
             className={styles.contextMenuItem}
             onClick={() => {
               const target = computerContextMenu;
-              const movableOus = flattenMovableOus(containers);
+              const movableOus = flattenMovableOus(containers, 'computer');
               setComputerContextMenu(null);
               setMoveError(null);
               setSelectedMoveOuDn(movableOus[0]?.dn ?? '');
-              setMovePickerComputer({ dn: target.dn, name: target.name });
+              setMovePickerTarget({ dn: target.dn, name: target.name, kind: 'computer' });
             }}
           >
             {t('Move...', 'Mover para Unidade Organizacional...')}
@@ -2407,6 +2531,21 @@ export function ActiveDirectoryView() {
               </button>
             );
           })()}
+          <button
+            type="button"
+            className={styles.contextMenuItem}
+            disabled={isProtectedAdUser(userContextMenu.dn, userContextMenu.name)}
+            onClick={() => {
+              const target = userContextMenu;
+              const movableOus = flattenMovableOus(containers, 'user');
+              setUserContextMenu(null);
+              setMoveError(null);
+              setSelectedMoveOuDn(movableOus[0]?.dn ?? '');
+              setMovePickerTarget({ dn: target.dn, name: target.name, kind: 'user' });
+            }}
+          >
+            {t('Move...', 'Mover para Unidade Organizacional...')}
+          </button>
           <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 0' }} />
           <button
             type="button"
@@ -2441,14 +2580,14 @@ export function ActiveDirectoryView() {
 
       {/* Janela de seleção de OU destino ao clicar em Mover... */}
       <DraggableMmcWindow
-        open={movePickerComputer !== null}
+        open={movePickerTarget !== null}
         width="410px"
         onClose={() => {
-          if (!moveSubmitting) setMovePickerComputer(null);
+          if (!moveSubmitting) setMovePickerTarget(null);
         }}
       >
-        {movePickerComputer && (() => {
-          const movableOus = flattenMovableOus(containers);
+        {movePickerTarget && (() => {
+          const movableOus = flattenMovableOus(containers, movePickerTarget.kind);
           return (
             <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
               <div
@@ -2469,7 +2608,7 @@ export function ActiveDirectoryView() {
                   <span>{t('Move', 'Mover')}</span>
                   <button
                     type="button"
-                    onClick={() => setMovePickerComputer(null)}
+                    onClick={() => setMovePickerTarget(null)}
                     aria-label={t('Close', 'Fechar')}
                     style={{
                       width: '28px',
@@ -2489,8 +2628,8 @@ export function ActiveDirectoryView() {
                 <div style={{ padding: '14px 18px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
                   <div style={{ fontSize: '12px', color: '#111827' }}>
                     {t(
-                      `Move "${movePickerComputer.name}" to Organizational Unit:`,
-                      `Mover "${movePickerComputer.name}" para a Unidade Organizacional:`
+                      `Move "${movePickerTarget.name}" to Organizational Unit:`,
+                      `Mover "${movePickerTarget.name}" para a Unidade Organizacional:`
                     )}
                   </div>
 
@@ -2543,9 +2682,9 @@ export function ActiveDirectoryView() {
                       type="button"
                       disabled={!selectedMoveOuDn}
                       onClick={() => {
-                        const target = movePickerComputer;
-                        setMovePickerComputer(null);
-                        requestMoveComputer(target.dn, target.name, selectedMoveOuDn);
+                        const target = movePickerTarget;
+                        setMovePickerTarget(null);
+                        requestMoveObject(target.dn, target.name, target.kind, selectedMoveOuDn);
                       }}
                       style={{
                         minWidth: '80px',
@@ -2561,7 +2700,7 @@ export function ActiveDirectoryView() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setMovePickerComputer(null)}
+                      onClick={() => setMovePickerTarget(null)}
                       style={{
                         minWidth: '80px',
                         height: '24px',
@@ -2630,10 +2769,15 @@ export function ActiveDirectoryView() {
               <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', color: '#111827', lineHeight: 1.45 }}>
                   <div>
-                    {t(
-                      `Move computer "${moveConfirmTarget.computerName}" to "${moveConfirmTarget.targetOuLabel}"?`,
-                      `Mover o computador "${moveConfirmTarget.computerName}" para "${moveConfirmTarget.targetOuLabel}"?`
-                    )}
+                    {moveConfirmTarget.kind === 'user'
+                      ? t(
+                          `Move user "${moveConfirmTarget.name}" to "${moveConfirmTarget.targetOuLabel}"?`,
+                          `Mover o usuário "${moveConfirmTarget.name}" para "${moveConfirmTarget.targetOuLabel}"?`
+                        )
+                      : t(
+                          `Move computer "${moveConfirmTarget.name}" to "${moveConfirmTarget.targetOuLabel}"?`,
+                          `Mover o computador "${moveConfirmTarget.name}" para "${moveConfirmTarget.targetOuLabel}"?`
+                        )}
                   </div>
                   <div style={{ color: '#4B5563' }}>
                     {t(
@@ -2655,7 +2799,7 @@ export function ActiveDirectoryView() {
                   <button
                     type="button"
                     disabled={moveSubmitting}
-                    onClick={() => void handleConfirmMoveComputer()}
+                    onClick={() => void handleConfirmMoveObject()}
                     style={{
                       minWidth: '80px',
                       height: '24px',

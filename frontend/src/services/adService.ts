@@ -29,10 +29,18 @@ export interface AdOverviewResponse {
   netbiosName: string;
   containers: AdContainerNode[];
   savestates: AdDirectoryObject[];
+  hideSystemUsersAndGroups?: boolean;
 }
 
 export function fetchAdOverview() {
   return apiRequest<AdOverviewResponse>('/ad/overview');
+}
+
+export function saveAdViewPreferences(hideSystemUsersAndGroups: boolean) {
+  return apiRequest<{ ok: boolean; hideSystemUsersAndGroups: boolean }>('/ad/preferences', {
+    method: 'POST',
+    body: JSON.stringify({ hideSystemUsersAndGroups }),
+  });
 }
 
 export function fetchAdObjects(containerDn: string) {
@@ -83,6 +91,18 @@ export function moveAdComputer(dn: string, targetOuDn: string) {
     newDn: string;
     targetOuDn: string;
   }>('/ad/computer/move', {
+    method: 'POST',
+    body: JSON.stringify({ dn, targetOuDn }),
+  });
+}
+
+export function moveAdUser(dn: string, targetOuDn: string) {
+  return apiRequest<{
+    ok: boolean;
+    oldDn: string;
+    newDn: string;
+    targetOuDn: string;
+  }>('/ad/user/move', {
     method: 'POST',
     body: JSON.stringify({ dn, targetOuDn }),
   });

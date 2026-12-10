@@ -2134,6 +2134,12 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
             enabled=bool(req.get("enabled", True)),
         ), None
 
+    if action == "move_ad_user":
+        return _move_ad_user(
+            str(req.get("dn", "")),
+            str(req.get("targetOuDn", "")),
+        ), None
+
     if action == "create_ad_user":
         return _create_ad_user(
             raw_parent_dn=str(req.get("parentDn", "")),
@@ -3844,6 +3850,140 @@ def _set_ad_user_status(*, raw_dn: str, enabled: bool) -> dict[str, object]:
             "name": user_cn or target_name,
             "enabled": is_now_enabled,
             "userAccountControl": verified_uac,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _move_ad_user(raw_dn: str, raw_target_ou_dn: str) -> dict[str, object]:
+    """Move um usuário real do Samba 4 AD DC para uma OU ou para o contêiner padrão Users."""
+    try:
+        _, _, base_dn = _get_ad_domain_info()
+        clean_dn = raw_dn.strip()
+        target_ou = raw_target_ou_dn.strip()
+        lower_dn = clean_dn.lower()
+        lower_target = target_ou.lower()
+
+        if not clean_dn or not lower_dn.endswith(f",{base_dn.lower()}"):
+            return {"ok": False, "error": "Distinguished Name do usuário fora do domínio."}
+
+        if f",ou=domain controllers,{base_dn.lower()}" in lower_dn or f",cn=builtin,{base_dn.lower()}" in lower_dn:
+            return {
+                "ok": False,
+                "error": "Não é permitido mover contas internas ou de Controladores de Domínio.",
+            }
+
+        is_valid_ou = target_ou.upper().startswith("OU=") and lower_target.endswith(f",{base_dn.lower()}")
+        is_users_container = lower_target == f"cn=users,{base_dn.lower()}"
+        if not is_valid_ou and not is_users_container:
+            return {
+                "ok": False,
+                "error": "O destino deve ser uma Unidade Organizacional (OU) válida ou a pasta padrão Users.",
+            }
+
+        if lower_target == f"ou=domain controllers,{base_dn.lower()}":
+            return {
+                "ok": False,
+                "error": "Não é permitido mover contas de usuário comuns para a OU crítica 'Domain Controllers'.",
+            }
+
+        user_entries = _run_ldbsearch(
+            [
+                "-b",
+                clean_dn,
+                "-s",
+                "base",
+                "(&(objectClass=user)(!(objectClass=computer)))",
+                "dn",
+                "cn",
+                "sAMAccountName",
+                "isCriticalSystemObject",
+            ]
+        )
+        if not user_entries:
+            return {"ok": False, "error": "Usuário não encontrado no Samba 4 AD DC."}
+
+        entry = user_entries[0]
+        user_cn = (entry.get("cn") or [""])[0].strip()
+        user_sam = (entry.get("samaccountname") or [""])[0].strip()
+        is_critical = (entry.get("iscriticalsystemobject") or [""])[0].strip().upper() == "TRUE"
+        if (
+            is_critical
+            or user_sam.lower() in {"administrator", "guest", "krbtgt"}
+            or user_cn.lower() in {"administrator", "guest", "krbtgt"}
+            or user_sam.lower().startswith("dns-")
+        ):
+            return {
+                "ok": False,
+                "error": f"A conta protegida '{user_sam or user_cn}' não pode ser movida.",
+            }
+
+        target_entries = _run_ldbsearch(
+            [
+                "-b",
+                target_ou,
+                "-s",
+                "base",
+                "(|(objectClass=organizationalUnit)(objectClass=container))",
+                "dn",
+            ]
+        )
+        if not target_entries:
+            return {"ok": False, "error": "Unidade Organizacional ou pasta Users de destino não encontrada."}
+
+        current_parent = clean_dn.split(",", 1)[1] if "," in clean_dn else ""
+        if current_parent.lower() == lower_target:
+            return {"ok": False, "error": "O usuário já está nesta localização."}
+
+        rdn = clean_dn.split(",", 1)[0]
+        new_dn = f"{rdn},{target_ou}"
+
+        samba_tool_bin = _resolve_samba_tool()
+        target_name = user_sam or user_cn
+        suffix = f",{base_dn}"
+        relative_target = (
+            target_ou[: -len(suffix)]
+            if lower_target.endswith(suffix.lower())
+            else target_ou
+        )
+        if samba_tool_bin and target_name:
+            res = subprocess.run(
+                [samba_tool_bin, "user", "move", target_name, relative_target],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if res.returncode == 0:
+                return {
+                    "ok": True,
+                    "oldDn": clean_dn,
+                    "newDn": new_dn,
+                    "targetOuDn": target_ou,
+                    "name": user_cn or target_name,
+                }
+
+        ldbrename_bin = shutil.which("ldbrename") or "/usr/bin/ldbrename"
+        if not Path(ldbrename_bin).is_file():
+            return {"ok": False, "error": "Falha ao mover usuário: samba-tool/ldbrename indisponível."}
+
+        ren_res = subprocess.run(
+            [ldbrename_bin, "-H", "/var/lib/samba/private/sam.ldb", clean_dn, new_dn],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        if ren_res.returncode != 0:
+            err_msg = (ren_res.stderr or ren_res.stdout or "").strip()
+            return {"ok": False, "error": err_msg or f"ldbrename falhou ao mover usuário (código {ren_res.returncode})."}
+
+        return {
+            "ok": True,
+            "oldDn": clean_dn,
+            "newDn": new_dn,
+            "targetOuDn": target_ou,
+            "name": user_cn or target_name,
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
