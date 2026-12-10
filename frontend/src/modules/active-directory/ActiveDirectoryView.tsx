@@ -37,6 +37,7 @@ import {
   createAdUser,
   deleteAdComputer,
   deleteAdOu,
+  deleteAdUser,
   fetchAdObjects,
   fetchAdOverview,
   moveAdComputer,
@@ -540,6 +541,35 @@ export function ActiveDirectoryView() {
   } | null>(null);
   const [deleteComputerSubmitting, setDeleteComputerSubmitting] = useState<boolean>(false);
   const [deleteComputerError, setDeleteComputerError] = useState<string | null>(null);
+  const [userContextMenu, setUserContextMenu] = useState<{
+    x: number;
+    y: number;
+    dn: string;
+    name: string;
+  } | null>(null);
+  const [deleteUserTarget, setDeleteUserTarget] = useState<{
+    dn: string;
+    name: string;
+    isProtectedAccount: boolean;
+  } | null>(null);
+  const [deleteUserSubmitting, setDeleteUserSubmitting] = useState<boolean>(false);
+  const [deleteUserError, setDeleteUserError] = useState<string | null>(null);
+
+  function isProtectedAdUser(dn: string, name: string): boolean {
+    const lowerDn = dn.trim().toLowerCase();
+    const lowerName = name.trim().toLowerCase();
+    return (
+      lowerDn.startsWith('cn=administrator,') ||
+      lowerDn.startsWith('cn=guest,') ||
+      lowerDn.startsWith('cn=krbtgt,') ||
+      lowerDn.includes(',cn=builtin,') ||
+      lowerDn.includes(',ou=domain controllers,') ||
+      lowerName === 'administrator' ||
+      lowerName === 'guest' ||
+      lowerName === 'krbtgt' ||
+      lowerName.startsWith('dns-')
+    );
+  }
 
   function isOuCreatableDn(dn: string): boolean {
     if (!dn) return false;
@@ -801,7 +831,7 @@ export function ActiveDirectoryView() {
   }, [selectedNodeDn, loadNodeObjects]);
 
   useEffect(() => {
-    if (!treeContextMenu && !computerContextMenu) return;
+    if (!treeContextMenu && !computerContextMenu && !userContextMenu) return;
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (treeMenuRef.current && target && treeMenuRef.current.contains(target)) {
@@ -809,6 +839,7 @@ export function ActiveDirectoryView() {
       }
       setTreeContextMenu(null);
       setComputerContextMenu(null);
+      setUserContextMenu(null);
     };
     const handleContextMenu = (event: MouseEvent) => {
       const target = event.target as Node | null;
@@ -817,16 +848,19 @@ export function ActiveDirectoryView() {
       }
       setTreeContextMenu(null);
       setComputerContextMenu(null);
+      setUserContextMenu(null);
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setTreeContextMenu(null);
         setComputerContextMenu(null);
+        setUserContextMenu(null);
       }
     };
     const handleBlur = () => {
       setTreeContextMenu(null);
       setComputerContextMenu(null);
+      setUserContextMenu(null);
     };
 
     window.addEventListener('pointerdown', handlePointerDown, true);
@@ -839,7 +873,7 @@ export function ActiveDirectoryView() {
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('blur', handleBlur);
     };
-  }, [treeContextMenu, computerContextMenu]);
+  }, [treeContextMenu, computerContextMenu, userContextMenu]);
 
   async function handleCreateOuSubmit() {
     const trimmed = ouName.trim();
@@ -947,6 +981,30 @@ export function ActiveDirectoryView() {
     }
   }
 
+  async function handleConfirmDeleteUser() {
+    if (!deleteUserTarget || deleteUserSubmitting || deleteUserTarget.isProtectedAccount) return;
+    setDeleteUserSubmitting(true);
+    setDeleteUserError(null);
+    try {
+      await deleteAdUser(deleteUserTarget.dn);
+      const deletedDn = deleteUserTarget.dn;
+      setDeleteUserTarget(null);
+      if (selectedObjectDn?.toLowerCase() === deletedDn.toLowerCase()) {
+        setSelectedObjectDn(null);
+      }
+      await loadOverview();
+      await loadNodeObjects(selectedNodeDn);
+    } catch (err) {
+      setDeleteUserError(
+        err instanceof Error
+          ? err.message
+          : t('Could not delete User account.', 'Não foi possível excluir a conta do usuário.')
+      );
+    } finally {
+      setDeleteUserSubmitting(false);
+    }
+  }
+
   function flattenMovableOus(list: AdContainerNode[], depth = 0): Array<{ dn: string; name: string; label: string; depth: number }> {
     const result: Array<{ dn: string; name: string; label: string; depth: number }> = [];
     for (const node of list) {
@@ -1044,6 +1102,8 @@ export function ActiveDirectoryView() {
         obj.description.toLowerCase().includes(q)
     );
   }, [objects, searchQuery]);
+
+  const selectedObject = objects.find((item) => item.dn === selectedObjectDn) ?? null;
 
   return (
     <div className={styles.root}>
@@ -1159,15 +1219,36 @@ export function ActiveDirectoryView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<Delete20Regular style={{ color: '#DC2626' }} />}
-          title={t('Delete selected Organizational Unit', 'Excluir Unidade Organizacional selecionada')}
+          title={t('Delete selected object', 'Excluir objeto selecionado')}
           aria-label={t('Delete', 'Excluir')}
           disabled={
             !(
-              (selectedObjectDn && isDeletableOuDn(selectedObjectDn)) ||
-              isDeletableOuDn(selectedNodeDn)
+              (selectedObject &&
+                (selectedObject.type === 'Computador' ||
+                  selectedObject.type === 'Usuário' ||
+                  (selectedObject.type === 'Unidade Organizacional' && isDeletableOuDn(selectedObject.dn)))) ||
+              (!selectedObject && isDeletableOuDn(selectedNodeDn))
             )
           }
           onClick={() => {
+            if (selectedObject?.type === 'Computador') {
+              setDeleteComputerError(null);
+              setDeleteComputerTarget({
+                dn: selectedObject.dn,
+                name: selectedObject.name,
+                isDomainController: selectedObject.dn.toLowerCase().includes(',ou=domain controllers,'),
+              });
+              return;
+            }
+            if (selectedObject?.type === 'Usuário') {
+              setDeleteUserError(null);
+              setDeleteUserTarget({
+                dn: selectedObject.dn,
+                name: selectedObject.name,
+                isProtectedAccount: isProtectedAdUser(selectedObject.dn, selectedObject.name),
+              });
+              return;
+            }
             const target =
               selectedObjectDn && isDeletableOuDn(selectedObjectDn)
                 ? selectedObjectDn
@@ -1545,11 +1626,26 @@ export function ActiveDirectoryView() {
                     }}
                     onClick={() => setSelectedObjectDn(obj.dn)}
                     onContextMenu={(event) => {
+                      if (obj.type === 'Usuário') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setSelectedObjectDn(obj.dn);
+                        setTreeContextMenu(null);
+                        setComputerContextMenu(null);
+                        setUserContextMenu({
+                          x: event.clientX,
+                          y: event.clientY,
+                          dn: obj.dn,
+                          name: obj.name,
+                        });
+                        return;
+                      }
                       if (obj.type === 'Computador') {
                         event.preventDefault();
                         event.stopPropagation();
                         setSelectedObjectDn(obj.dn);
                         setTreeContextMenu(null);
+                        setUserContextMenu(null);
                         setComputerContextMenu({
                           x: event.clientX,
                           y: event.clientY,
@@ -1563,6 +1659,7 @@ export function ActiveDirectoryView() {
                       event.stopPropagation();
                       setSelectedObjectDn(obj.dn);
                       setComputerContextMenu(null);
+                      setUserContextMenu(null);
                       setTreeContextMenu({
                         x: event.clientX,
                         y: event.clientY,
@@ -1793,6 +1890,43 @@ export function ActiveDirectoryView() {
             }}
           >
             {t('Delete Computer...', 'Excluir Computador...')}
+          </button>
+        </div>
+      )}
+
+      {userContextMenu && (
+        <div
+          ref={treeMenuRef}
+          onClick={(event) => event.stopPropagation()}
+          style={{
+            position: 'fixed',
+            left: `${userContextMenu.x}px`,
+            top: `${userContextMenu.y}px`,
+            minWidth: '185px',
+            backgroundColor: '#FFFFFF',
+            border: '1px solid #9CA3AF',
+            borderRadius: '2px',
+            padding: '4px 0',
+            zIndex: 2500,
+            display: 'flex',
+            flexDirection: 'column',
+          }}
+        >
+          <button
+            type="button"
+            className={styles.contextMenuItem}
+            onClick={() => {
+              const target = userContextMenu;
+              setUserContextMenu(null);
+              setDeleteUserError(null);
+              setDeleteUserTarget({
+                dn: target.dn,
+                name: target.name,
+                isProtectedAccount: isProtectedAdUser(target.dn, target.name),
+              });
+            }}
+          >
+            {t('Delete User...', 'Excluir Usuário...')}
           </button>
         </div>
       )}
@@ -2336,6 +2470,147 @@ export function ActiveDirectoryView() {
                     border: '1px solid #ADADAD',
                     color: '#111827',
                     cursor: deleteComputerSubmitting ? 'default' : 'pointer',
+                  }}
+                >
+                  {t('Cancel', 'Cancelar')}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow
+        open={deleteUserTarget !== null}
+        width="420px"
+        onClose={() => {
+          if (!deleteUserSubmitting) setDeleteUserTarget(null);
+        }}
+      >
+        {deleteUserTarget && (
+          <div style={{ display: 'flex', flexDirection: 'column', fontFamily: "'Segoe UI', sans-serif" }}>
+            <div
+              data-mmc-titlebar="true"
+              style={{
+                height: '30px',
+                backgroundColor: '#FFFFFF',
+                padding: '0 8px 0 12px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: '12px',
+                color: '#111827',
+                cursor: 'move',
+                userSelect: 'none',
+              }}
+            >
+              <span>{t('Active Directory Users and Computers', 'Usuários e Computadores do Active Directory')}</span>
+              <button
+                type="button"
+                disabled={deleteUserSubmitting}
+                onClick={() => setDeleteUserTarget(null)}
+                aria-label={t('Close', 'Fechar')}
+                style={{
+                  width: '28px',
+                  height: '24px',
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  cursor: deleteUserSubmitting ? 'default' : 'pointer',
+                  fontSize: '15px',
+                  lineHeight: 1,
+                  color: '#374151',
+                }}
+              >
+                ×
+              </button>
+            </div>
+
+            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '12px', color: '#111827', lineHeight: 1.45 }}>
+                <div>
+                  {t(
+                    `Are you sure you want to delete the User account "${deleteUserTarget.name}"?`,
+                    `Tem certeza de que deseja excluir a conta de usuário "${deleteUserTarget.name}"?`
+                  )}
+                </div>
+                <div style={{ color: '#4B5563' }}>
+                  {t(
+                    'This action is irreversible and will permanently remove this user account and its SID from Samba 4 AD DC.',
+                    'Esta ação é irreversível e removerá definitivamente esta conta de usuário e seu SID do Samba 4 AD DC.'
+                  )}
+                </div>
+              </div>
+
+              {deleteUserTarget.isProtectedAccount && (
+                <div
+                  style={{
+                    border: '1px solid #D1D5DB',
+                    backgroundColor: '#FFFFFF',
+                    padding: '10px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '6px',
+                    fontSize: '12px',
+                    color: '#374151',
+                  }}
+                >
+                  <span>
+                    {t(
+                      'This built-in or system-protected account cannot be deleted from Users and Computers.',
+                      'Esta conta interna ou protegida pelo sistema não pode ser excluída pelo módulo Usuários e Computadores.'
+                    )}
+                  </span>
+                </div>
+              )}
+
+              {deleteUserError && (
+                <MessageBar intent="error">
+                  <MessageBarBody>{deleteUserError}</MessageBarBody>
+                </MessageBar>
+              )}
+
+              <div style={{ height: '1px', backgroundColor: '#D1D5DB', marginTop: '4px' }} />
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button
+                  type="button"
+                  disabled={deleteUserSubmitting || deleteUserTarget.isProtectedAccount}
+                  onClick={() => void handleConfirmDeleteUser()}
+                  style={{
+                    minWidth: '80px',
+                    height: '24px',
+                    fontSize: '12px',
+                    backgroundColor: '#E1E1E1',
+                    border:
+                      deleteUserSubmitting || deleteUserTarget.isProtectedAccount
+                        ? '1px solid #CCCCCC'
+                        : '1px solid #0078D4',
+                    color:
+                      deleteUserSubmitting || deleteUserTarget.isProtectedAccount
+                        ? '#9CA3AF'
+                        : '#111827',
+                    cursor:
+                      deleteUserSubmitting || deleteUserTarget.isProtectedAccount
+                        ? 'default'
+                        : 'pointer',
+                  }}
+                >
+                  {deleteUserSubmitting
+                    ? t('Deleting...', 'Excluindo...')
+                    : t('Delete', 'Excluir')}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleteUserSubmitting}
+                  onClick={() => setDeleteUserTarget(null)}
+                  style={{
+                    minWidth: '80px',
+                    height: '24px',
+                    fontSize: '12px',
+                    backgroundColor: '#E1E1E1',
+                    border: '1px solid #ADADAD',
+                    color: '#111827',
+                    cursor: deleteUserSubmitting ? 'default' : 'pointer',
                   }}
                 >
                   {t('Cancel', 'Cancelar')}

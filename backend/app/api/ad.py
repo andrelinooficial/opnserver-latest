@@ -124,6 +124,10 @@ class DeleteComputerPayload(BaseModel):
     dn: str = Field(..., min_length=3, max_length=512)
 
 
+class DeleteUserPayload(BaseModel):
+    dn: str = Field(..., min_length=3, max_length=512)
+
+
 class CreateUserPayload(BaseModel):
     parentDn: str = Field(default="", max_length=512)
     firstName: str = Field(default="", max_length=64)
@@ -666,3 +670,94 @@ def create_ad_user(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro interno ao criar usuário: {exc}",
         ) from exc
+
+
+def _execute_delete_ad_user(
+    payload: DeleteUserPayload,
+    request: Request,
+    session: dict[str, Any],
+    db: Session,
+) -> dict[str, Any]:
+    """Executa exclusão segura de um usuário real no Samba 4 AD DC."""
+    try:
+        actor = _ensure_admin_user(session)
+        clean_dn = payload.dn.strip()
+        lower_dn = clean_dn.lower()
+
+        if (
+            lower_dn.startswith("cn=administrator,")
+            or lower_dn.startswith("cn=guest,")
+            or lower_dn.startswith("cn=krbtgt,")
+            or ",cn=builtin," in lower_dn
+            or ",ou=domain controllers," in lower_dn
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Esta conta é protegida pelo Active Directory e não pode ser excluída.",
+            )
+
+        res = _call_authd(
+            {"action": "delete_ad_user", "dn": clean_dn},
+            timeout_sec=25.0,
+        )
+        if not res.get("ok"):
+            err_detail = str(
+                res.get("error")
+                or res.get("detail")
+                or "Não foi possível excluir o usuário no Active Directory."
+            )
+            err_status = (
+                status.HTTP_403_FORBIDDEN
+                if "protegid" in err_detail.lower() or "não é permitido" in err_detail.lower()
+                else status.HTTP_400_BAD_REQUEST
+            )
+            raise HTTPException(status_code=err_status, detail=err_detail)
+
+        client_ip = request.headers.get("x-real-ip") or (
+            request.client.host if request.client else None
+        )
+        _record_audit_log(
+            db,
+            username=actor,
+            operation="delete_user",
+            target=clean_dn,
+            result="success",
+            source_ip=client_ip,
+        )
+
+        return {
+            "ok": True,
+            "deletedDn": str(res.get("deletedDn") or clean_dn),
+            "name": str(res.get("name") or ""),
+            "samAccountName": str(res.get("samAccountName") or ""),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("Erro inesperado ao excluir usuário")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Erro interno ao excluir usuário: {exc}",
+        ) from exc
+
+
+@router.delete("/user")
+def delete_ad_user(
+    payload: DeleteUserPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Exclui uma conta de usuário real do Samba 4 AD DC."""
+    return _execute_delete_ad_user(payload, request, session, db)
+
+
+@router.post("/user/delete")
+def delete_ad_user_post(
+    payload: DeleteUserPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Exclui uma conta de usuário via POST (compatível com proxies sem corpo em DELETE)."""
+    return _execute_delete_ad_user(payload, request, session, db)

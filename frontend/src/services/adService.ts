@@ -128,3 +128,15 @@ export function createAdUser(payload: CreateAdUserPayload) {
     body: JSON.stringify(payload),
   });
 }
+
+export function deleteAdUser(dn: string) {
+  return apiRequest<{
+    ok: boolean;
+    deletedDn: string;
+    name?: string;
+    samAccountName?: string;
+  }>('/ad/user/delete', {
+    method: 'POST',
+    body: JSON.stringify({ dn }),
+  });
+}

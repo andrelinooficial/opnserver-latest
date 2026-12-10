@@ -2095,6 +2095,11 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
             str(req.get("dn", "")),
         ), None
 
+    if action == "delete_ad_user":
+        return _delete_ad_user(
+            str(req.get("dn", "")),
+        ), None
+
     if action == "create_ad_user":
         return _create_ad_user(
             raw_parent_dn=str(req.get("parentDn", "")),
@@ -2722,6 +2727,116 @@ def _delete_ad_computer(raw_dn: str) -> dict[str, object]:
                 }
 
         return {"ok": True, "deletedDn": clean_dn, "name": comp_cn or target_name}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _delete_ad_user(raw_dn: str) -> dict[str, object]:
+    """Exclui uma conta de usuário real no Samba 4 AD DC (bloqueando contas críticas do sistema)."""
+    try:
+        _, _, base_dn = _get_ad_domain_info()
+        clean_dn = raw_dn.strip()
+        lower_dn = clean_dn.lower()
+
+        if not clean_dn or not lower_dn.endswith(f",{base_dn.lower()}"):
+            return {"ok": False, "error": "Distinguished Name do usuário fora do domínio."}
+
+        if f",ou=domain controllers,{base_dn.lower()}" in lower_dn or f",cn=builtin,{base_dn.lower()}" in lower_dn:
+            return {
+                "ok": False,
+                "error": "Não é permitido excluir contas internas ou de Controladores de Domínio.",
+            }
+
+        user_entries = _run_ldbsearch(
+            [
+                "-b",
+                clean_dn,
+                "-s",
+                "base",
+                "(&(objectClass=user)(!(objectClass=computer)))",
+                "dn",
+                "cn",
+                "sAMAccountName",
+                "isCriticalSystemObject",
+            ]
+        )
+        if not user_entries:
+            return {"ok": False, "error": "Usuário não encontrado no Samba 4 AD DC."}
+
+        entry = user_entries[0]
+        user_cn = (entry.get("cn") or [""])[0].strip()
+        user_sam = (entry.get("samaccountname") or [""])[0].strip()
+        is_critical = (entry.get("iscriticalsystemobject") or [""])[0].strip().upper() == "TRUE"
+
+        protected_accounts = {"administrator", "guest", "krbtgt"}
+        if (
+            is_critical
+            or user_sam.lower() in protected_accounts
+            or user_cn.lower() in protected_accounts
+            or user_sam.lower().startswith("dns-")
+        ):
+            return {
+                "ok": False,
+                "error": f"A conta '{user_sam or user_cn}' é protegida pelo sistema e não pode ser excluída.",
+            }
+
+        samba_tool_bin = _resolve_samba_tool()
+        target_name = user_sam or user_cn
+        if samba_tool_bin and target_name:
+            res = subprocess.run(
+                [samba_tool_bin, "user", "delete", target_name],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if res.returncode == 0:
+                return {
+                    "ok": True,
+                    "deletedDn": clean_dn,
+                    "name": user_cn or target_name,
+                    "samAccountName": user_sam,
+                }
+            tool_err = (res.stderr or res.stdout or "").strip()
+        else:
+            tool_err = ""
+
+        # Fallback com ldbdel (bottom-up) caso o samba-tool não esteja disponível ou haja subobjetos
+        ldbdel_bin = shutil.which("ldbdel") or "/usr/bin/ldbdel"
+        if not Path(ldbdel_bin).is_file():
+            return {
+                "ok": False,
+                "error": tool_err or "Falha ao excluir usuário: samba-tool/ldbdel indisponível.",
+            }
+
+        descendants = _run_ldbsearch(["-b", clean_dn, "-s", "sub", "(objectClass=*)", "dn"])
+        dns_to_delete = [
+            (item.get("dn") or [""])[0].strip()
+            for item in descendants
+            if (item.get("dn") or [""])[0].strip()
+        ]
+        dns_to_delete.sort(key=lambda d: len(d.split(",")), reverse=True)
+        for target_dn in dns_to_delete:
+            del_res = subprocess.run(
+                [ldbdel_bin, "-H", "/var/lib/samba/private/sam.ldb", target_dn],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if del_res.returncode != 0:
+                err_msg = (del_res.stderr or del_res.stdout or "").strip()
+                return {
+                    "ok": False,
+                    "error": err_msg or tool_err or f"ldbdel falhou ao remover '{target_dn}' (código {del_res.returncode}).",
+                }
+
+        return {
+            "ok": True,
+            "deletedDn": clean_dn,
+            "name": user_cn or target_name,
+            "samAccountName": user_sam,
+        }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
