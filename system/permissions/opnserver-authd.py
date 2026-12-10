@@ -30,7 +30,7 @@ import sys
 import termios
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SOCKET_PATH = Path(os.environ.get("OPNSERVER_AUTH_SOCKET", "/run/opnserver-auth/auth.sock"))
@@ -3246,6 +3246,7 @@ def _get_ad_user_details(raw_dn: str) -> dict[str, object]:
                 "homeDrive",
                 "memberOf",
                 "primaryGroupID",
+                "accountExpires",
             ]
         )
         if not entries:
@@ -3277,6 +3278,23 @@ def _get_ad_user_details(raw_dn: str) -> dict[str, object]:
 
         primary_gid = (entry.get("primarygroupid") or ["513"])[0].strip()
         primary_group = _resolve_primary_group(base_dn, primary_gid)
+
+        acct_exp_raw = (entry.get("accountexpires") or ["0"])[0].strip()
+        try:
+            acct_exp_val = int(acct_exp_raw)
+        except ValueError:
+            acct_exp_val = 0
+        if acct_exp_val <= 0 or acct_exp_val >= 9223372036854775807:
+            acct_exp_never = True
+            acct_exp_date = ""
+        else:
+            unix_ts = (acct_exp_val / 10_000_000) - 11644473600
+            local_dt = datetime.fromtimestamp(unix_ts, tz=timezone.utc).astimezone()
+            if local_dt.hour == 0 and local_dt.minute == 0 and local_dt.second == 0:
+                acct_exp_date = (local_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+            else:
+                acct_exp_date = local_dt.strftime("%Y-%m-%d")
+            acct_exp_never = False
         member_of_groups: list[dict[str, object]] = []
         if primary_group:
             member_of_groups.append(
@@ -3332,6 +3350,8 @@ def _get_ad_user_details(raw_dn: str) -> dict[str, object]:
             "homeDrive": (entry.get("homedrive") or [""])[0],
             "primaryGroupName": primary_group["name"] if primary_group else "Domain Users",
             "memberOfGroups": member_of_groups,
+            "accountExpiresNever": acct_exp_never,
+            "accountExpiresDate": acct_exp_date,
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -3374,6 +3394,7 @@ def _update_ad_user(req: dict[str, object]) -> dict[str, object]:
                 "homeDrive",
                 "memberOf",
                 "primaryGroupID",
+                "accountExpires",
             ]
         )
         if not entries:
@@ -3438,6 +3459,68 @@ def _update_ad_user(req: dict[str, object]) -> dict[str, object]:
                 "error": "Não é permitido desabilitar a conta interna Administrator.",
             }
 
+        raw_profile_path = str(req.get("profilePath", "")).strip()
+        raw_script_path = str(req.get("scriptPath", "")).strip()
+        raw_home_dir = str(req.get("homeDirectory", "")).strip()
+        raw_home_drive = str(req.get("homeDrive", "")).strip().upper()
+
+        # Expansão de %username% igual ao comportamento nativo do Windows Server ADUC
+        def _expand_username(val: str) -> str:
+            return re.sub(r"%username%", new_sam, val, flags=re.IGNORECASE)
+
+        profile_path = _expand_username(raw_profile_path)
+        script_path = _expand_username(raw_script_path)
+        home_dir = _expand_username(raw_home_dir)
+        home_drive = raw_home_drive
+
+        def _has_unsafe_path_chars(val: str) -> bool:
+            if any(ord(c) < 32 for c in val):
+                return True
+            if any(ch in val for ch in ('"', "<", ">", "|", "*", "?")):
+                return True
+            parts = re.split(r"[\\/]+", val)
+            return any(p == ".." for p in parts)
+
+        if profile_path:
+            if _has_unsafe_path_chars(profile_path) or not re.match(r"^\\\\[^\\]+\\[^\\]+", profile_path):
+                return {
+                    "ok": False,
+                    "error": "Caminho do perfil inválido. Utilize um caminho UNC válido (ex.: \\\\servidor\\perfis\\usuario).",
+                }
+
+        if script_path:
+            if (
+                _has_unsafe_path_chars(script_path)
+                or script_path.startswith(("\\", "/"))
+                or ":" in script_path
+            ):
+                return {
+                    "ok": False,
+                    "error": "Script de logon inválido. Informe apenas o caminho relativo ao compartilhamento NETLOGON (ex.: logon.bat).",
+                }
+
+        if not home_dir:
+            home_drive = ""
+        else:
+            if _has_unsafe_path_chars(home_dir):
+                return {"ok": False, "error": "Caminho da pasta base inválido."}
+            if home_drive:
+                if not re.match(r"^[D-Z]:$", home_drive):
+                    return {"ok": False, "error": "Unidade de rede inválida para pasta base (use D: até Z:)."}
+                if not re.match(r"^\\\\[^\\]+\\[^\\]+", home_dir):
+                    return {
+                        "ok": False,
+                        "error": "Ao conectar uma unidade de rede na pasta base, informe um caminho UNC válido (ex.: \\\\servidor\\home\\usuario).",
+                    }
+            else:
+                is_unc = bool(re.match(r"^\\\\[^\\]+\\[^\\]+", home_dir))
+                is_win_local = bool(re.match(r"^[A-Za-z]:\\", home_dir))
+                if not is_unc and not is_win_local:
+                    return {
+                        "ok": False,
+                        "error": "Caminho local da pasta base inválido (ex.: C:\\Dados ou \\\\servidor\\pasta).",
+                    }
+
         attr_map = [
             ("givenName", "givenname", str(req.get("firstName", "")).strip()),
             ("initials", "initials", str(req.get("initials", "")).strip()[:6]),
@@ -3450,10 +3533,10 @@ def _update_ad_user(req: dict[str, object]) -> dict[str, object]:
             ("wWWHomePage", "wwwhomepage", str(req.get("webPage", "")).strip()),
             ("userPrincipalName", "userprincipalname", new_upn),
             ("sAMAccountName", "samaccountname", new_sam),
-            ("profilePath", "profilepath", str(req.get("profilePath", "")).strip()),
-            ("scriptPath", "scriptpath", str(req.get("scriptPath", "")).strip()),
-            ("homeDirectory", "homedirectory", str(req.get("homeDirectory", "")).strip()),
-            ("homeDrive", "homedrive", str(req.get("homeDrive", "")).strip()),
+            ("profilePath", "profilepath", profile_path),
+            ("scriptPath", "scriptpath", script_path),
+            ("homeDirectory", "homedirectory", home_dir),
+            ("homeDrive", "homedrive", home_drive),
         ]
 
         ldif_ops: list[str] = []
@@ -3489,6 +3572,38 @@ def _update_ad_user(req: dict[str, object]) -> dict[str, object]:
 
         if unlock_account:
             ldif_ops.append("replace: lockoutTime\nlockoutTime: 0")
+
+        acct_exp_never = bool(req.get("accountExpiresNever", True))
+        acct_exp_date = str(req.get("accountExpiresDate", "")).strip()
+        current_exp_raw = (entry.get("accountexpires") or ["0"])[0].strip()
+        try:
+            current_exp_int = int(current_exp_raw)
+        except ValueError:
+            current_exp_int = 0
+
+        if not acct_exp_never:
+            if is_protected_sam or current_sam.lower().startswith("dns-"):
+                return {
+                    "ok": False,
+                    "error": f"Não é permitido definir data de vencimento para a conta protegida '{current_sam}'.",
+                }
+            if not re.match(r"^\d{4}-\d{2}-\d{2}$", acct_exp_date):
+                return {"ok": False, "error": "Data de vencimento da conta inválida (use AAAA-MM-DD)."}
+            try:
+                parsed_day = datetime.strptime(acct_exp_date, "%Y-%m-%d")
+            except ValueError:
+                return {"ok": False, "error": "Data de vencimento da conta inválida."}
+            local_tz = datetime.now().astimezone().tzinfo
+            end_of_day_local = (parsed_day + timedelta(days=1)).replace(
+                hour=0, minute=0, second=0, microsecond=0, tzinfo=local_tz
+            )
+            end_of_day_utc = end_of_day_local.astimezone(timezone.utc)
+            target_filetime = int((end_of_day_utc.timestamp() + 11644473600) * 10_000_000)
+            if current_exp_int != target_filetime:
+                ldif_ops.append(f"replace: accountExpires\naccountExpires: {target_filetime}")
+        else:
+            if current_exp_int not in (0, 9223372036854775807):
+                ldif_ops.append("replace: accountExpires\naccountExpires: 0")
 
         raw_logon_hours = req.get("logonHours")
         if isinstance(raw_logon_hours, list) and len(raw_logon_hours) == 168:

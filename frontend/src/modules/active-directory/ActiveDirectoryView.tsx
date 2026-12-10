@@ -618,6 +618,8 @@ export function ActiveDirectoryView() {
     homeDirectory: string;
     primaryGroupName: string;
     memberOfGroups: AdUserGroupMembership[];
+    accountExpiresNever: boolean;
+    accountExpiresDate: string;
   } | null>(null);
   const [selectedMemberGroupDn, setSelectedMemberGroupDn] = useState<string>('');
   const [groupPickerOpen, setGroupPickerOpen] = useState<boolean>(false);
@@ -1185,6 +1187,8 @@ export function ActiveDirectoryView() {
       homeDirectory: details.homeDirectory ?? '',
       primaryGroupName: details.primaryGroupName || 'Domain Users',
       memberOfGroups: Array.isArray(details.memberOfGroups) ? details.memberOfGroups : [],
+      accountExpiresNever: details.accountExpiresNever !== false,
+      accountExpiresDate: details.accountExpiresDate ?? '',
     });
     setSelectedMemberGroupDn('');
   }
@@ -1250,7 +1254,10 @@ export function ActiveDirectoryView() {
               .filter((g) => !g.isPrimary)
               .map((g) => g.dn.toLowerCase())
               .sort()
-          ))
+          ) ||
+        userPropsForm.accountExpiresNever !== (userPropsInitial.accountExpiresNever !== false) ||
+        (!userPropsForm.accountExpiresNever &&
+          userPropsForm.accountExpiresDate !== (userPropsInitial.accountExpiresDate ?? '')))
   );
 
   async function saveUserProperties(closeAfter: boolean) {
@@ -1258,6 +1265,12 @@ export function ActiveDirectoryView() {
     if (!userPropsForm.userLogonName.trim() || !userPropsForm.samAccountName.trim()) {
       setUserPropsError(
         t('User logon name is required.', 'O nome de logon do usuário é obrigatório.')
+      );
+      return;
+    }
+    if (!userPropsForm.accountExpiresNever && !userPropsForm.accountExpiresDate.trim()) {
+      setUserPropsError(
+        t('Select an account expiration date.', 'Informe a data de vencimento da conta.')
       );
       return;
     }
@@ -1291,6 +1304,8 @@ export function ActiveDirectoryView() {
             ? userPropsForm.homeDrive
             : '',
         memberOfDns: userPropsForm.memberOfGroups.filter((g) => !g.isPrimary).map((g) => g.dn),
+        accountExpiresNever: userPropsForm.accountExpiresNever,
+        accountExpiresDate: userPropsForm.accountExpiresNever ? '' : userPropsForm.accountExpiresDate,
       });
       applyUserDetailsToForm(updated);
       await loadNodeObjects(selectedNodeDn);
@@ -3800,6 +3815,85 @@ export function ActiveDirectoryView() {
                           />
                           <span>{t('Account is disabled', 'A conta está desabilitada')}</span>
                         </label>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        border: '1px solid #D1D5DB',
+                        padding: '8px 10px',
+                        marginTop: '4px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '6px',
+                      }}
+                    >
+                      <span style={{ fontWeight: 600, color: '#111827' }}>
+                        {t('Account expires', 'Vencimento da conta')}
+                      </span>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                        <input
+                          type="radio"
+                          name="opn-account-expires"
+                          disabled={userPropsSaving}
+                          checked={userPropsForm.accountExpiresNever}
+                          onChange={() =>
+                            setUserPropsForm((p) => (p ? { ...p, accountExpiresNever: true } : p))
+                          }
+                        />
+                        <span>{t('Never', 'Nunca')}</span>
+                      </label>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                          <input
+                            type="radio"
+                            name="opn-account-expires"
+                            disabled={
+                              userPropsSaving ||
+                              ['administrator', 'guest', 'krbtgt'].includes(
+                                (userPropsInitial?.samAccountName || '').toLowerCase()
+                              )
+                            }
+                            checked={!userPropsForm.accountExpiresNever}
+                            onChange={() =>
+                              setUserPropsForm((p) => {
+                                if (!p) return p;
+                                const todayIso = new Date().toISOString().slice(0, 10);
+                                return {
+                                  ...p,
+                                  accountExpiresNever: false,
+                                  accountExpiresDate: p.accountExpiresDate || todayIso,
+                                };
+                              })
+                            }
+                          />
+                          <span>{t('End of:', 'Ao final do dia:')}</span>
+                        </label>
+                        <input
+                          type="date"
+                          disabled={
+                            userPropsSaving ||
+                            userPropsForm.accountExpiresNever ||
+                            ['administrator', 'guest', 'krbtgt'].includes(
+                              (userPropsInitial?.samAccountName || '').toLowerCase()
+                            )
+                          }
+                          value={userPropsForm.accountExpiresDate}
+                          onChange={(e) =>
+                            setUserPropsForm((p) =>
+                              p ? { ...p, accountExpiresNever: false, accountExpiresDate: e.target.value } : p
+                            )
+                          }
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            height: '22px',
+                            padding: '0 6px',
+                            border: '1px solid #9CA3AF',
+                            backgroundColor: userPropsForm.accountExpiresNever ? '#F3F4F6' : '#FFFFFF',
+                            fontSize: '12px',
+                          }}
+                        />
                       </div>
                     </div>
                   </>

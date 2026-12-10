@@ -203,6 +203,8 @@ export interface AdUserDetails {
   homeDrive?: string;
   primaryGroupName?: string;
   memberOfGroups?: AdUserGroupMembership[];
+  accountExpiresNever?: boolean;
+  accountExpiresDate?: string;
 }
 
 export interface UpdateAdUserPayload {
@@ -229,6 +231,8 @@ export interface UpdateAdUserPayload {
   homeDirectory?: string;
   homeDrive?: string;
   memberOfDns?: string[];
+  accountExpiresNever?: boolean;
+  accountExpiresDate?: string;
 }
 
 export function fetchAdGroups() {

@@ -174,6 +174,8 @@ class UpdateUserPayload(BaseModel):
     homeDirectory: str = Field(default="", max_length=260)
     homeDrive: str = Field(default="", max_length=4)
     memberOfDns: list[str] | None = None
+    accountExpiresNever: bool = True
+    accountExpiresDate: str = Field(default="", max_length=10)
 
 
 class UpdateOuPayload(BaseModel):
@@ -935,6 +937,8 @@ def _execute_update_ad_user(
                 "homeDirectory": payload.homeDirectory,
                 "homeDrive": payload.homeDrive,
                 "memberOfDns": payload.memberOfDns,
+                "accountExpiresNever": payload.accountExpiresNever,
+                "accountExpiresDate": payload.accountExpiresDate,
             },
             timeout_sec=25.0,
         )
