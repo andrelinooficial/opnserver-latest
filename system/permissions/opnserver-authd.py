@@ -2898,6 +2898,12 @@ def _create_ad_user(
         if not password or "\x00" in password or "\n" in password or "\r" in password:
             return {"ok": False, "error": "Senha inválida."}
 
+        if must_change_password and cannot_change_password:
+            return {
+                "ok": False,
+                "error": "As opções 'O usuário deve alterar a senha no próximo logon' e 'O usuário não pode alterar a senha' são incompatíveis.",
+            }
+
         existing_user = _run_ldbsearch(
             ["-b", base_dn, "-s", "sub", f"(sAMAccountName={sam})", "dn"]
         )
@@ -2992,6 +2998,36 @@ def _create_ad_user(
                 ldif_body = "\n-\n".join(ldif_ops)
                 ldif_payload = f"{_ldif_attr('dn', created_dn)}\nchangetype: modify\n{ldif_body}\n"
                 _run_ldbmodify(ldif_payload)
+
+        if cannot_change_password:
+            # No AD/Samba, "User cannot change password" é aplicado via ACEs de negação (Deny)
+            # do direito estendido User-Change-Password (ab721a53-1e2f-11d0-9819-00aa0040529b)
+            # para Everyone (WD) e Principal Self (PS) no nTSecurityDescriptor do usuário.
+            change_pwd_guid = "ab721a53-1e2f-11d0-9819-00aa0040529b"
+            for trustee in ("WD", "PS"):
+                acl_res = subprocess.run(
+                    [
+                        samba_tool_bin,
+                        "dsacl",
+                        "set",
+                        "-H",
+                        "/var/lib/samba/private/sam.ldb",
+                        "--action=deny",
+                        f"--objectdn={created_dn}",
+                        f"--sddl=(OD;;CR;{change_pwd_guid};;{trustee})",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                if acl_res.returncode != 0:
+                    err_msg = (acl_res.stderr or acl_res.stdout or "").strip()
+                    return {
+                        "ok": False,
+                        "error": err_msg
+                        or f"Usuário criado, mas falhou ao aplicar restrição 'O usuário não pode alterar a senha' ({trustee}, código {acl_res.returncode}).",
+                    }
 
         if password_never_expires:
             exp_res = subprocess.run(
