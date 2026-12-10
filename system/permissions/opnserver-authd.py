@@ -2163,6 +2163,41 @@ def _run_ldbsearch(args: list[str]) -> list[dict[str, list[str]]]:
     return _parse_ldif_entries(res.stdout)
 
 
+def _ldif_attr(attr: str, value: str) -> str:
+    """Formata um par atributo/valor em LDIF (usa base64 quando há caracteres não-ASCII ou especiais)."""
+    is_safe_ascii = (
+        bool(value)
+        and all(32 <= ord(ch) <= 126 for ch in value)
+        and value[0] not in (" ", ":", "<")
+        and not value.endswith(" ")
+    )
+    if is_safe_ascii:
+        return f"{attr}: {value}"
+    encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+    return f"{attr}:: {encoded}"
+
+
+def _run_ldbmodify(ldif_text: str) -> None:
+    """Executa ldbmodify contra /var/lib/samba/private/sam.ldb usando entrada LDIF via stdin."""
+    sam_ldb = Path("/var/lib/samba/private/sam.ldb")
+    if not sam_ldb.exists():
+        raise RuntimeError("Samba 4 AD DC ainda não foi promovido neste servidor.")
+    ldb_bin = shutil.which("ldbmodify") or "/usr/bin/ldbmodify"
+    if not Path(ldb_bin).is_file():
+        raise RuntimeError("Utilitário 'ldbmodify' (ldb-tools) não encontrado no servidor.")
+    res = subprocess.run(
+        [ldb_bin, "-H", str(sam_ldb)],
+        input=ldif_text,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if res.returncode != 0:
+        err_msg = (res.stderr or res.stdout or "").strip()
+        raise RuntimeError(err_msg or f"ldbmodify falhou com código {res.returncode}.")
+
+
 def _get_ad_domain_info() -> tuple[str, str, str]:
     """Retorna (domainName, netbiosName, baseDn) reais do Samba 4 AD DC provisionado."""
     base_dn = ""
@@ -2653,6 +2688,13 @@ def _create_ad_user(
         if existing_user:
             return {"ok": False, "error": f"Já existe uma conta com o logon '{sam}' no domínio."}
 
+        target_upn = f"{logon}@{domain_name}"
+        existing_upn = _run_ldbsearch(
+            ["-b", base_dn, "-s", "sub", f"(userPrincipalName={target_upn})", "dn"]
+        )
+        if existing_upn:
+            return {"ok": False, "error": f"Já existe uma conta com o UPN '{target_upn}' no domínio."}
+
         samba_tool_bin = _resolve_samba_tool()
         if not samba_tool_bin:
             return {"ok": False, "error": "Binário 'samba-tool' não encontrado no servidor."}
@@ -2669,21 +2711,21 @@ def _create_ad_user(
         clean_last = last_name.strip()
         clean_full = full_name.strip() or " ".join(p for p in (clean_first, clean_last) if p) or sam
 
+        # `samba-tool user create` não aceita `--upn` (e `--initials` varia por versão),
+        # portanto esses atributos são aplicados via `ldbmodify` logo após a criação.
         cmd = [
             samba_tool_bin,
             "user",
             "create",
             sam,
             password,
-            f"--userou={relative_ou}",
-            f"--upn={logon}@{domain_name}",
         ]
+        if relative_ou and relative_ou.lower() != "cn=users":
+            cmd.append(f"--userou={relative_ou}")
         if clean_first:
             cmd.append(f"--given-name={clean_first}")
         elif clean_full and not clean_last:
             cmd.append(f"--given-name={clean_full}")
-        if clean_initials:
-            cmd.append(f"--initials={clean_initials}")
         if clean_last:
             cmd.append(f"--surname={clean_last}")
 
@@ -2695,26 +2737,19 @@ def _create_ad_user(
             err_msg = (res.stderr or res.stdout or "").strip()
             return {"ok": False, "error": err_msg or f"samba-tool user create falhou (código {res.returncode})."}
 
-        if password_never_expires:
-            subprocess.run(
-                [samba_tool_bin, "user", "setexpiry", sam, "--noexpiry"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
-
-        if account_disabled:
-            subprocess.run(
-                [samba_tool_bin, "user", "disable", sam],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
-
         created_entries = _run_ldbsearch(
-            ["-b", target_parent, "-s", "one", f"(sAMAccountName={sam})", "dn", "cn"]
+            [
+                "-b",
+                target_parent,
+                "-s",
+                "one",
+                f"(sAMAccountName={sam})",
+                "dn",
+                "cn",
+                "userPrincipalName",
+                "displayName",
+                "initials",
+            ]
         )
         created_dn = (
             (created_entries[0].get("dn") or [""])[0]
@@ -2722,12 +2757,62 @@ def _create_ad_user(
             else f"CN={clean_full},{target_parent}"
         )
 
+        # Ajusta atributos não suportados diretamente pelo `samba-tool user create`
+        # (como userPrincipalName customizado, displayName e initials).
+        if created_entries:
+            entry = created_entries[0]
+            ldif_ops: list[str] = []
+            current_upn = (entry.get("userprincipalname") or [""])[0]
+            if current_upn.lower() != target_upn.lower():
+                ldif_ops.append(f"replace: userPrincipalName\n{_ldif_attr('userPrincipalName', target_upn)}")
+            current_display = (entry.get("displayname") or [""])[0]
+            if clean_full and current_display != clean_full:
+                ldif_ops.append(f"replace: displayName\n{_ldif_attr('displayName', clean_full)}")
+            current_initials = (entry.get("initials") or [""])[0]
+            if clean_initials and current_initials != clean_initials:
+                ldif_ops.append(f"replace: initials\n{_ldif_attr('initials', clean_initials)}")
+
+            if ldif_ops:
+                ldif_body = "\n-\n".join(ldif_ops)
+                ldif_payload = f"{_ldif_attr('dn', created_dn)}\nchangetype: modify\n{ldif_body}\n"
+                _run_ldbmodify(ldif_payload)
+
+        if password_never_expires:
+            exp_res = subprocess.run(
+                [samba_tool_bin, "user", "setexpiry", sam, "--noexpiry"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if exp_res.returncode != 0:
+                err_msg = (exp_res.stderr or exp_res.stdout or "").strip()
+                return {
+                    "ok": False,
+                    "error": err_msg or f"Usuário criado, mas falhou ao definir senha que nunca expira (código {exp_res.returncode}).",
+                }
+
+        if account_disabled:
+            dis_res = subprocess.run(
+                [samba_tool_bin, "user", "disable", sam],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            if dis_res.returncode != 0:
+                err_msg = (dis_res.stderr or dis_res.stdout or "").strip()
+                return {
+                    "ok": False,
+                    "error": err_msg or f"Usuário criado, mas falhou ao desabilitar a conta (código {dis_res.returncode}).",
+                }
+
         return {
             "ok": True,
             "dn": created_dn,
             "samAccountName": sam,
             "fullName": clean_full,
-            "upn": f"{logon}@{domain_name}",
+            "upn": target_upn,
             "parentDn": target_parent,
         }
     except Exception as exc:
