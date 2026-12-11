@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 _ALLOWED_ADMIN_USERS = {"opnserver", ".\\opnserver"}
 _PROTECTED_OUS_KEY = "ad_protected_ous"
 _HIDE_SYSTEM_OBJECTS_KEY = "ad_hide_system_users_groups"
+_QUARANTINED_COMPUTER_SPNS_KEY = "ad_quarantined_computer_spns"
 
 
 def _ensure_admin_user(session: dict[str, Any]) -> str:
@@ -77,6 +78,48 @@ def _save_hide_system_objects(db: Session, hide: bool) -> None:
         row.value = payload
     else:
         db.add(AppSetting(key=_HIDE_SYSTEM_OBJECTS_KEY, value=payload))
+    db.commit()
+
+
+def _guess_computer_sam_from_dn(dn: str) -> str:
+    """Deriva o sAMAccountName esperado (ex.: desktop01$) a partir do RDN CN=... do computador."""
+    first_rdn = dn.split(",", 1)[0].strip()
+    if first_rdn.upper().startswith("CN="):
+        cn_val = first_rdn[3:].strip().lower()
+        if cn_val:
+            return cn_val if cn_val.endswith("$") else f"{cn_val}$"
+    return ""
+
+
+def _load_quarantined_computer_spns(db: Session) -> dict[str, list[str]]:
+    """Lê do SQLite os SPNs em quarentena de computadores desativados (chave: sAMAccountName$)."""
+    try:
+        row = db.query(AppSetting).filter(AppSetting.key == _QUARANTINED_COMPUTER_SPNS_KEY).first()
+        if not row or not row.value:
+            return {}
+        parsed = json.loads(row.value)
+        if isinstance(parsed, dict):
+            result: dict[str, list[str]] = {}
+            for key, vals in parsed.items():
+                clean_key = str(key).strip().lower()
+                if clean_key and isinstance(vals, list):
+                    clean_vals = [str(v).strip() for v in vals if str(v).strip()]
+                    if clean_vals:
+                        result[clean_key] = clean_vals
+            return result
+    except Exception as exc:
+        logger.warning("Falha ao ler SPNs em quarentena no SQLite: %s", exc)
+    return {}
+
+
+def _save_quarantined_computer_spns(db: Session, spn_map: dict[str, list[str]]) -> None:
+    """Persiste no SQLite o mapa de SPNs em quarentena por computador."""
+    payload = json.dumps(spn_map, sort_keys=True)
+    row = db.query(AppSetting).filter(AppSetting.key == _QUARANTINED_COMPUTER_SPNS_KEY).first()
+    if row:
+        row.value = payload
+    else:
+        db.add(AppSetting(key=_QUARANTINED_COMPUTER_SPNS_KEY, value=payload))
     db.commit()
 
 
@@ -1005,6 +1048,16 @@ def _execute_delete_ad_computer(
                 ),
             )
 
+        quarantined = _load_quarantined_computer_spns(db)
+        sam_guess = _guess_computer_sam_from_dn(clean_dn)
+        removed_any = False
+        for key in (sam_guess, clean_dn.lower()):
+            if key and key in quarantined:
+                quarantined.pop(key, None)
+                removed_any = True
+        if removed_any:
+            _save_quarantined_computer_spns(db, quarantined)
+
         client_ip = request.headers.get("x-real-ip") or (
             request.client.host if request.client else None
         )
@@ -1081,12 +1134,38 @@ def set_ad_computer_status(
                 detail="Não é permitido ativar ou desativar um Controlador de Domínio (Domain Controller).",
             )
 
-        res = _call_authd(
-            {"action": "set_ad_computer_status", "dn": clean_dn, "enabled": payload.enabled},
-            timeout_sec=20.0,
-        )
+        quarantined = _load_quarantined_computer_spns(db)
+        sam_guess = _guess_computer_sam_from_dn(clean_dn)
+        authd_payload: dict[str, Any] = {
+            "action": "set_ad_computer_status",
+            "dn": clean_dn,
+            "enabled": payload.enabled,
+        }
+        if payload.enabled:
+            saved_spns = quarantined.get(sam_guess) or quarantined.get(clean_dn.lower()) or []
+            if saved_spns:
+                authd_payload["restore_spns"] = saved_spns
+
+        res = _call_authd(authd_payload, timeout_sec=20.0)
         if not res.get("ok"):
             _raise_computer_authd_error(res, "Não foi possível alterar o estado da conta de computador.")
+
+        sam_key = str(res.get("samAccountName") or "").strip().lower() or sam_guess
+        if not payload.enabled:
+            removed_spns = [
+                str(item).strip() for item in (res.get("removedSpns") or []) if str(item).strip()
+            ]
+            if removed_spns and sam_key:
+                quarantined[sam_key] = removed_spns
+                _save_quarantined_computer_spns(db, quarantined)
+        else:
+            changed = False
+            for key in (sam_key, sam_guess, clean_dn.lower()):
+                if key and key in quarantined:
+                    quarantined.pop(key, None)
+                    changed = True
+            if changed:
+                _save_quarantined_computer_spns(db, quarantined)
 
         client_ip = request.headers.get("x-real-ip") or (
             request.client.host if request.client else None

@@ -2169,6 +2169,7 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
         return _set_ad_computer_status(
             raw_dn=str(req.get("dn", "")),
             enabled=bool(req.get("enabled", True)),
+            restore_spns=req.get("restore_spns") if isinstance(req.get("restore_spns"), list) else None,
         ), None
 
     if action == "reset_ad_computer_account":
@@ -5112,6 +5113,7 @@ def _load_validated_computer_entry(
             "userAccountControl",
             "primaryGroupID",
             "memberOf",
+            "servicePrincipalName",
             "serverReferenceBL",
             "whenCreated",
             "whenChanged",
@@ -5141,8 +5143,31 @@ def _load_validated_computer_entry(
     return base_dn, clean_dn, entry, is_dc
 
 
-def _set_ad_computer_status(*, raw_dn: str, enabled: bool) -> dict[str, object]:
-    """Ativa ou desativa uma conta de computador no Samba 4 AD DC (bloqueando Domain Controllers)."""
+def _build_default_computer_spns(comp_cn: str, dns_host: str) -> list[str]:
+    """Constrói os SPNs padrão de uma estação ingressada no domínio caso não haja backup prévio."""
+    candidates: list[str] = []
+    for prefix in ("HOST", "RestrictedKrbHost"):
+        if comp_cn:
+            candidates.append(f"{prefix}/{comp_cn}")
+        if dns_host:
+            candidates.append(f"{prefix}/{dns_host}")
+    deduped: list[str] = []
+    seen: set[str] = set()
+    for spn in candidates:
+        low = spn.lower()
+        if low not in seen:
+            seen.add(low)
+            deduped.append(spn)
+    return deduped
+
+
+def _set_ad_computer_status(
+    *,
+    raw_dn: str,
+    enabled: bool,
+    restore_spns: list[object] | None = None,
+) -> dict[str, object]:
+    """Ativa ou desativa uma conta de computador no Samba 4 AD DC (com quarentena reversível de SPNs)."""
     try:
         loaded = _load_validated_computer_entry(raw_dn, require_non_dc=True)
         if isinstance(loaded, dict):
@@ -5151,6 +5176,10 @@ def _set_ad_computer_status(*, raw_dn: str, enabled: bool) -> dict[str, object]:
 
         comp_cn = (entry.get("cn") or [""])[0].strip()
         comp_sam = (entry.get("samaccountname") or [""])[0].strip()
+        dns_host = (entry.get("dnshostname") or [""])[0].strip()
+        existing_spns = [
+            s.strip() for s in (entry.get("serviceprincipalname") or []) if s and s.strip()
+        ]
         target_name = comp_sam or comp_cn
 
         samba_tool_bin = _resolve_samba_tool()
@@ -5191,12 +5220,62 @@ def _set_ad_computer_status(*, raw_dn: str, enabled: bool) -> dict[str, object]:
                 "error": "O comando foi executado, mas o atributo userAccountControl não refletiu o novo status no sam.ldb.",
             }
 
+        removed_spns: list[str] = []
+        restored_spns: list[str] = []
+
+        if not enabled:
+            if existing_spns:
+                try:
+                    _run_ldbmodify(
+                        f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\ndelete: servicePrincipalName\n"
+                    )
+                    removed_spns = existing_spns
+                except Exception as spn_exc:
+                    # Reverte o estado da conta se a quarentena de SPN falhar para evitar estado inconsistente
+                    if samba_tool_bin and target_name:
+                        subprocess.run(
+                            [samba_tool_bin, "user", "enable", target_name],
+                            capture_output=True,
+                            text=True,
+                            timeout=15,
+                            check=False,
+                        )
+                    return {
+                        "ok": False,
+                        "error": f"Falha ao colocar servicePrincipalName em quarentena ao desativar a máquina: {spn_exc}",
+                    }
+        else:
+            cleaned_restore: list[str] = []
+            seen_restore: set[str] = set()
+            for item in restore_spns or []:
+                spn_val = str(item or "").strip()
+                if not spn_val or any(ch in spn_val for ch in ("\r", "\n", "\x00")):
+                    continue
+                low = spn_val.lower()
+                if low not in seen_restore:
+                    seen_restore.add(low)
+                    cleaned_restore.append(spn_val)
+
+            if not cleaned_restore and not existing_spns:
+                cleaned_restore = _build_default_computer_spns(comp_cn, dns_host)
+
+            existing_lower = {s.lower() for s in existing_spns}
+            missing_spns = [s for s in cleaned_restore if s.lower() not in existing_lower]
+            if missing_spns:
+                spn_lines = "\n".join(_ldif_attr("servicePrincipalName", s) for s in missing_spns)
+                _run_ldbmodify(
+                    f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nadd: servicePrincipalName\n{spn_lines}\n"
+                )
+                restored_spns = missing_spns
+
         return {
             "ok": True,
             "dn": clean_dn,
             "name": comp_cn or target_name,
             "samAccountName": comp_sam,
             "enabled": is_now_enabled,
+            "removedSpns": removed_spns,
+            "restoredSpns": restored_spns,
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
