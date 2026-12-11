@@ -5273,7 +5273,23 @@ def _set_ad_computer_status(
                 else ""
             )
 
-            # 2. Marca bit 0x2 (ADS_UF_ACCOUNTDISABLE) e confirma no sam.ldb
+            # 2. Rotaciona unicodePwd com senha aleatória forte para derrubar imediatamente Netlogon/Kerberos no Samba 4
+            random_secret = f"{secrets.token_urlsafe(24)}Aa1!"
+            pw_res = subprocess.run(
+                [samba_tool_bin, "user", "setpassword", target_name, f"--newpassword={random_secret}"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if pw_res.returncode != 0:
+                err_msg = (pw_res.stderr or pw_res.stdout or "").strip()
+                return {
+                    "ok": False,
+                    "error": err_msg or f"Falha ao rotacionar senha da máquina ao desativar (código {pw_res.returncode}).",
+                }
+
+            # 3. Marca bit 0x2 (ADS_UF_ACCOUNTDISABLE) por último e confirma no sam.ldb
             res = subprocess.run(
                 [samba_tool_bin, "user", "disable", target_name],
                 capture_output=True,
@@ -5288,33 +5304,6 @@ def _set_ad_computer_status(
                     "error": err_msg or f"samba-tool user disable falhou (código {res.returncode}).",
                 }
 
-            verify_entries = _run_ldbsearch(
-                ["-b", clean_dn, "-s", "base", "(objectClass=computer)", "userAccountControl"]
-            )
-            verified_uac = int((verify_entries[0].get("useraccountcontrol") or ["0"])[0]) if verify_entries else 0
-            if (verified_uac & 0x2) == 0:
-                return {
-                    "ok": False,
-                    "error": "userAccountControl não refletiu o bloqueio (0x2) no sam.ldb.",
-                }
-
-            # 3. Rotaciona unicodePwd com senha aleatória forte para derrubar imediatamente Netlogon/Kerberos no Samba 4
-            random_secret = f"{secrets.token_urlsafe(24)}Aa1!"
-            pw_res = subprocess.run(
-                [samba_tool_bin, "user", "setpassword", target_name, f"--newpassword={random_secret}"],
-                capture_output=True,
-                text=True,
-                timeout=20,
-                check=False,
-            )
-            if pw_res.returncode != 0:
-                subprocess.run([samba_tool_bin, "user", "enable", target_name], capture_output=True, timeout=15, check=False)
-                err_msg = (pw_res.stderr or pw_res.stdout or "").strip()
-                return {
-                    "ok": False,
-                    "error": err_msg or f"Falha ao rotacionar senha da máquina ao desativar (código {pw_res.returncode}).",
-                }
-
             # 4. Suspende SPNs também no sam.ldb
             if existing_spns:
                 try:
@@ -5323,6 +5312,17 @@ def _set_ad_computer_status(
                     )
                 except Exception:
                     pass
+
+            # 5. Verificação final obrigatória de userAccountControl no sam.ldb
+            verify_entries = _run_ldbsearch(
+                ["-b", clean_dn, "-s", "base", "(objectClass=computer)", "userAccountControl"]
+            )
+            verified_uac = int((verify_entries[0].get("useraccountcontrol") or ["0"])[0]) if verify_entries else 0
+            if (verified_uac & 0x2) == 0:
+                return {
+                    "ok": False,
+                    "error": f"userAccountControl não refletiu o bloqueio (0x2) no sam.ldb (valor atual: {verified_uac}).",
+                }
 
             return {
                 "ok": True,
