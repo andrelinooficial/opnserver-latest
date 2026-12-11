@@ -2169,6 +2169,7 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
         return _set_ad_computer_status(
             raw_dn=str(req.get("dn", "")),
             enabled=bool(req.get("enabled", True)),
+            restore_spns=req.get("restore_spns") if isinstance(req.get("restore_spns"), list) else None,
         ), None
 
     if action == "reset_ad_computer_account":
@@ -5164,8 +5165,9 @@ def _set_ad_computer_status(
     *,
     raw_dn: str,
     enabled: bool,
+    restore_spns: list[object] | None = None,
 ) -> dict[str, object]:
-    """Ativa ou desativa uma conta de computador no Samba 4 AD DC preservando SPNs e segredo de confiança."""
+    """Ativa ou desativa uma conta de computador no Samba 4 AD DC com quarentena reversível de SPNs."""
     try:
         loaded = _load_validated_computer_entry(raw_dn, require_non_dc=True)
         if isinstance(loaded, dict):
@@ -5218,8 +5220,33 @@ def _set_ad_computer_status(
                 "error": "O comando foi executado, mas o atributo userAccountControl não refletiu o novo status no sam.ldb.",
             }
 
-        if enabled:
-            # Limpa eventual lockoutTime acumulado enquanto a conta esteve desativada
+        removed_spns: list[str] = []
+        restored_spns: list[str] = []
+
+        if not enabled:
+            # Samba 4 KDC não bloqueia TGS-REQ para HOST/<PC> apenas com bit 0x2;
+            # suspender servicePrincipalName garante bloqueio imediato de novos logons Kerberos.
+            if existing_spns:
+                try:
+                    _run_ldbmodify(
+                        f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\ndelete: servicePrincipalName\n"
+                    )
+                    removed_spns = existing_spns
+                except Exception as spn_exc:
+                    if samba_tool_bin and target_name:
+                        subprocess.run(
+                            [samba_tool_bin, "user", "enable", target_name],
+                            capture_output=True,
+                            text=True,
+                            timeout=15,
+                            check=False,
+                        )
+                    return {
+                        "ok": False,
+                        "error": f"Falha ao suspender servicePrincipalName ao desativar a máquina: {spn_exc}",
+                    }
+        else:
+            # Limpa eventual lockoutTime acumulado durante o período desativado
             try:
                 _run_ldbmodify(
                     f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nreplace: lockoutTime\nlockoutTime: 0\n"
@@ -5227,14 +5254,43 @@ def _set_ad_computer_status(
             except Exception:
                 pass
 
-            # Auto-recuperação: caso a máquina tenha ficado sem SPNs por versão anterior, restaura os SPNs padrão
-            if not existing_spns:
-                default_spns = _build_default_computer_spns(comp_cn, dns_host)
-                if default_spns:
-                    spn_lines = "\n".join(_ldif_attr("servicePrincipalName", s) for s in default_spns)
-                    _run_ldbmodify(
-                        f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nadd: servicePrincipalName\n{spn_lines}\n"
-                    )
+            cleaned_restore: list[str] = []
+            seen_restore: set[str] = set()
+            for item in restore_spns or []:
+                spn_val = str(item or "").strip()
+                if not spn_val or any(ch in spn_val for ch in ("\r", "\n", "\x00")):
+                    continue
+                low = spn_val.lower()
+                if low not in seen_restore:
+                    seen_restore.add(low)
+                    cleaned_restore.append(spn_val)
+
+            if not cleaned_restore and not existing_spns:
+                cleaned_restore = _build_default_computer_spns(comp_cn, dns_host)
+
+            existing_lower = {s.lower() for s in existing_spns}
+            missing_spns = [s for s in cleaned_restore if s.lower() not in existing_lower]
+            if missing_spns:
+                spn_lines = "\n".join(_ldif_attr("servicePrincipalName", s) for s in missing_spns)
+                _run_ldbmodify(
+                    f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nadd: servicePrincipalName\n{spn_lines}\n"
+                )
+                restored_spns = missing_spns
+
+            # Confirma que os SPNs estão presentes no sam.ldb após reativação
+            spn_check = _run_ldbsearch(
+                ["-b", clean_dn, "-s", "base", "(objectClass=computer)", "servicePrincipalName"]
+            )
+            final_spns = [
+                s.strip()
+                for s in ((spn_check[0].get("serviceprincipalname") if spn_check else None) or [])
+                if s and s.strip()
+            ]
+            if not final_spns:
+                return {
+                    "ok": False,
+                    "error": "A conta foi reativada, mas não foi possível confirmar a restauração dos SPNs no sam.ldb.",
+                }
 
         return {
             "ok": True,
@@ -5242,6 +5298,8 @@ def _set_ad_computer_status(
             "name": comp_cn or target_name,
             "samAccountName": comp_sam,
             "enabled": is_now_enabled,
+            "removedSpns": removed_spns,
+            "restoredSpns": restored_spns,
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
