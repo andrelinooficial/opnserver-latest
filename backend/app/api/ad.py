@@ -1750,9 +1750,11 @@ def _execute_update_ad_user(
             result="success",
             source_ip=client_ip,
         )
-        if payload.accountDisabled:
+        sam_lower = payload.samAccountName.strip().lower()
+        was_auto_disabled = sam_lower in _load_logon_hours_auto_disabled(db)
+        if payload.accountDisabled and not was_auto_disabled:
             _remove_logon_hours_auto_disabled(db, payload.samAccountName)
-        elif payload.logonHours is not None:
+        elif payload.logonHours is not None or was_auto_disabled:
             reconcile_ad_logon_hours_once(db)
         return res
     except HTTPException:
