@@ -5222,8 +5222,32 @@ def _set_ad_computer_status(
 
         removed_spns: list[str] = []
         restored_spns: list[str] = []
+        trust_revoked = False
 
         if not enabled:
+            if not samba_tool_bin or not target_name:
+                return {
+                    "ok": False,
+                    "error": "Utilitário samba-tool indisponível para revogar a chave de confiança da máquina.",
+                }
+
+            # Rotaciona unicodePwd com segredo aleatório forte para invalidar qualquer TGS/Netlogon da estação
+            random_secret = f"{secrets.token_urlsafe(24)}Aa1!"
+            pw_res = subprocess.run(
+                [samba_tool_bin, "user", "setpassword", target_name, f"--newpassword={random_secret}"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if pw_res.returncode != 0:
+                pw_err = (pw_res.stderr or pw_res.stdout or "").strip()
+                return {
+                    "ok": False,
+                    "error": pw_err or f"Falha ao revogar a chave da conta de computador (código {pw_res.returncode}).",
+                }
+            trust_revoked = True
+
             if existing_spns:
                 try:
                     _run_ldbmodify(
@@ -5232,14 +5256,13 @@ def _set_ad_computer_status(
                     removed_spns = existing_spns
                 except Exception as spn_exc:
                     # Reverte o estado da conta se a quarentena de SPN falhar para evitar estado inconsistente
-                    if samba_tool_bin and target_name:
-                        subprocess.run(
-                            [samba_tool_bin, "user", "enable", target_name],
-                            capture_output=True,
-                            text=True,
-                            timeout=15,
-                            check=False,
-                        )
+                    subprocess.run(
+                        [samba_tool_bin, "user", "enable", target_name],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                        check=False,
+                    )
                     return {
                         "ok": False,
                         "error": f"Falha ao colocar servicePrincipalName em quarentena ao desativar a máquina: {spn_exc}",
@@ -5276,6 +5299,7 @@ def _set_ad_computer_status(
             "enabled": is_now_enabled,
             "removedSpns": removed_spns,
             "restoredSpns": restored_spns,
+            "trustRevoked": trust_revoked,
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

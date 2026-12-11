@@ -654,6 +654,13 @@ export function ActiveDirectoryView() {
   } | null>(null);
   const [resetComputerSubmitting, setResetComputerSubmitting] = useState<boolean>(false);
   const [resetComputerError, setResetComputerError] = useState<string | null>(null);
+  const [disableComputerTarget, setDisableComputerTarget] = useState<{
+    dn: string;
+    name: string;
+    isDomainController: boolean;
+  } | null>(null);
+  const [disableComputerSubmitting, setDisableComputerSubmitting] = useState<boolean>(false);
+  const [disableComputerError, setDisableComputerError] = useState<string | null>(null);
   const [computerPropsOpen, setComputerPropsOpen] = useState<boolean>(false);
   const [computerPropsTab, setComputerPropsTab] = useState<'general' | 'os' | 'memberOf'>('general');
   const [computerPropsLoading, setComputerPropsLoading] = useState<boolean>(false);
@@ -2034,6 +2041,25 @@ export function ActiveDirectoryView() {
     }
   }
 
+  async function handleConfirmDisableComputer() {
+    if (!disableComputerTarget || disableComputerSubmitting) return;
+    setDisableComputerSubmitting(true);
+    setDisableComputerError(null);
+    try {
+      await setAdComputerStatus(disableComputerTarget.dn, false);
+      setDisableComputerTarget(null);
+      await loadNodeObjects(selectedNodeDn);
+    } catch (err) {
+      setDisableComputerError(
+        err instanceof Error
+          ? err.message
+          : t('Could not disable computer account.', 'Não foi possível desativar a conta de computador.')
+      );
+    } finally {
+      setDisableComputerSubmitting(false);
+    }
+  }
+
   async function handleConfirmResetComputer() {
     if (!resetComputerTarget || resetComputerSubmitting) return;
     setResetComputerSubmitting(true);
@@ -3251,7 +3277,20 @@ export function ActiveDirectoryView() {
                   type="button"
                   className={styles.contextMenuItem}
                   disabled={isDc}
-                  onClick={() => void handleToggleComputerStatus(computerContextMenu.dn, nextEnabled)}
+                  onClick={() => {
+                    if (nextEnabled) {
+                      void handleToggleComputerStatus(computerContextMenu.dn, true);
+                      return;
+                    }
+                    const target = computerContextMenu;
+                    setComputerContextMenu(null);
+                    setDisableComputerError(null);
+                    setDisableComputerTarget({
+                      dn: target.dn,
+                      name: target.name,
+                      isDomainController: isDc,
+                    });
+                  }}
                 >
                   {nextEnabled
                     ? t('Enable Account', 'Ativar Conta')
@@ -7316,6 +7355,131 @@ export function ActiveDirectoryView() {
                 }}
               >
                 {t('OK', 'OK')}
+              </button>
+            </div>
+          </div>
+        )}
+      </DraggableMmcWindow>
+
+      <DraggableMmcWindow open={Boolean(disableComputerTarget)} width="460px" onClose={() => { if (!disableComputerSubmitting) setDisableComputerTarget(null); }}>
+        {disableComputerTarget && (
+          <div
+            style={{
+              width: '460px',
+              backgroundColor: '#F0F0F0',
+              border: '1px solid #6B7280',
+              fontFamily: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif",
+              fontSize: '12px',
+              color: '#111827',
+            }}
+          >
+            <div
+              data-mmc-drag-handle="true"
+              style={{
+                height: '30px',
+                backgroundColor: '#FFFFFF',
+                borderBottom: '1px solid #D1D5DB',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '0 8px 0 12px',
+                cursor: 'move',
+                userSelect: 'none',
+              }}
+            >
+              <span>{t('Disable Computer Account', 'Desativar Conta de Computador')}</span>
+              <button
+                type="button"
+                aria-label={t('Close', 'Fechar')}
+                disabled={disableComputerSubmitting}
+                onClick={() => setDisableComputerTarget(null)}
+                style={{
+                  width: '22px',
+                  height: '22px',
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  cursor: 'pointer',
+                  fontSize: '15px',
+                  lineHeight: 1,
+                  color: '#374151',
+                }}
+              >
+                ×
+              </button>
+            </div>
+            <div style={{ padding: '16px 18px', backgroundColor: '#FFFFFF', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+                <MmcComputerIcon />
+                <div style={{ lineHeight: 1.45 }}>
+                  <div style={{ fontWeight: 600, marginBottom: '4px' }}>
+                    {t(
+                      `Disable computer account "${disableComputerTarget.name}"?`,
+                      `Deseja desativar a conta do computador "${disableComputerTarget.name}"?`
+                    )}
+                  </div>
+                  <div style={{ color: '#4B5563' }}>
+                    {t(
+                      'Disabling this workstation disables the AD account, quarantines its SPNs, and revokes its domain trust password so domain users cannot authenticate on it. When re-enabling later, the workstation will need to rejoin the domain or repair its secure channel.',
+                      'Ao desativar esta estação, a conta no AD será bloqueada, seus SPNs serão colocados em quarentena e a chave de confiança do domínio será revogada para impedir novos logons de domínio. Ao reativar futuramente, será necessário reingressar a máquina no domínio ou reparar o canal seguro.'
+                    )}
+                  </div>
+                </div>
+              </div>
+              {disableComputerTarget.isDomainController && (
+                <div style={{ padding: '8px 10px', backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C' }}>
+                  {t(
+                    'Domain Controllers cannot be disabled.',
+                    'Controladores de Domínio (Domain Controllers) não podem ser desativados.'
+                  )}
+                </div>
+              )}
+              {disableComputerError && (
+                <div style={{ padding: '8px 10px', backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#B91C1C' }}>
+                  {disableComputerError}
+                </div>
+              )}
+            </div>
+            <div
+              style={{
+                padding: '10px 18px 12px',
+                backgroundColor: '#F0F0F0',
+                borderTop: '1px solid #D1D5DB',
+                display: 'flex',
+                justifyContent: 'flex-end',
+                gap: '8px',
+              }}
+            >
+              <button
+                type="button"
+                disabled={disableComputerSubmitting || disableComputerTarget.isDomainController}
+                onClick={() => void handleConfirmDisableComputer()}
+                style={{
+                  minWidth: '86px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: disableComputerTarget.isDomainController ? '1px solid #CCCCCC' : '1px solid #0078D4',
+                  color: disableComputerTarget.isDomainController ? '#9CA3AF' : '#111827',
+                  cursor: disableComputerSubmitting || disableComputerTarget.isDomainController ? 'default' : 'pointer',
+                }}
+              >
+                {disableComputerSubmitting ? t('Disabling...', 'Desativando...') : t('Disable', 'Desativar')}
+              </button>
+              <button
+                type="button"
+                disabled={disableComputerSubmitting}
+                onClick={() => setDisableComputerTarget(null)}
+                style={{
+                  minWidth: '76px',
+                  height: '24px',
+                  fontSize: '12px',
+                  backgroundColor: '#E1E1E1',
+                  border: '1px solid #ADADAD',
+                  color: '#111827',
+                  cursor: 'pointer',
+                }}
+              >
+                {t('Cancel', 'Cancelar')}
               </button>
             </div>
           </div>
