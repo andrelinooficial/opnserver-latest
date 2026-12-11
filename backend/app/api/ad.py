@@ -25,6 +25,7 @@ _ALLOWED_ADMIN_USERS = {"opnserver", ".\\opnserver"}
 _PROTECTED_OUS_KEY = "ad_protected_ous"
 _HIDE_SYSTEM_OBJECTS_KEY = "ad_hide_system_users_groups"
 _QUARANTINED_COMPUTER_SPNS_KEY = "ad_quarantined_computer_spns"
+_DISABLED_COMPUTER_TRUST_KEY = "ad_disabled_computer_trust_backup"
 
 
 def _ensure_admin_user(session: dict[str, Any]) -> str:
@@ -120,6 +121,36 @@ def _save_quarantined_computer_spns(db: Session, spn_map: dict[str, list[str]]) 
         row.value = payload
     else:
         db.add(AppSetting(key=_QUARANTINED_COMPUTER_SPNS_KEY, value=payload))
+    db.commit()
+
+
+def _load_disabled_computer_trust_backups(db: Session) -> dict[str, dict[str, Any]]:
+    """Lê do SQLite o backup reversível da chave de confiança de computadores desativados."""
+    try:
+        row = db.query(AppSetting).filter(AppSetting.key == _DISABLED_COMPUTER_TRUST_KEY).first()
+        if not row or not row.value:
+            return {}
+        parsed = json.loads(row.value)
+        if isinstance(parsed, dict):
+            result: dict[str, dict[str, Any]] = {}
+            for key, val in parsed.items():
+                clean_key = str(key).strip().lower()
+                if clean_key and isinstance(val, dict):
+                    result[clean_key] = val
+            return result
+    except Exception as exc:
+        logger.warning("Falha ao ler backup de confiança de computadores no SQLite: %s", exc)
+    return {}
+
+
+def _save_disabled_computer_trust_backups(db: Session, trust_map: dict[str, dict[str, Any]]) -> None:
+    """Persiste no SQLite o backup reversível da chave de confiança por computador."""
+    payload = json.dumps(trust_map, sort_keys=True)
+    row = db.query(AppSetting).filter(AppSetting.key == _DISABLED_COMPUTER_TRUST_KEY).first()
+    if row:
+        row.value = payload
+    else:
+        db.add(AppSetting(key=_DISABLED_COMPUTER_TRUST_KEY, value=payload))
     db.commit()
 
 
@@ -1049,14 +1080,21 @@ def _execute_delete_ad_computer(
             )
 
         quarantined = _load_quarantined_computer_spns(db)
+        trust_backups = _load_disabled_computer_trust_backups(db)
         sam_guess = _guess_computer_sam_from_dn(clean_dn)
         removed_any = False
+        removed_trust_any = False
         for key in (sam_guess, clean_dn.lower()):
             if key and key in quarantined:
                 quarantined.pop(key, None)
                 removed_any = True
+            if key and key in trust_backups:
+                trust_backups.pop(key, None)
+                removed_trust_any = True
         if removed_any:
             _save_quarantined_computer_spns(db, quarantined)
+        if removed_trust_any:
+            _save_disabled_computer_trust_backups(db, trust_backups)
 
         client_ip = request.headers.get("x-real-ip") or (
             request.client.host if request.client else None
@@ -1135,6 +1173,7 @@ def set_ad_computer_status(
             )
 
         quarantined = _load_quarantined_computer_spns(db)
+        trust_backups = _load_disabled_computer_trust_backups(db)
         sam_guess = _guess_computer_sam_from_dn(clean_dn)
         authd_payload: dict[str, Any] = {
             "action": "set_ad_computer_status",
@@ -1142,6 +1181,9 @@ def set_ad_computer_status(
             "enabled": payload.enabled,
         }
         if payload.enabled:
+            saved_trust = trust_backups.get(sam_guess) or trust_backups.get(clean_dn.lower())
+            if saved_trust:
+                authd_payload["restore_trust"] = saved_trust
             saved_spns = quarantined.get(sam_guess) or quarantined.get(clean_dn.lower()) or []
             if saved_spns:
                 authd_payload["restore_spns"] = saved_spns
@@ -1152,20 +1194,24 @@ def set_ad_computer_status(
 
         sam_key = str(res.get("samAccountName") or "").strip().lower() or sam_guess
         if not payload.enabled:
-            removed_spns = [
-                str(item).strip() for item in (res.get("removedSpns") or []) if str(item).strip()
-            ]
-            if removed_spns and sam_key:
-                quarantined[sam_key] = removed_spns
-                _save_quarantined_computer_spns(db, quarantined)
+            trust_backup = res.get("trustBackup")
+            if isinstance(trust_backup, dict) and trust_backup.get("unicodePwdB64") and sam_key:
+                trust_backups[sam_key] = trust_backup
+                _save_disabled_computer_trust_backups(db, trust_backups)
         else:
-            changed = False
+            changed_spn = False
+            changed_trust = False
             for key in (sam_key, sam_guess, clean_dn.lower()):
                 if key and key in quarantined:
                     quarantined.pop(key, None)
-                    changed = True
-            if changed:
+                    changed_spn = True
+                if key and key in trust_backups:
+                    trust_backups.pop(key, None)
+                    changed_trust = True
+            if changed_spn:
                 _save_quarantined_computer_spns(db, quarantined)
+            if changed_trust:
+                _save_disabled_computer_trust_backups(db, trust_backups)
 
         client_ip = request.headers.get("x-real-ip") or (
             request.client.host if request.client else None

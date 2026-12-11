@@ -2169,6 +2169,7 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
         return _set_ad_computer_status(
             raw_dn=str(req.get("dn", "")),
             enabled=bool(req.get("enabled", True)),
+            restore_trust=req.get("restore_trust") if isinstance(req.get("restore_trust"), dict) else None,
             restore_spns=req.get("restore_spns") if isinstance(req.get("restore_spns"), list) else None,
         ), None
 
@@ -5161,13 +5162,79 @@ def _build_default_computer_spns(comp_cn: str, dns_host: str) -> list[str]:
     return deduped
 
 
+def _extract_ldif_b64_fields(raw_ldif: str, target_fields: set[str]) -> dict[str, str]:
+    """Extrai valores base64 (::) de saída LDIF sem tentar decodificar bytes binários como UTF-8."""
+    unfolded_lines: list[str] = []
+    for raw_line in raw_ldif.splitlines():
+        if raw_line.startswith(" ") and unfolded_lines:
+            unfolded_lines[-1] += raw_line[1:]
+        else:
+            unfolded_lines.append(raw_line)
+
+    wanted = {f.lower() for f in target_fields}
+    result: dict[str, str] = {}
+    for line in unfolded_lines:
+        if ":: " in line:
+            key, val = line.split(":: ", 1)
+            low_key = key.strip().lower()
+            if low_key in wanted:
+                result[low_key] = val.strip()
+    return result
+
+
+def _run_ldbmodify_with_controls(ldif_text: str, controls: list[str]) -> None:
+    """Executa ldbmodify contra sam.ldb passando controles LDB específicos (ex.: bypass_password_hash)."""
+    sam_ldb = Path("/var/lib/samba/private/sam.ldb")
+    if not sam_ldb.exists():
+        raise RuntimeError("Samba 4 AD DC ainda não foi promovido neste servidor.")
+    ldb_bin = shutil.which("ldbmodify") or "/usr/bin/ldbmodify"
+    if not Path(ldb_bin).is_file():
+        raise RuntimeError("Utilitário 'ldbmodify' (ldb-tools) não encontrado no servidor.")
+    cmd = [ldb_bin, "-H", str(sam_ldb)]
+    for ctrl in controls:
+        cmd.extend(["--controls", ctrl])
+    res = subprocess.run(
+        cmd,
+        input=ldif_text,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if res.returncode != 0:
+        err_msg = (res.stderr or res.stdout or "").strip()
+        raise RuntimeError(err_msg or f"ldbmodify falhou com código {res.returncode}.")
+
+
+def _read_computer_trust_secrets(samba_tool_bin: str, target_name: str) -> dict[str, str]:
+    """Lê unicodePwd e supplementalCredentials em base64 via samba-tool user getpassword."""
+    res = subprocess.run(
+        [
+            samba_tool_bin,
+            "user",
+            "getpassword",
+            target_name,
+            "--attributes=unicodePwd,supplementalCredentials",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    if res.returncode != 0:
+        err_msg = (res.stderr or res.stdout or "").strip()
+        raise RuntimeError(err_msg or f"samba-tool user getpassword falhou (código {res.returncode}).")
+    return _extract_ldif_b64_fields(res.stdout, {"unicodePwd", "supplementalCredentials"})
+
+
 def _set_ad_computer_status(
     *,
     raw_dn: str,
     enabled: bool,
+    restore_trust: dict[str, object] | None = None,
     restore_spns: list[object] | None = None,
 ) -> dict[str, object]:
-    """Ativa ou desativa uma conta de computador no Samba 4 AD DC com quarentena reversível de SPNs."""
+    """Ativa ou desativa uma conta de computador no Samba 4 AD DC com backup/restauração reversível da chave de confiança."""
     try:
         loaded = _load_validated_computer_entry(raw_dn, require_non_dc=True)
         if isinstance(loaded, dict):
@@ -5183,10 +5250,32 @@ def _set_ad_computer_status(
         target_name = comp_sam or comp_cn
 
         samba_tool_bin = _resolve_samba_tool()
-        if samba_tool_bin and target_name:
-            subcmd = "enable" if enabled else "disable"
+        if not samba_tool_bin or not target_name:
+            return {"ok": False, "error": "Utilitário samba-tool ou sAMAccountName indisponível."}
+
+        if not enabled:
+            # 1. Backup obrigatório da chave de confiança atual antes de desativar/rotacionar
+            secrets_b64 = _read_computer_trust_secrets(samba_tool_bin, target_name)
+            unicode_pwd_b64 = secrets_b64.get("unicodepwd", "")
+            supp_creds_b64 = secrets_b64.get("supplementalcredentials", "")
+            if not unicode_pwd_b64:
+                return {
+                    "ok": False,
+                    "error": "Não foi possível obter unicodePwd da conta de computador para backup seguro.",
+                }
+
+            pwd_last_set_entries = _run_ldbsearch(
+                ["-b", clean_dn, "-s", "base", "(objectClass=computer)", "pwdLastSet"]
+            )
+            pwd_last_set = (
+                (pwd_last_set_entries[0].get("pwdlastset") or [""])[0].strip()
+                if pwd_last_set_entries
+                else ""
+            )
+
+            # 2. Marca bit 0x2 (ADS_UF_ACCOUNTDISABLE) e confirma no sam.ldb
             res = subprocess.run(
-                [samba_tool_bin, "user", subcmd, target_name],
+                [samba_tool_bin, "user", "disable", target_name],
                 capture_output=True,
                 text=True,
                 timeout=15,
@@ -5196,110 +5285,155 @@ def _set_ad_computer_status(
                 err_msg = (res.stderr or res.stdout or "").strip()
                 return {
                     "ok": False,
-                    "error": err_msg or f"samba-tool user {subcmd} falhou (código {res.returncode}).",
+                    "error": err_msg or f"samba-tool user disable falhou (código {res.returncode}).",
                 }
-        else:
-            uac_raw = (entry.get("useraccountcontrol") or ["4096"])[0].strip()
-            try:
-                uac = int(uac_raw)
-            except ValueError:
-                uac = 4096
-            new_uac = (uac & ~0x2) if enabled else (uac | 0x2)
-            _run_ldbmodify(
-                f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nreplace: userAccountControl\nuserAccountControl: {new_uac}\n"
+
+            verify_entries = _run_ldbsearch(
+                ["-b", clean_dn, "-s", "base", "(objectClass=computer)", "userAccountControl"]
             )
+            verified_uac = int((verify_entries[0].get("useraccountcontrol") or ["0"])[0]) if verify_entries else 0
+            if (verified_uac & 0x2) == 0:
+                return {
+                    "ok": False,
+                    "error": "userAccountControl não refletiu o bloqueio (0x2) no sam.ldb.",
+                }
 
-        verify_entries = _run_ldbsearch(
-            ["-b", clean_dn, "-s", "base", "(objectClass=computer)", "userAccountControl"]
-        )
-        verified_uac = int((verify_entries[0].get("useraccountcontrol") or ["0"])[0]) if verify_entries else 0
-        is_now_enabled = (verified_uac & 0x2) == 0
-        if is_now_enabled != enabled:
-            return {
-                "ok": False,
-                "error": "O comando foi executado, mas o atributo userAccountControl não refletiu o novo status no sam.ldb.",
-            }
+            # 3. Rotaciona unicodePwd com senha aleatória forte para derrubar imediatamente Netlogon/Kerberos no Samba 4
+            random_secret = f"{secrets.token_urlsafe(24)}Aa1!"
+            pw_res = subprocess.run(
+                [samba_tool_bin, "user", "setpassword", target_name, f"--newpassword={random_secret}"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if pw_res.returncode != 0:
+                subprocess.run([samba_tool_bin, "user", "enable", target_name], capture_output=True, timeout=15, check=False)
+                err_msg = (pw_res.stderr or pw_res.stdout or "").strip()
+                return {
+                    "ok": False,
+                    "error": err_msg or f"Falha ao rotacionar senha da máquina ao desativar (código {pw_res.returncode}).",
+                }
 
-        removed_spns: list[str] = []
-        restored_spns: list[str] = []
-
-        if not enabled:
-            # Samba 4 KDC não bloqueia TGS-REQ para HOST/<PC> apenas com bit 0x2;
-            # suspender servicePrincipalName garante bloqueio imediato de novos logons Kerberos.
+            # 4. Suspende SPNs também no sam.ldb
             if existing_spns:
                 try:
                     _run_ldbmodify(
                         f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\ndelete: servicePrincipalName\n"
                     )
-                    removed_spns = existing_spns
-                except Exception as spn_exc:
-                    if samba_tool_bin and target_name:
-                        subprocess.run(
-                            [samba_tool_bin, "user", "enable", target_name],
-                            capture_output=True,
-                            text=True,
-                            timeout=15,
-                            check=False,
-                        )
-                    return {
-                        "ok": False,
-                        "error": f"Falha ao suspender servicePrincipalName ao desativar a máquina: {spn_exc}",
-                    }
-        else:
-            # Limpa eventual lockoutTime acumulado durante o período desativado
-            try:
-                _run_ldbmodify(
-                    f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nreplace: lockoutTime\nlockoutTime: 0\n"
-                )
-            except Exception:
-                pass
+                except Exception:
+                    pass
 
-            cleaned_restore: list[str] = []
-            seen_restore: set[str] = set()
-            for item in restore_spns or []:
-                spn_val = str(item or "").strip()
-                if not spn_val or any(ch in spn_val for ch in ("\r", "\n", "\x00")):
-                    continue
-                low = spn_val.lower()
-                if low not in seen_restore:
-                    seen_restore.add(low)
-                    cleaned_restore.append(spn_val)
+            return {
+                "ok": True,
+                "dn": clean_dn,
+                "name": comp_cn or target_name,
+                "samAccountName": comp_sam,
+                "enabled": False,
+                "trustBackup": {
+                    "unicodePwdB64": unicode_pwd_b64,
+                    "supplementalCredentialsB64": supp_creds_b64,
+                    "pwdLastSet": pwd_last_set,
+                    "spns": existing_spns,
+                },
+            }
 
-            if not cleaned_restore and not existing_spns:
-                cleaned_restore = _build_default_computer_spns(comp_cn, dns_host)
+        # Reativação (enabled = True)
+        res = subprocess.run(
+            [samba_tool_bin, "user", "enable", target_name],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if res.returncode != 0:
+            err_msg = (res.stderr or res.stdout or "").strip()
+            return {
+                "ok": False,
+                "error": err_msg or f"samba-tool user enable falhou (código {res.returncode}).",
+            }
 
-            existing_lower = {s.lower() for s in existing_spns}
-            missing_spns = [s for s in cleaned_restore if s.lower() not in existing_lower]
-            if missing_spns:
-                spn_lines = "\n".join(_ldif_attr("servicePrincipalName", s) for s in missing_spns)
-                _run_ldbmodify(
-                    f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nadd: servicePrincipalName\n{spn_lines}\n"
-                )
-                restored_spns = missing_spns
+        verify_entries = _run_ldbsearch(
+            ["-b", clean_dn, "-s", "base", "(objectClass=computer)", "userAccountControl"]
+        )
+        verified_uac = int((verify_entries[0].get("useraccountcontrol") or ["0"])[0]) if verify_entries else 0
+        if (verified_uac & 0x2) != 0:
+            return {
+                "ok": False,
+                "error": "userAccountControl não refletiu a reativação no sam.ldb.",
+            }
 
-            # Confirma que os SPNs estão presentes no sam.ldb após reativação
-            spn_check = _run_ldbsearch(
-                ["-b", clean_dn, "-s", "base", "(objectClass=computer)", "servicePrincipalName"]
+        # Limpa eventual lockoutTime acumulado
+        try:
+            _run_ldbmodify(
+                f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nreplace: lockoutTime\nlockoutTime: 0\n"
             )
-            final_spns = [
-                s.strip()
-                for s in ((spn_check[0].get("serviceprincipalname") if spn_check else None) or [])
-                if s and s.strip()
-            ]
-            if not final_spns:
+        except Exception:
+            pass
+
+        # Restaura unicodePwd + supplementalCredentials + pwdLastSet usando DSDB_CONTROL_BYPASS_PASSWORD_HASH_OID
+        trust_data = restore_trust if isinstance(restore_trust, dict) else {}
+        unicode_b64 = str(trust_data.get("unicodePwdB64") or "").strip()
+        supp_b64 = str(trust_data.get("supplementalCredentialsB64") or "").strip()
+        saved_pwd_last_set = str(trust_data.get("pwdLastSet") or "").strip()
+
+        if unicode_b64:
+            mods = [f"replace: unicodePwd\nunicodePwd:: {unicode_b64}"]
+            if supp_b64:
+                mods.append(f"replace: supplementalCredentials\nsupplementalCredentials:: {supp_b64}")
+            if saved_pwd_last_set and saved_pwd_last_set.isdigit():
+                mods.append(f"replace: pwdLastSet\npwdLastSet: {saved_pwd_last_set}")
+
+            ldif_restore = f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\n" + "\n-\n".join(mods) + "\n"
+            _run_ldbmodify_with_controls(
+                ldif_restore,
+                ["local_oid:1.3.6.1.4.1.7165.4.3.12:0"],
+            )
+
+            # Confirma byte-a-byte que unicodePwd foi restaurado no sam.ldb
+            verified_secrets = _read_computer_trust_secrets(samba_tool_bin, target_name)
+            if verified_secrets.get("unicodepwd", "") != unicode_b64:
                 return {
                     "ok": False,
-                    "error": "A conta foi reativada, mas não foi possível confirmar a restauração dos SPNs no sam.ldb.",
+                    "error": "A conta foi habilitada, mas a restauração de unicodePwd no sam.ldb não pôde ser confirmada.",
                 }
+
+        # Restaura SPNs (do trustBackup, restore_spns legado ou padrão)
+        spn_candidates: list[object] = []
+        if isinstance(trust_data.get("spns"), list):
+            spn_candidates.extend(trust_data.get("spns") or [])
+        if restore_spns:
+            spn_candidates.extend(restore_spns)
+
+        cleaned_restore: list[str] = []
+        seen_restore: set[str] = set()
+        for item in spn_candidates:
+            spn_val = str(item or "").strip()
+            if not spn_val or any(ch in spn_val for ch in ("\r", "\n", "\x00")):
+                continue
+            low = spn_val.lower()
+            if low not in seen_restore:
+                seen_restore.add(low)
+                cleaned_restore.append(spn_val)
+
+        if not cleaned_restore and not existing_spns:
+            cleaned_restore = _build_default_computer_spns(comp_cn, dns_host)
+
+        existing_lower = {s.lower() for s in existing_spns}
+        missing_spns = [s for s in cleaned_restore if s.lower() not in existing_lower]
+        if missing_spns:
+            spn_lines = "\n".join(_ldif_attr("servicePrincipalName", s) for s in missing_spns)
+            _run_ldbmodify(
+                f"{_ldif_attr('dn', clean_dn)}\nchangetype: modify\nadd: servicePrincipalName\n{spn_lines}\n"
+            )
 
         return {
             "ok": True,
             "dn": clean_dn,
             "name": comp_cn or target_name,
             "samAccountName": comp_sam,
-            "enabled": is_now_enabled,
-            "removedSpns": removed_spns,
-            "restoredSpns": restored_spns,
+            "enabled": True,
+            "trustRestored": bool(unicode_b64),
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
