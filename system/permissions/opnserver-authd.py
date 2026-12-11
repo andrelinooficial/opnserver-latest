@@ -37,7 +37,35 @@ SOCKET_PATH = Path(os.environ.get("OPNSERVER_AUTH_SOCKET", "/run/opnserver-auth/
 SOCKET_GROUP = os.environ.get("OPNSERVER_AUTH_GROUP", "dbopnserver")
 ALLOWED_LOCAL_USER = "opnserver"
 ALLOWED_LOCAL_GROUP = "opnadmin"
-DISALLOWED_SHELLS = {"/usr/sbin/nologin", "/sbin/nologin", "/bin/false"}
+DISALLOWED_SHELLS = {"/usr/sbin/nologin", "/sbin/nologin", "/bin/false", "/usr/bin/false"}
+_LOCAL_USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+_BLOCKED_LOCAL_ACCOUNTS = {
+    "root",
+    "apiopnserver",
+    "dbopnserver",
+    "www-data",
+    "nobody",
+    "systemd-network",
+    "systemd-resolve",
+    "daemon",
+    "bin",
+    "sys",
+    "sync",
+    "games",
+    "man",
+    "lp",
+    "mail",
+    "news",
+    "uucp",
+    "proxy",
+    "backup",
+    "list",
+    "irc",
+    "_apt",
+    "sshd",
+    "messagebus",
+    "polkitd",
+}
 _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
 _IFACE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 NETPLAN_DIR = Path("/etc/netplan")
@@ -119,26 +147,50 @@ def _load_pam_and_libc():
 _LIBPAM, _LIBC = _load_pam_and_libc()
 
 
-def _validate_eligible_account(username: str) -> bool:
-    """Garante defesa em profundidade: apenas `opnserver` no grupo `opnadmin`, UID >= 1000 e shell válido."""
-    if username.strip().lower() != ALLOWED_LOCAL_USER:
-        return False
+def _is_local_passwd_user(clean_username: str) -> bool:
+    """Garante que a conta existe localmente em /etc/passwd (impede contas externas via NSS/winbind)."""
     try:
-        pw = pwd.getpwnam(ALLOWED_LOCAL_USER)
+        with open("/etc/passwd", "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if line.startswith(f"{clean_username}:"):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _resolve_eligible_account(username: str) -> pwd.struct_passwd | None:
+    """Defesa em profundidade: aceita apenas usuários locais do Ubuntu (/etc/passwd) no grupo `opnadmin`, UID >= 1000 e shell válido."""
+    clean_user = username.strip().lower()
+    if clean_user.startswith(".\\"):
+        clean_user = clean_user[2:].strip()
+    if not clean_user or not _LOCAL_USERNAME_RE.fullmatch(clean_user):
+        return None
+    if clean_user in _BLOCKED_LOCAL_ACCOUNTS:
+        return None
+    if not _is_local_passwd_user(clean_user):
+        return None
+    try:
+        pw = pwd.getpwnam(clean_user)
         opnadmin_grp = grp.getgrnam(ALLOWED_LOCAL_GROUP)
     except KeyError:
-        return False
+        return None
     if pw.pw_uid == 0 or pw.pw_uid < 1000:
-        return False
+        return None
     if pw.pw_shell in DISALLOWED_SHELLS:
-        return False
+        return None
     if pw.pw_gid != opnadmin_grp.gr_gid and pw.pw_name not in opnadmin_grp.gr_mem:
-        return False
-    return True
+        return None
+    return pw
+
+
+def _validate_eligible_account(username: str) -> bool:
+    return _resolve_eligible_account(username) is not None
 
 
 def _verify_pam_password(username: str, password: str) -> bool:
-    if not _validate_eligible_account(username) or not password:
+    pw = _resolve_eligible_account(username)
+    if pw is None or not password:
         return False
 
     pw_bytes = password.encode("utf-8")
@@ -162,7 +214,7 @@ def _verify_pam_password(username: str, password: str) -> bool:
     pamh = ctypes.POINTER(_PamHandle)()
     conv = _PamConv(_conv, None)
     pam_service = b"opnserver" if os.path.isfile("/etc/pam.d/opnserver") else b"login"
-    rc = _LIBPAM.pam_start(pam_service, ALLOWED_LOCAL_USER.encode("utf-8"), ctypes.byref(conv), ctypes.byref(pamh))
+    rc = _LIBPAM.pam_start(pam_service, pw.pw_name.encode("utf-8"), ctypes.byref(conv), ctypes.byref(pamh))
     if rc != 0:
         return False
     try:
@@ -176,16 +228,17 @@ def _verify_pam_password(username: str, password: str) -> bool:
 
 
 def _change_local_password(username: str, current_password: str, new_password: str) -> tuple[bool, str]:
-    if not _validate_eligible_account(username):
+    pw = _resolve_eligible_account(username)
+    if pw is None:
         return False, "Conta não autorizada."
-    if not _verify_pam_password(username, current_password):
+    if not _verify_pam_password(pw.pw_name, current_password):
         return False, "Senha atual incorreta."
     if not new_password or "\n" in new_password or "\r" in new_password or "\x00" in new_password:
         return False, "Nova senha contém caracteres inválidos."
 
     proc = subprocess.run(
         ["/usr/sbin/chpasswd"],
-        input=f"{ALLOWED_LOCAL_USER}:{new_password}\n",
+        input=f"{pw.pw_name}:{new_password}\n",
         text=True,
         capture_output=True,
         timeout=10,
@@ -198,10 +251,9 @@ def _change_local_password(username: str, current_password: str, new_password: s
 
 def _open_pty_session(username: str, cols: int, rows: int) -> tuple[dict, int | None]:
     """Abre um PTY interativo rebaixando privilégios para o usuário local autorizado."""
-    if not _validate_eligible_account(username):
+    pw = _resolve_eligible_account(username)
+    if pw is None:
         return {"ok": False, "detail": "Conta não autorizada para terminal."}, None
-
-    pw = pwd.getpwnam(ALLOWED_LOCAL_USER)
     safe_cols = max(10, min(300, int(cols)))
     safe_rows = max(5, min(120, int(rows)))
 

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.linux_telemetry import _run_cmd
-from app.core.security import require_active_session
+from app.core.security import require_active_session, require_opnadmin_session
 from app.models.settings import AuditLog
 from app.services.auth_service import AUTH_SOCKET_PATH
 
@@ -23,7 +23,6 @@ router = APIRouter(
     dependencies=[Depends(require_active_session)],
 )
 
-_ALLOWED_ADMIN_USERS = {"opnserver", ".\\opnserver"}
 _IFACE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,32}$")
 
 
@@ -164,13 +163,7 @@ class NetworkIpv4Payload(BaseModel):
 
 
 def _ensure_network_admin(session: dict[str, Any]) -> str:
-    sub = str(session.get("sub") or "").strip().lower()
-    if sub not in _ALLOWED_ADMIN_USERS:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Alteração de rede restrita ao usuário opnserver.",
-        )
-    return str(session.get("sub") or ".\\opnserver")
+    return require_opnadmin_session(session)
 
 
 def _call_authd(req_body: dict[str, Any], timeout: float = 25.0) -> dict[str, Any]:

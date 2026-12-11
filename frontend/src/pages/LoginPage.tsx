@@ -614,7 +614,7 @@ export function LoginPage() {
                 <input
                   type="text"
                   className={styles.inputField}
-                  placeholder={t('e.g. .\\opnserver or user@domain', 'Ex.: .\\opnserver ou usuario@dominio')}
+                  placeholder={t('e.g. .\\opnserver or local_user', 'Ex.: .\\opnserver ou usuario_local')}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   disabled={submitting || lockoutSeconds > 0}

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import require_active_session
+from app.core.security import require_active_session, require_opnadmin_session
 from app.models.settings import AppSetting, AuditLog
 from app.services.auth_service import AUTH_SOCKET_PATH
 
@@ -21,7 +21,6 @@ router = APIRouter(
 )
 
 logger = logging.getLogger(__name__)
-_ALLOWED_ADMIN_USERS = {"opnserver", ".\\opnserver"}
 _PROTECTED_OUS_KEY = "ad_protected_ous"
 _HIDE_SYSTEM_OBJECTS_KEY = "ad_hide_system_users_groups"
 _QUARANTINED_COMPUTER_SPNS_KEY = "ad_quarantined_computer_spns"
@@ -29,13 +28,7 @@ _DISABLED_COMPUTER_TRUST_KEY = "ad_disabled_computer_trust_backup"
 
 
 def _ensure_admin_user(session: dict[str, Any]) -> str:
-    sub = str(session.get("sub") or "")
-    if sub not in _ALLOWED_ADMIN_USERS:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Apenas o administrador local 'opnserver' tem permissão para alterar objetos do Active Directory.",
-        )
-    return sub
+    return require_opnadmin_session(session)
 
 
 def _load_protected_ous(db: Session) -> set[str]:

@@ -20,7 +20,7 @@ from app.core.linux_telemetry import (
     get_os_version,
     get_timezone_and_ntp,
 )
-from app.core.security import require_active_session
+from app.core.security import require_active_session, require_opnadmin_session
 from app.models.settings import AppSetting, AuditLog, UserPreference
 from app.services.auth_service import AUTH_SOCKET_PATH
 
@@ -96,17 +96,10 @@ def get_system_info(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
 _HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
-_ALLOWED_ADMIN_USERS = {"opnserver", ".\\opnserver"}
 
 
 def _ensure_system_admin(session: dict[str, Any]) -> str:
-    sub = str(session.get("sub") or "").strip().lower()
-    if sub not in _ALLOWED_ADMIN_USERS:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Alteração de identidade restrita ao usuário opnserver.",
-        )
-    return str(session.get("sub") or ".\\opnserver")
+    return require_opnadmin_session(session)
 
 
 def _record_system_audit(

@@ -17,7 +17,6 @@ from app.core.security import (
     verify_session_token,
 )
 from app.services.auth_service import (
-    authenticate_samba_ad,
     change_local_admin_password,
     check_rate_limit,
     clear_failed_attempts,
@@ -68,58 +67,50 @@ def login(
     response: Response,
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Autentica o usuário (`.\\opnserver` local via PAM ou conta Samba AD) e emite cookie HttpOnly."""
+    """Autentica exclusivamente usuários locais do grupo `opnadmin` via PAM e emite cookie HttpOnly."""
     response.headers["Cache-Control"] = "no-store"
     prov = read_provisioning_state(db)
-    identity = parse_login_identity(payload.username, bool(prov["adProvisioned"]))
+    identity = parse_login_identity(payload.username)
 
     check_rate_limit(request, identity.username, db)
 
-    if identity.auth_mode == "local":
-        try:
-            validate_local_account_eligibility(identity, db, request)
-        except HTTPException as exc:
-            locked, lock_or_left = register_failed_attempt(request, identity.username, db)
-            if locked:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail=(
-                        f"Muitas tentativas inválidas. Acesso bloqueado temporariamente. "
-                        f"Tente novamente em {lock_or_left}s."
-                    ),
-                    headers={"Retry-After": str(lock_or_left)},
-                ) from exc
-            raise
-
-        if not verify_local_admin_password(payload.password):
-            locked, lock_or_left = register_failed_attempt(request, identity.username, db)
-            record_auth_audit(db, ".\\opnserver", "login", "denied", request)
-            if locked:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail=(
-                        f"Muitas tentativas inválidas. Acesso bloqueado temporariamente. "
-                        f"Tente novamente em {lock_or_left}s."
-                    ),
-                    headers={"Retry-After": str(lock_or_left)},
-                )
+    try:
+        validate_local_account_eligibility(identity, db, request)
+    except HTTPException as exc:
+        locked, lock_or_left = register_failed_attempt(request, identity.username, db)
+        if locked:
             raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Usuário ou senha incorretos.",
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"Muitas tentativas inválidas. Acesso bloqueado temporariamente. "
+                    f"Tente novamente em {lock_or_left}s."
+                ),
+                headers={"Retry-After": str(lock_or_left)},
+            ) from exc
+        raise
+
+    canonical_user = f".\\{identity.username}"
+    if not verify_local_admin_password(identity.username, payload.password):
+        locked, lock_or_left = register_failed_attempt(request, identity.username, db)
+        record_auth_audit(db, canonical_user, "login", "denied", request)
+        if locked:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"Muitas tentativas inválidas. Acesso bloqueado temporariamente. "
+                    f"Tente novamente em {lock_or_left}s."
+                ),
+                headers={"Retry-After": str(lock_or_left)},
             )
-        canonical_user = ".\\opnserver"
-        groups = ["opnadmin"]
-        must_change_password = not bool(prov["initialPasswordChanged"])
-    else:
-        groups = authenticate_samba_ad(
-            identity.username,
-            payload.password,
-            prov["domainName"] if isinstance(prov["domainName"], str) else None,
-            db,
-            request,
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Usuário ou senha incorretos.",
         )
-        canonical_user = identity.username
-        must_change_password = False
+
+    groups = ["opnadmin"]
+    must_change_password = (
+        identity.username == "opnserver" and not bool(prov["initialPasswordChanged"])
+    )
 
     clear_failed_attempts(request, identity.username, db)
     token = create_session_token(
@@ -211,35 +202,34 @@ def change_password(
     session: dict[str, Any] = Depends(get_current_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Altera a senha real do usuário autenticado (local `opnserver` via PAM ou Samba AD)."""
+    """Altera a senha real do usuário local `opnadmin` autenticado no Ubuntu Server."""
     response.headers["Cache-Control"] = "no-store"
     username = str(session["sub"])
-    auth_mode = str(session.get("authMode") or "local")
     groups = list(session.get("groups", []))
-
-    if auth_mode == "local":
-        change_local_admin_password(
-            payload.currentPassword,
-            payload.newPassword,
-            db,
-            request,
+    if str(session.get("authMode") or "local").lower() != "local" or "opnadmin" not in groups:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Apenas usuários locais do grupo 'opnadmin' podem alterar a senha por aqui.",
         )
-        revoke_session_token(db, session)
-        new_token = create_session_token(
-            username,
-            groups,
-            auth_mode="local",
-            must_change_password=False,
-        )
-        _set_session_cookie(request, response, new_token)
-        prov = read_provisioning_state(db)
-        return {
-            "detail": "Senha do administrador local atualizada com sucesso no Ubuntu Server.",
-            "mustChangePassword": False,
-            "initialPasswordChanged": prov["initialPasswordChanged"],
-        }
 
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail="Alteração de senha para contas do Samba 4 AD DC será habilitada no módulo Active Directory.",
+    change_local_admin_password(
+        username,
+        payload.currentPassword,
+        payload.newPassword,
+        db,
+        request,
     )
+    revoke_session_token(db, session)
+    new_token = create_session_token(
+        username,
+        groups,
+        auth_mode="local",
+        must_change_password=False,
+    )
+    _set_session_cookie(request, response, new_token)
+    prov = read_provisioning_state(db)
+    return {
+        "detail": "Senha do administrador local atualizada com sucesso no Ubuntu Server.",
+        "mustChangePassword": False,
+        "initialPasswordChanged": prov["initialPasswordChanged"],
+    }

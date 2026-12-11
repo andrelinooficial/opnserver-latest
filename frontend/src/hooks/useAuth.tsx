@@ -19,7 +19,7 @@ import { apiRequest } from '../services/apiClient';
 export interface AuthSession {
   username: string;
   groups: string[];
-  authMode?: 'local' | 'samba_ad';
+  authMode?: 'local';
   mustChangePassword?: boolean;
   adProvisioned: boolean;
   initialPasswordChanged: boolean;

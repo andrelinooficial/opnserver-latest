@@ -1,8 +1,7 @@
-"""Serviço de autenticação do OPNServer.
+"""Serviço de autenticação local do OPNServer.
 
-Implementa o roteamento estilo Windows Server:
-- `.\\opnserver` -> conta local de contingência via daemon PAM restrito (`opnserver-authd`).
-- `usuario`, `DOMINIO\\usuario` ou `usuario@dominio` -> Samba 4 AD DC (com fallback inicial pré-AD).
+Restringe o acesso ao painel administrativo exclusivamente a usuários locais do Ubuntu
+pertencentes ao grupo `opnadmin`, validados via daemon PAM isolado (`opnserver-authd`).
 """
 
 from __future__ import annotations
@@ -12,7 +11,6 @@ import math
 import os
 import re
 import socket
-import subprocess
 import threading
 import time
 from dataclasses import dataclass
@@ -29,6 +27,7 @@ AUTH_SOCKET_PATH = Path(
     os.environ.get("OPNSERVER_AUTH_SOCKET", "/run/opnserver-auth/auth.sock")
 )
 ALLOWED_LOCAL_ADMIN = "opnserver"
+_LOCAL_USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 BLOCKED_SYSTEM_ACCOUNTS = {
     "root",
     "apiopnserver",
@@ -37,6 +36,24 @@ BLOCKED_SYSTEM_ACCOUNTS = {
     "nobody",
     "systemd-network",
     "systemd-resolve",
+    "daemon",
+    "bin",
+    "sys",
+    "sync",
+    "games",
+    "man",
+    "lp",
+    "mail",
+    "news",
+    "uucp",
+    "proxy",
+    "backup",
+    "list",
+    "irc",
+    "_apt",
+    "sshd",
+    "messagebus",
+    "polkitd",
 }
 
 _RATE_LIMIT_MAX_ATTEMPTS = 3
@@ -49,7 +66,7 @@ _rate_lock = threading.Lock()
 @dataclass(frozen=True)
 class ParsedIdentity:
     raw_input: str
-    auth_mode: Literal["local", "samba_ad"]
+    auth_mode: Literal["local"]
     username: str
     explicit_local_prefix: bool
 
@@ -260,8 +277,8 @@ def clear_failed_attempts(request: Request, username: str, db: Session) -> None:
         db.commit()
 
 
-def parse_login_identity(raw_username: str, ad_provisioned: bool) -> ParsedIdentity:
-    """Resolve o provedor de autenticação seguindo o padrão Windows Server (`.\`)."""
+def parse_login_identity(raw_username: str) -> ParsedIdentity:
+    """Valida e normaliza identidade local (`usuario` ou `.\\usuario`), bloqueando logins de domínio."""
     cleaned = raw_username.strip()
     if (
         not cleaned
@@ -269,35 +286,36 @@ def parse_login_identity(raw_username: str, ad_provisioned: bool) -> ParsedIdent
         or any(ord(c) < 32 or ord(c) == 127 for c in cleaned)
         or "/" in cleaned
         or ".." in cleaned
+        or "@" in cleaned
     ):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Nome de usuário inválido.",
+            detail="Informe uma conta local válida do servidor (ex.: .\\opnserver).",
         )
 
+    explicit_local = False
+    local_candidate = cleaned
     if cleaned.startswith(".\\"):
-        local_name = cleaned[2:].strip().lower()
-        return ParsedIdentity(
-            raw_input=cleaned,
-            auth_mode="local",
-            username=local_name,
-            explicit_local_prefix=True,
+        explicit_local = True
+        local_candidate = cleaned[2:].strip()
+    elif "\\" in cleaned:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Contas de domínio não têm acesso ao painel. Utilize uma conta local do grupo opnadmin.",
         )
 
-    # Antes de provisionar o Samba AD, permite `opnserver` como fallback para local
-    if not ad_provisioned and "\\" not in cleaned and "@" not in cleaned:
-        return ParsedIdentity(
-            raw_input=cleaned,
-            auth_mode="local",
-            username=cleaned.lower(),
-            explicit_local_prefix=False,
+    local_name = local_candidate.lower()
+    if not _LOCAL_USERNAME_RE.fullmatch(local_name):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nome de usuário local inválido.",
         )
 
     return ParsedIdentity(
         raw_input=cleaned,
-        auth_mode="samba_ad",
-        username=cleaned,
-        explicit_local_prefix=False,
+        auth_mode="local",
+        username=local_name,
+        explicit_local_prefix=explicit_local,
     )
 
 
@@ -306,7 +324,7 @@ def validate_local_account_eligibility(
     db: Session,
     request: Request,
 ) -> None:
-    """Bloqueia root, UID 0, contas técnicas e usuários fora da whitelist local."""
+    """Bloqueia root e contas técnicas/sistema antes mesmo de consultar o daemon PAM."""
     name = identity.username.lower()
 
     if name in BLOCKED_SYSTEM_ACCOUNTS:
@@ -320,13 +338,6 @@ def validate_local_account_eligibility(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Conta não autorizada para acesso ao painel web.",
-        )
-
-    if name != ALLOWED_LOCAL_ADMIN:
-        record_auth_audit(db, identity.raw_input, "login", "denied", request)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Usuário ou senha incorretos.",
         )
 
 
@@ -368,62 +379,18 @@ def _call_auth_daemon(payload: dict[str, str]) -> dict[str, object]:
         ) from exc
 
 
-def verify_local_admin_password(password: str) -> bool:
+def verify_local_admin_password(username: str, password: str) -> bool:
+    clean_user = username.strip().lower()
+    if clean_user.startswith(".\\"):
+        clean_user = clean_user[2:].strip()
     resp = _call_auth_daemon(
         {
             "action": "verify",
-            "username": ALLOWED_LOCAL_ADMIN,
+            "username": clean_user,
             "password": password,
         }
     )
     return bool(resp.get("ok"))
-
-
-def _is_samba_ad_active() -> bool:
-    try:
-        proc = subprocess.run(
-            ["systemctl", "is-active", "--quiet", "samba-ad-dc"],
-            timeout=3,
-            check=False,
-        )
-        return proc.returncode == 0
-    except Exception:
-        return False
-
-
-def authenticate_samba_ad(
-    username: str,
-    password: str,
-    domain_name: str | None,
-    db: Session,
-    request: Request,
-) -> list[str]:
-    """Autentica contas de domínio no Samba 4 AD DC e orienta contingência se inativo."""
-    _ = password
-    if not _is_samba_ad_active():
-        record_auth_audit(
-            db,
-            username,
-            "samba_unavailable",
-            "error",
-            request,
-        )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "Entre com o seu usuário administrador local (.\\administrator) "
-                "e revise o status do serviço Samba."
-            ),
-        )
-
-    raise HTTPException(
-        status_code=status.HTTP_501_NOT_IMPLEMENTED,
-        detail=(
-            f"Samba 4 AD DC ({domain_name or 'domínio'}) ativo, mas o conector "
-            "LDAPS/Kerberos da API será habilitado no módulo Active Directory. "
-            "Use .\\opnserver para acessar o painel."
-        ),
-    )
 
 
 def validate_new_password_policy(current_password: str, new_password: str) -> None:
@@ -448,18 +415,23 @@ def validate_new_password_policy(current_password: str, new_password: str) -> No
 
 
 def change_local_admin_password(
+    username: str,
     current_password: str,
     new_password: str,
     db: Session,
     request: Request,
 ) -> None:
-    """Altera a senha real do usuário `opnserver` no Ubuntu e marca troca inicial no SQLite."""
+    """Altera a senha real do usuário local `opnadmin` no Ubuntu e marca troca inicial de `opnserver` no SQLite."""
+    clean_user = username.strip().lower()
+    if clean_user.startswith(".\\"):
+        clean_user = clean_user[2:].strip()
+    canonical_user = f".\\{clean_user}"
     validate_new_password_policy(current_password, new_password)
 
     resp = _call_auth_daemon(
         {
             "action": "passwd",
-            "username": ALLOWED_LOCAL_ADMIN,
+            "username": clean_user,
             "currentPassword": current_password,
             "newPassword": new_password,
         }
@@ -467,7 +439,7 @@ def change_local_admin_password(
     if not resp.get("ok"):
         record_auth_audit(
             db,
-            ".\\opnserver",
+            canonical_user,
             "change_password",
             "denied",
             request,
@@ -477,17 +449,18 @@ def change_local_admin_password(
             detail=str(resp.get("detail") or "Não foi possível alterar a senha."),
         )
 
-    db.execute(
-        text(
-            "UPDATE provisioning_state "
-            "SET initial_password_changed = 1, updated_at = datetime('now') "
-            "WHERE id = 1"
+    if clean_user == ALLOWED_LOCAL_ADMIN:
+        db.execute(
+            text(
+                "UPDATE provisioning_state "
+                "SET initial_password_changed = 1, updated_at = datetime('now') "
+                "WHERE id = 1"
+            )
         )
-    )
-    db.commit()
+        db.commit()
     record_auth_audit(
         db,
-        ".\\opnserver",
+        canonical_user,
         "change_password",
         "success",
         request,

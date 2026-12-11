@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.security import require_active_session
+from app.core.security import require_active_session, require_opnadmin_session
 from app.models.settings import AuditLog
 from app.services.auth_service import AUTH_SOCKET_PATH
 
@@ -20,7 +20,6 @@ router = APIRouter(
     dependencies=[Depends(require_active_session)],
 )
 
-_ALLOWED_ADMIN_USERS = {"opnserver", ".\\opnserver"}
 RoleId = Literal["ad-ds", "dns", "fileserver", "dhcp"]
 logger = logging.getLogger(__name__)
 
@@ -75,13 +74,7 @@ def _call_authd(payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str,
 
 
 def _ensure_admin_user(session: dict[str, Any]) -> str:
-    sub = str(session.get("sub") or "")
-    if sub not in _ALLOWED_ADMIN_USERS:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Apenas o administrador local 'opnserver' pode instalar funções do servidor.",
-        )
-    return sub
+    return require_opnadmin_session(session)
 
 
 def _authd_error_message(res: dict[str, Any], fallback: str) -> str:

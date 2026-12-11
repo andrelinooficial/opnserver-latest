@@ -3,7 +3,7 @@ import { apiRequest } from './apiClient';
 export interface AuthSessionResponse {
   username: string;
   groups: string[];
-  authMode?: 'local' | 'samba_ad';
+  authMode?: 'local';
   mustChangePassword?: boolean;
   adProvisioned: boolean;
   initialPasswordChanged: boolean;

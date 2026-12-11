@@ -251,3 +251,16 @@ def require_active_session(
             detail="É obrigatório alterar a senha inicial antes de acessar o painel.",
         )
     return session
+
+
+def require_opnadmin_session(session: dict[str, Any]) -> str:
+    """Garante que a sessão ativa pertence a um usuário local autenticado no grupo opnadmin."""
+    sub = str(session.get("sub") or "").strip()
+    groups = [str(g).strip() for g in (session.get("groups") or [])]
+    auth_mode = str(session.get("authMode") or "local").strip().lower()
+    if not sub or auth_mode != "local" or "opnadmin" not in groups:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Apenas usuários locais do grupo 'opnadmin' têm permissão para administrar o servidor.",
+        )
+    return sub
