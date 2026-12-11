@@ -2572,12 +2572,15 @@ def _get_ad_objects(raw_dn: str) -> dict[str, object]:
             if not description and obj_type == "Computador":
                 description = (entry.get("dnshostname") or [""])[0].strip()
 
+            sam_val = (entry.get("samaccountname") or [""])[0].strip()
             item: dict[str, object] = {
                 "dn": dn,
                 "name": name,
                 "type": obj_type,
                 "description": description,
             }
+            if sam_val:
+                item["samAccountName"] = sam_val
             uac_vals = entry.get("useraccountcontrol") or []
             if uac_vals:
                 try:

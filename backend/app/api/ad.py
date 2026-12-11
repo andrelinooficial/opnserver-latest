@@ -841,11 +841,17 @@ def get_ad_objects(
         objects = res.get("objects", [])
         if isinstance(objects, list):
             protected_set = _load_protected_ous(db)
+            auto_disabled_set = set(_load_logon_hours_auto_disabled(db))
             for item in objects:
                 if item.get("type") == "Unidade Organizacional":
                     item_dn = str(item.get("dn") or "").strip()
                     item["protected"] = _is_domain_controllers_ou(item_dn) or (
                         item_dn.lower() in protected_set
+                    )
+                elif item.get("type") == "Usuário" and item.get("enabled") is False:
+                    item_sam = str(item.get("samAccountName") or "").strip().lower()
+                    item["autoDisabledByLogonHours"] = bool(
+                        item_sam and item_sam in auto_disabled_set
                     )
             return objects
         return []
@@ -1669,6 +1675,7 @@ def delete_ad_user_post(
 @router.get("/user/details")
 def get_ad_user_details(
     dn: str = Query(..., min_length=3, max_length=512),
+    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     """Retorna os atributos reais das abas Geral e Conta de um usuário do Samba 4 AD DC."""
     try:
@@ -1678,6 +1685,11 @@ def get_ad_user_details(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=str(res.get("error") or "Usuário não encontrado no Active Directory."),
             )
+        sam_lower = str(res.get("samAccountName") or "").strip().lower()
+        auto_disabled_set = set(_load_logon_hours_auto_disabled(db))
+        res["autoDisabledByLogonHours"] = bool(
+            res.get("accountDisabled") and sam_lower and sam_lower in auto_disabled_set
+        )
         return res
     except HTTPException:
         raise
@@ -1752,7 +1764,7 @@ def _execute_update_ad_user(
         )
         sam_lower = payload.samAccountName.strip().lower()
         was_auto_disabled = sam_lower in _load_logon_hours_auto_disabled(db)
-        if payload.accountDisabled and not was_auto_disabled:
+        if payload.accountDisabled:
             _remove_logon_hours_auto_disabled(db, payload.samAccountName)
         elif payload.logonHours is not None or was_auto_disabled:
             reconcile_ad_logon_hours_once(db)

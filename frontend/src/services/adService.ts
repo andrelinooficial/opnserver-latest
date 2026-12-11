@@ -18,9 +18,11 @@ export interface AdContainerNode {
 export interface AdDirectoryObject {
   dn: string;
   name: string;
+  samAccountName?: string;
   type: AdObjectType;
   description: string;
   enabled?: boolean;
+  autoDisabledByLogonHours?: boolean;
   protected?: boolean;
 }
 
@@ -276,6 +278,7 @@ export interface AdUserDetails {
   cannotChangePassword: boolean;
   passwordNeverExpires: boolean;
   accountDisabled: boolean;
+  autoDisabledByLogonHours?: boolean;
   isLockedOut: boolean;
   logonHours?: boolean[];
   profilePath?: string;

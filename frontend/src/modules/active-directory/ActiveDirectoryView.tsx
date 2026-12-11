@@ -1493,7 +1493,13 @@ export function ActiveDirectoryView() {
   }
 
   function applyUserDetailsToForm(details: AdUserDetails) {
-    setUserPropsInitial(details);
+    const effectiveAccountDisabled = details.autoDisabledByLogonHours
+      ? false
+      : Boolean(details.accountDisabled);
+    setUserPropsInitial({
+      ...details,
+      accountDisabled: effectiveAccountDisabled,
+    });
     setUserPropsTitle(details.displayName || details.cn || details.samAccountName);
     setUserPropsForm({
       firstName: details.firstName ?? '',
@@ -1512,7 +1518,7 @@ export function ActiveDirectoryView() {
       mustChangePassword: Boolean(details.mustChangePassword),
       cannotChangePassword: Boolean(details.cannotChangePassword),
       passwordNeverExpires: Boolean(details.passwordNeverExpires),
-      accountDisabled: Boolean(details.accountDisabled),
+      accountDisabled: effectiveAccountDisabled,
       isLockedOut: Boolean(details.isLockedOut),
       unlockAccount: false,
       logonHours:
@@ -3015,7 +3021,11 @@ export function ActiveDirectoryView() {
                         {renderAdObjectIcon(obj.type)}
                         <span style={obj.enabled === false ? { color: '#6B7280' } : undefined}>
                           {obj.name}
-                          {obj.enabled === false ? ` (${t('Disabled', 'Desativado')})` : ''}
+                          {obj.enabled === false
+                            ? obj.autoDisabledByLogonHours
+                              ? ` (${t('Outside logon hours', 'Fora de horário')})`
+                              : ` (${t('Disabled', 'Desativado')})`
+                            : ''}
                         </span>
                       </span>
                     </td>
@@ -4558,6 +4568,14 @@ export function ActiveDirectoryView() {
                           />
                           <span>{t('Account is disabled', 'A conta está desabilitada')}</span>
                         </label>
+                        {userPropsInitial?.autoDisabledByLogonHours && !userPropsForm.accountDisabled && (
+                          <div style={{ fontSize: '11px', color: '#B45309', paddingLeft: '20px' }}>
+                            {t(
+                              'Temporarily blocked outside allowed logon hours (not manually disabled).',
+                              'Bloqueado temporariamente por estar fora do horário de logon permitido.'
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
 
