@@ -3,13 +3,14 @@ from __future__ import annotations
 import json
 import logging
 import socket
+import threading
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from app.core.database import get_db
+from app.core.database import SessionLocal, get_db
 from app.core.security import require_active_session, require_opnadmin_session
 from app.models.settings import AppSetting, AuditLog
 from app.services.auth_service import AUTH_SOCKET_PATH
@@ -25,6 +26,8 @@ _PROTECTED_OUS_KEY = "ad_protected_ous"
 _HIDE_SYSTEM_OBJECTS_KEY = "ad_hide_system_users_groups"
 _QUARANTINED_COMPUTER_SPNS_KEY = "ad_quarantined_computer_spns"
 _DISABLED_COMPUTER_TRUST_KEY = "ad_disabled_computer_trust_backup"
+_LOGON_HOURS_AUTO_DISABLED_KEY = "ad_logon_hours_auto_disabled"
+_logon_hours_lock = threading.Lock()
 
 
 def _ensure_admin_user(session: dict[str, Any]) -> str:
@@ -145,6 +148,94 @@ def _save_disabled_computer_trust_backups(db: Session, trust_map: dict[str, dict
     else:
         db.add(AppSetting(key=_DISABLED_COMPUTER_TRUST_KEY, value=payload))
     db.commit()
+
+
+def _load_logon_hours_auto_disabled(db: Session) -> list[str]:
+    """Lê do SQLite a lista de sAMAccountNames desativados automaticamente pelo agendador de logonHours."""
+    try:
+        row = db.query(AppSetting).filter(AppSetting.key == _LOGON_HOURS_AUTO_DISABLED_KEY).first()
+        if not row or not row.value:
+            return []
+        parsed = json.loads(row.value)
+        if isinstance(parsed, list):
+            return sorted({str(item).strip().lower() for item in parsed if str(item).strip()})
+    except Exception as exc:
+        logger.warning("Falha ao ler lista ad_logon_hours_auto_disabled no SQLite: %s", exc)
+    return []
+
+
+def _save_logon_hours_auto_disabled(db: Session, sams: list[str]) -> None:
+    """Persiste no SQLite os sAMAccountNames desativados temporariamente por logonHours."""
+    clean_sams = sorted({str(item).strip().lower() for item in sams if str(item).strip()})
+    payload = json.dumps(clean_sams)
+    row = db.query(AppSetting).filter(AppSetting.key == _LOGON_HOURS_AUTO_DISABLED_KEY).first()
+    if row:
+        row.value = payload
+    else:
+        db.add(AppSetting(key=_LOGON_HOURS_AUTO_DISABLED_KEY, value=payload))
+    db.commit()
+
+
+def _remove_logon_hours_auto_disabled(db: Session, sam_name: str) -> None:
+    """Remove um usuário da lista automática quando o administrador altera o status manualmente."""
+    clean_sam = sam_name.strip().lower()
+    if not clean_sam:
+        return
+    with _logon_hours_lock:
+        current = _load_logon_hours_auto_disabled(db)
+        if clean_sam in current:
+            _save_logon_hours_auto_disabled(db, [item for item in current if item != clean_sam])
+
+
+def reconcile_ad_logon_hours_once(db: Session | None = None) -> None:
+    """Reconcilia contas de usuário com logonHours no Samba 4 AD DC (thread-safe)."""
+    if not AUTH_SOCKET_PATH.exists():
+        return
+    with _logon_hours_lock:
+        own_session = db is None
+        session_db = db if db is not None else SessionLocal()
+        try:
+            current_auto = _load_logon_hours_auto_disabled(session_db)
+            res = _call_authd(
+                {
+                    "action": "reconcile_ad_logon_hours",
+                    "auto_disabled_sams": current_auto,
+                },
+                timeout_sec=25.0,
+            )
+            if not res.get("ok") or res.get("skipped"):
+                return
+            next_auto = [
+                str(item).strip().lower()
+                for item in (res.get("autoDisabledSams") or [])
+                if str(item).strip()
+            ]
+            if sorted(set(next_auto)) != current_auto:
+                _save_logon_hours_auto_disabled(session_db, next_auto)
+
+            for sam in res.get("disabledNow") or []:
+                _record_audit_log(
+                    session_db,
+                    username="system:logonHours",
+                    operation="auto_disable_logon_hours",
+                    target=str(sam),
+                    result="success",
+                    source_ip="127.0.0.1",
+                )
+            for sam in res.get("enabledNow") or []:
+                _record_audit_log(
+                    session_db,
+                    username="system:logonHours",
+                    operation="auto_enable_logon_hours",
+                    target=str(sam),
+                    result="success",
+                    source_ip="127.0.0.1",
+                )
+        except Exception as exc:
+            logger.debug("Reconciliação periódica de logonHours ignorada/falhou: %s", exc)
+        finally:
+            if own_session:
+                session_db.close()
 
 
 def _record_audit_log(
@@ -1659,6 +1750,10 @@ def _execute_update_ad_user(
             result="success",
             source_ip=client_ip,
         )
+        if payload.accountDisabled:
+            _remove_logon_hours_auto_disabled(db, payload.samAccountName)
+        elif payload.logonHours is not None:
+            reconcile_ad_logon_hours_once(db)
         return res
     except HTTPException:
         raise
@@ -1949,6 +2044,8 @@ def set_ad_user_status(
             result="success",
             source_ip=client_ip,
         )
+
+        _remove_logon_hours_auto_disabled(db, str(res.get("samAccountName") or ""))
 
         return {
             "ok": True,
