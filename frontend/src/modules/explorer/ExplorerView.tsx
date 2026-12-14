@@ -9,6 +9,7 @@ import {
   DialogTitle,
   Divider,
   Menu,
+  MenuItemCheckbox,
   MenuItemRadio,
   MenuList,
   MenuPopover,
@@ -1064,6 +1065,7 @@ export function ExplorerView({
   const [viewMode, setViewMode] = useState<ExplorerViewMode>(
     loadStoredExplorerViewMode
   );
+  const [showHiddenFiles, setShowHiddenFiles] = useState(false);
   const [search, setSearch] = useState('');
 
   useEffect(() => {
@@ -1785,11 +1787,14 @@ export function ExplorerView({
   }, [desktopPrograms, query]);
 
   const filteredEntries = useMemo(() => {
+    const visible = showHiddenFiles
+      ? entries
+      : entries.filter((entry) => !entry.name.startsWith('.'));
     if (!query) {
-      return entries;
+      return visible;
     }
-    return entries.filter((e) => e.name.toLowerCase().includes(query));
-  }, [entries, query]);
+    return visible.filter((e) => e.name.toLowerCase().includes(query));
+  }, [entries, query, showHiddenFiles]);
 
   const filteredShares = useMemo(() => {
     const shares = fileServer?.shares ?? [];
@@ -2843,14 +2848,30 @@ export function ExplorerView({
               </MenuList>
             </MenuPopover>
           </Menu>
-          <Button
-            size="small"
-            appearance="subtle"
-            className={styles.commandIconButton}
-            icon={<MoreHorizontal20Regular />}
-            aria-label="Mais opções"
-            title="Mais opções"
-          />
+          <Menu
+            checkedValues={{ showHidden: showHiddenFiles ? ['showHidden'] : [] }}
+            onCheckedValueChange={(_, data) => {
+              setShowHiddenFiles(data.checkedItems.includes('showHidden'));
+            }}
+          >
+            <MenuTrigger disableButtonEnhancement>
+              <Button
+                size="small"
+                appearance="subtle"
+                className={styles.commandIconButton}
+                icon={<MoreHorizontal20Regular />}
+                aria-label={t('More options', 'Mais opções')}
+                title={t('More options', 'Mais opções')}
+              />
+            </MenuTrigger>
+            <MenuPopover className="opn-mmc-menu-popover">
+              <MenuList>
+                <MenuItemCheckbox name="showHidden" value="showHidden">
+                  {t('Show hidden files', 'Visualizar arquivos ocultos')}
+                </MenuItemCheckbox>
+              </MenuList>
+            </MenuPopover>
+          </Menu>
         </div>
 
         <div className={styles.commandGroup}>
