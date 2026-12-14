@@ -52,7 +52,6 @@ import {
   Server20Regular,
   Share20Regular,
 } from '@fluentui/react-icons';
-import { ServiceStatusBadge } from '../../components/ServiceStatusBadge';
 import { Win11FolderIcon } from '../../components/Win11FolderIcon';
 import { WinTrashIcon } from '../../components/WinTrashIcon';
 import { ModuleIcon } from '../../components/ModuleIcon';
@@ -4122,53 +4121,130 @@ export function ExplorerView({
               </div>
             ))}
 
-          {section === 'fileserver' && (
-            <>
-              <div className={styles.sectionTitleRow}>
-                <Text weight="semibold" size={300}>
-                  Compartilhamentos Samba SMB/CIFS
-                </Text>
-                <ServiceStatusBadge
-                  status={fileServer?.serviceStatus ?? 'Não configurado'}
-                />
-              </div>
-
-              <Table size="small">
+          {section === 'fileserver' &&
+            (viewMode === 'large-icons' ? (
+              filteredShares.length > 0 ? (
+                <div className={styles.largeIconsGrid}>
+                  {filteredShares.map((share) => {
+                    const isSelected = selectedItemNames.includes(share.name);
+                    return (
+                      <button
+                        key={share.name}
+                        type="button"
+                        data-explorer-item={share.name}
+                        className={`${styles.largeIconTile} ${
+                          isSelected ? styles.largeIconTileSelected : ''
+                        }`}
+                        onClick={(event) =>
+                          handleSelectSingleOrToggle(
+                            share.name,
+                            event.ctrlKey || event.metaKey
+                          )
+                        }
+                        onDoubleClick={() => {
+                          if (share.path) {
+                            navigateToSection('directory', share.path);
+                          }
+                        }}
+                        title={`${share.name} (${share.path})`}
+                      >
+                        <Win11FolderIcon size={48} />
+                        <span className={styles.largeIconLabel}>{share.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div
+                  style={{
+                    padding: '16px 8px',
+                    color: '#6B7280',
+                    fontSize: '12px',
+                  }}
+                >
+                  {t('This folder is empty.', 'Esta pasta está vazia.')}
+                </div>
+              )
+            ) : (
+              <Table size="small" className={styles.detailsTable}>
                 <TableHeader>
-                  <TableRow>
-                    <TableHeaderCell>Compartilhamento</TableHeaderCell>
-                    <TableHeaderCell>Caminho Linux</TableHeaderCell>
-                    <TableHeaderCell>Permissões AD</TableHeaderCell>
-                    <TableHeaderCell>Modo</TableHeaderCell>
+                  <TableRow className={styles.detailsHeaderRow}>
+                    <TableHeaderCell className={styles.detailsHeaderCell} style={{ width: '30%' }}>
+                      {t('Name', 'Nome')}
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell} style={{ width: '16%' }}>
+                      {t('Date', 'Data')}
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell} style={{ width: '18%' }}>
+                      {t('Type', 'Tipo')}
+                    </TableHeaderCell>
+                    <TableHeaderCell
+                      className={styles.detailsHeaderCell}
+                      style={{ width: '12%', textAlign: 'right' }}
+                    >
+                      {t('Size', 'Tamanho')}
+                    </TableHeaderCell>
+                    <TableHeaderCell className={styles.detailsHeaderCell} style={{ width: '24%' }}>
+                      {t('Linux Path', 'Caminho Linux')}
+                    </TableHeaderCell>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filteredShares.map((share) => (
-                    <TableRow
-                      key={share.name}
-                      onClick={() => setSelectedItemNames([share.name])}
-                    >
-                      <TableCell>{share.name}</TableCell>
-                      <TableCell>{share.path}</TableCell>
-                      <TableCell>
-                        {share.allowedGroups.join(', ') || '—'}
-                      </TableCell>
-                      <TableCell>
-                        {share.readOnly ? 'Somente leitura' : 'Leitura e gravação'}
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                  {filteredShares.map((share) => {
+                    const isSelected = selectedItemNames.includes(share.name);
+                    return (
+                      <TableRow
+                        key={share.name}
+                        data-explorer-item={share.name}
+                        className={styles.detailsRow}
+                        style={{
+                          backgroundColor: isSelected ? '#E5F1FB' : undefined,
+                        }}
+                        onClick={(event) =>
+                          handleSelectSingleOrToggle(
+                            share.name,
+                            event.ctrlKey || event.metaKey
+                          )
+                        }
+                        onDoubleClick={() => {
+                          if (share.path) {
+                            navigateToSection('directory', share.path);
+                          }
+                        }}
+                      >
+                        <TableCell className={styles.detailsCell}>
+                          <span
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                            }}
+                          >
+                            <Win11FolderIcon size={18} />
+                            <span>{share.name}</span>
+                          </span>
+                        </TableCell>
+                        <TableCell className={styles.detailsCellMuted}>—</TableCell>
+                        <TableCell className={styles.detailsCellMuted}>
+                          {t('File folder', 'Pasta de arquivos')}
+                        </TableCell>
+                        <TableCell className={styles.detailsCellSize} />
+                        <TableCell className={styles.detailsCellMuted}>
+                          {share.path || '—'}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                   {filteredShares.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={4}>
-                        Nenhum compartilhamento SMB/CIFS carregado.
+                    <TableRow className={styles.detailsRow}>
+                      <TableCell colSpan={5} className={styles.detailsCellMuted}>
+                        {t('This folder is empty.', 'Esta pasta está vazia.')}
                       </TableCell>
                     </TableRow>
                   )}
                 </TableBody>
               </Table>
-            </>
-          )}
+            ))}
         </main>
       </div>
 

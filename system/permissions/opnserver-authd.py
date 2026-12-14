@@ -7080,9 +7080,46 @@ def _build_share_stanza_lines(
     return lines
 
 
+def _ensure_srv_shares_permissions(target_dir: Path | None = None) -> None:
+    """Garante /srv/shares e subpastas com permissão total para o grupo local opnadmin (e apiopnserver)."""
+    _SMB_SHARES_ROOT.mkdir(parents=True, exist_ok=True)
+    try:
+        opnadmin_gid = grp.getgrnam(ALLOWED_LOCAL_GROUP).gr_gid
+        os.chown(_SMB_SHARES_ROOT, 0, opnadmin_gid)
+    except KeyError:
+        opnadmin_gid = None
+    os.chmod(_SMB_SHARES_ROOT, 0o2770)
+
+    if target_dir is not None:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        if opnadmin_gid is not None:
+            os.chown(target_dir, 0, opnadmin_gid)
+        os.chmod(target_dir, 0o2770)
+
+    setfacl_bin = shutil.which("setfacl") or "/usr/bin/setfacl"
+    if not Path(setfacl_bin).is_file():
+        return
+
+    acl_entries = [f"g:{ALLOWED_LOCAL_GROUP}:rwx", f"d:g:{ALLOWED_LOCAL_GROUP}:rwx"]
+    try:
+        pwd.getpwnam("apiopnserver")
+        acl_entries.extend(["u:apiopnserver:rwx", "d:u:apiopnserver:rwx"])
+    except KeyError:
+        pass
+
+    for path_obj in ([_SMB_SHARES_ROOT, target_dir] if target_dir is not None else [_SMB_SHARES_ROOT]):
+        subprocess.run(
+            [setfacl_bin, "-m", ",".join(acl_entries), str(path_obj)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+
+
 def _list_smb_shares() -> dict[str, object]:
     try:
-        _SMB_SHARES_ROOT.mkdir(parents=True, exist_ok=True)
+        _ensure_srv_shares_permissions()
         status_label, smb_ok = _check_smb_service_status()
         server_name = socket.gethostname().split(".", 1)[0].strip().upper() or "OPNSERVER"
         smb_conf = Path("/etc/samba/smb.conf")
@@ -7136,7 +7173,7 @@ def _list_smb_shares() -> dict[str, object]:
 
 def _list_smb_folders(raw_path: str) -> dict[str, object]:
     try:
-        _SMB_SHARES_ROOT.mkdir(parents=True, exist_ok=True)
+        _ensure_srv_shares_permissions()
         clean = raw_path.strip() or str(_SMB_SHARES_ROOT)
         target = Path(clean).resolve(strict=False)
         if not any(target.is_relative_to(root) for root in _SMB_ALLOWED_ROOTS):
@@ -7174,9 +7211,7 @@ def _create_smb_share(req: dict) -> dict[str, object]:
         read_only = bool(req.get("readOnly", False))
         abe = bool(req.get("abe", True))
 
-        _SMB_SHARES_ROOT.mkdir(parents=True, exist_ok=True)
-        target_path.mkdir(parents=True, exist_ok=True)
-        os.chmod(target_path, 0o2770)
+        _ensure_srv_shares_permissions(target_path)
 
         def _mutate(original_text: str) -> str:
             sections = _parse_smb_conf_sections(original_text)
@@ -7482,6 +7517,8 @@ def _set_smb_share_permissions(req: dict) -> dict[str, object]:
                     acl_specs.append(f"{prefix}:{principal}:{perms}")
                     acl_specs.append(f"d:{prefix}:{principal}:{perms}")
                 if acl_specs:
+                    # Preserva permissão total administrativa do grupo local opnadmin
+                    acl_specs.extend([f"g:{ALLOWED_LOCAL_GROUP}:rwx", f"d:g:{ALLOWED_LOCAL_GROUP}:rwx"])
                     cmd = [setfacl_bin]
                     if recursive:
                         cmd.append("-R")

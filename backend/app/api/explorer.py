@@ -31,6 +31,7 @@ router = APIRouter(
 )
 
 _ADMIN_HOME_ROOT = Path("/home/opnserver")
+_SRV_SHARES_ROOT = Path("/srv/shares")
 _AUTHORIZED_ROOTS = [
     "/home/opnserver",
     "/",
@@ -222,10 +223,22 @@ def _is_inside_admin_home(target: Path) -> bool:
     return target == admin_resolved or target.is_relative_to(admin_resolved)
 
 
+def _is_inside_srv_shares(target: Path) -> bool:
+    """Verifica se o caminho resolvido pertence a /srv/shares."""
+    shares_resolved = _SRV_SHARES_ROOT.resolve() if _SRV_SHARES_ROOT.exists() else _SRV_SHARES_ROOT
+    return target == shares_resolved or target.is_relative_to(shares_resolved)
+
+
+def _is_writable_admin_scope(target: Path) -> bool:
+    """Permite escrita administrativa em /home/opnserver/* e /srv/shares/*."""
+    return _is_inside_admin_home(target) or _is_inside_srv_shares(target)
+
+
 def _is_protected_native_folder(target: Path) -> bool:
-    """Impede renomear, mover ou excluir /home/opnserver, suas 5 pastas nativas e a Lixeira."""
+    """Impede renomear, mover ou excluir /home/opnserver, /srv/shares, suas 5 pastas nativas e a Lixeira."""
     admin_resolved = _ADMIN_HOME_ROOT.resolve() if _ADMIN_HOME_ROOT.exists() else _ADMIN_HOME_ROOT
-    if target == admin_resolved:
+    shares_resolved = _SRV_SHARES_ROOT.resolve() if _SRV_SHARES_ROOT.exists() else _SRV_SHARES_ROOT
+    if target == admin_resolved or target == shares_resolved:
         return True
     if target.parent == admin_resolved and target.name in _PROTECTED_NATIVE_FOLDER_NAMES:
         return True
@@ -235,7 +248,7 @@ def _is_protected_native_folder(target: Path) -> bool:
 
 
 def _ensure_writable_admin_path(raw_path: str) -> Path:
-    """Valida que a operação de escrita ocorre dentro de /home/opnserver."""
+    """Valida que a operação de escrita ocorre dentro de /home/opnserver ou /srv/shares."""
     try:
         target = Path(raw_path).resolve()
     except OSError as exc:
@@ -244,10 +257,10 @@ def _ensure_writable_admin_path(raw_path: str) -> Path:
             detail="Caminho inválido.",
         ) from exc
 
-    if not _is_inside_admin_home(target):
+    if not _is_writable_admin_scope(target):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Escrita pelo Explorer permitida apenas dentro de /home/opnserver.",
+            detail="Escrita pelo Explorer permitida apenas dentro de /home/opnserver ou /srv/shares.",
         )
     return target
 
@@ -496,10 +509,10 @@ def _validate_paste_request(payload: ExplorerPastePayload) -> tuple[Path, list[t
                 detail=f"Caminho de origem inválido: {raw_src}",
             ) from exc
 
-        if not _is_inside_admin_home(src):
+        if not _is_writable_admin_scope(src):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Operação permitida apenas para itens dentro de /home/opnserver.",
+                detail="Operação permitida apenas para itens dentro de /home/opnserver ou /srv/shares.",
             )
         if not src.exists():
             raise HTTPException(
@@ -950,7 +963,7 @@ def read_text_file(
         "encoding": "utf-8",
         "lineEnding": line_ending,
         "sizeBytes": size_bytes,
-        "readOnly": not _is_inside_admin_home(target),
+        "readOnly": not _is_writable_admin_scope(target),
     }
 
 

@@ -405,8 +405,15 @@ EOF
 
     if [[ -f "${SERVICE_FILE}" ]]; then
         sed -i 's/^ProtectHome=yes/ProtectHome=no/' "${SERVICE_FILE}"
-        if grep -q '^ReadWritePaths=' "${SERVICE_FILE}" && ! grep -q "/home/${LOCAL_ADMIN_USER}" "${SERVICE_FILE}"; then
-            sed -i "s|^ReadWritePaths=.*|ReadWritePaths=${DB_DIR} -/home/${LOCAL_ADMIN_USER}|" "${SERVICE_FILE}"
+        if grep -q '^ReadWritePaths=' "${SERVICE_FILE}" && ! grep -q "/srv/shares" "${SERVICE_FILE}"; then
+            sed -i "s|^ReadWritePaths=.*|ReadWritePaths=${DB_DIR} -/home/${LOCAL_ADMIN_USER} -/srv/shares|" "${SERVICE_FILE}"
+        fi
+    fi
+
+    if getent group "opnadmin" >/dev/null 2>&1; then
+        install -d -o root -g "opnadmin" -m 2770 "/srv/shares"
+        if command -v setfacl >/dev/null 2>&1; then
+            setfacl -m "g:opnadmin:rwx,d:g:opnadmin:rwx,u:${API_USER}:rwx,d:u:${API_USER}:rwx" "/srv/shares" || true
         fi
     fi
 

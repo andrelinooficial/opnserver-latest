@@ -653,7 +653,7 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=no
-ReadWritePaths=${DB_DIR} -/home/${LOCAL_ADMIN_USER}
+ReadWritePaths=${DB_DIR} -/home/${LOCAL_ADMIN_USER} -/srv/shares
 
 [Install]
 WantedBy=multi-user.target
@@ -751,6 +751,12 @@ step_7_create_local_admin() {
         fi
     done
     log "Pastas nativas do usuário preparadas em ${admin_home} (arquivos existentes preservados)."
+
+    install -d -o root -g "${LOCAL_ADMIN_GROUP}" -m 2770 "/srv/shares"
+    if command -v setfacl >/dev/null 2>&1; then
+        setfacl -m "g:${LOCAL_ADMIN_GROUP}:rwx,d:g:${LOCAL_ADMIN_GROUP}:rwx,u:${API_USER}:rwx,d:u:${API_USER}:rwx" "/srv/shares" || true
+    fi
+    log "Diretório padrão de compartilhamentos /srv/shares configurado para o grupo '${LOCAL_ADMIN_GROUP}'."
 
     if systemctl is-active --quiet "${SERVICE_NAME}"; then
         systemctl restart "${SERVICE_NAME}"
