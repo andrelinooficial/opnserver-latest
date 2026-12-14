@@ -7128,12 +7128,12 @@ def _ensure_sysvol_admin_permissions() -> None:
     if not Path(setfacl_bin).is_file():
         return
 
-    # Permite travessia (x) em /var/lib/samba sem expor private/
-    traverse_acls = [f"g:{ALLOWED_LOCAL_GROUP}:x"]
+    # Permite listar (rx) /var/lib/samba para navegar até sysvol/ sem expor private/ (0700 root:root)
+    traverse_acls = [f"g:{ALLOWED_LOCAL_GROUP}:rx"]
     sysvol_acls = [f"g:{ALLOWED_LOCAL_GROUP}:rwx", f"d:g:{ALLOWED_LOCAL_GROUP}:rwx"]
     try:
         pwd.getpwnam("apiopnserver")
-        traverse_acls.append("u:apiopnserver:x")
+        traverse_acls.append("u:apiopnserver:rx")
         sysvol_acls.extend(["u:apiopnserver:rwx", "d:u:apiopnserver:rwx"])
     except KeyError:
         pass

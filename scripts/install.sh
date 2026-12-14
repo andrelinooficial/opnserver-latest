@@ -756,7 +756,7 @@ step_7_create_local_admin() {
     if command -v setfacl >/dev/null 2>&1; then
         setfacl -m "g:${LOCAL_ADMIN_GROUP}:rwx,d:g:${LOCAL_ADMIN_GROUP}:rwx,u:${API_USER}:rwx,d:u:${API_USER}:rwx" "/srv/shares" || true
         if [[ -d "/var/lib/samba/sysvol" ]]; then
-            setfacl -m "g:${LOCAL_ADMIN_GROUP}:x,u:${API_USER}:x" "/var/lib/samba" || true
+            setfacl -m "g:${LOCAL_ADMIN_GROUP}:rx,u:${API_USER}:rx" "/var/lib/samba" || true
             setfacl -R -m "g:${LOCAL_ADMIN_GROUP}:rwx,d:g:${LOCAL_ADMIN_GROUP}:rwx,u:${API_USER}:rwx,d:u:${API_USER}:rwx" "/var/lib/samba/sysvol" || true
         fi
     fi

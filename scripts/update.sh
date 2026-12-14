@@ -415,7 +415,7 @@ EOF
         if command -v setfacl >/dev/null 2>&1; then
             setfacl -m "g:opnadmin:rwx,d:g:opnadmin:rwx,u:${API_USER}:rwx,d:u:${API_USER}:rwx" "/srv/shares" || true
             if [[ -d "/var/lib/samba/sysvol" ]]; then
-                setfacl -m "g:opnadmin:x,u:${API_USER}:x" "/var/lib/samba" || true
+                setfacl -m "g:opnadmin:rx,u:${API_USER}:rx" "/var/lib/samba" || true
                 setfacl -R -m "g:opnadmin:rwx,d:g:opnadmin:rwx,u:${API_USER}:rwx,d:u:${API_USER}:rwx" "/var/lib/samba/sysvol" || true
             fi
         fi
