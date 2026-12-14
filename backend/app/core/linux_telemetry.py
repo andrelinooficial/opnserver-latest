@@ -49,7 +49,7 @@ _MONITORED_SERVICES: list[tuple[str, str]] = [
     ("systemd-timesyncd.service", "NTP Time Sync"),
     ("samba-ad-dc.service", "Samba 4 AD DC"),
     ("smbd.service", "Samba File Server"),
-    ("bind9.service", "BIND9 DNS Server"),
+    ("samba-internal-dns", "Samba Internal DNS"),
 ]
 
 _prev_cpu_sample: tuple[int, int] | None = None
@@ -418,12 +418,22 @@ def get_network_interfaces() -> list[dict[str, Any]]:
     return interfaces
 
 
+def _is_local_dns_port_open() -> bool:
+    """Verifica se a porta 53 TCP local do Samba Internal DNS está aceitando conexões."""
+    try:
+        with socket.create_connection(("127.0.0.1", 53), timeout=1.0):
+            return True
+    except OSError:
+        return False
+
+
 def get_services_status() -> list[dict[str, Any]]:
     """Consulta o status dos principais serviços systemd sem exigir root."""
     items: list[dict[str, Any]] = []
     for unit_name, display_name in _MONITORED_SERVICES:
+        systemd_unit = "samba-ad-dc.service" if unit_name == "samba-internal-dns" else unit_name
         out = _run_cmd(
-            ["systemctl", "show", unit_name, "--property=LoadState,ActiveState,MainPID"]
+            ["systemctl", "show", systemd_unit, "--property=LoadState,ActiveState,MainPID"]
         )
         props: dict[str, str] = {}
         if out:
@@ -440,7 +450,10 @@ def get_services_status() -> list[dict[str, Any]]:
         if load_state != "loaded":
             status = "Não configurado"
         elif active_state == "active":
-            status = "Ativo"
+            if unit_name == "samba-internal-dns" and not _is_local_dns_port_open():
+                status = "Falha"
+            else:
+                status = "Ativo"
         elif active_state == "failed":
             status = "Falha"
         elif active_state in ("inactive", "deactivating"):
