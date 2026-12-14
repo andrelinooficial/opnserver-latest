@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
+  Checkbox,
   Dialog,
   DialogActions,
   DialogBody,
@@ -21,6 +22,7 @@ import {
   Option,
   Spinner,
   Text,
+  Textarea,
   makeStyles,
 } from '@fluentui/react-components';
 import {
@@ -36,6 +38,7 @@ import {
   Document16Regular,
   Filter20Regular,
   Info20Regular,
+  LockClosed16Regular,
   Mail16Regular,
   PanelLeft20Regular,
   Search20Regular,
@@ -45,14 +48,21 @@ import {
   createDnsRecord,
   createDnsZone,
   deleteDnsRecord,
+  deleteDnsZone,
+  fetchDnsForwarders,
   fetchDnsOverview,
   fetchDnsZoneRecords,
+  testDnsLookup,
+  updateDnsForwarders,
+  updateDnsRecord,
+  type DnsMutableRecordType,
   type DnsOverviewResponse,
   type DnsRecord,
   type DnsRecordType,
   type DnsZone,
   type DnsZoneKind,
 } from '../../services/dnsService';
+import { fetchSystemInfo } from '../../services/systemService';
 import { useI18n } from '../../i18n/I18nContext';
 
 type TreeSelection =
@@ -60,31 +70,47 @@ type TreeSelection =
   | { kind: 'server' }
   | { kind: 'forward-folder' }
   | { kind: 'reverse-folder' }
-  | { kind: 'trust-folder' }
-  | { kind: 'conditional-folder' }
   | { kind: 'zone'; zone: DnsZone };
 
 interface ContextMenuState {
   x: number;
   y: number;
-  target: 'zone-or-list' | 'folder';
+  target: 'zone-or-list' | 'folder' | 'server';
   folderKind?: DnsZoneKind;
 }
 
 const SAMBA_RECORD_TYPES: Array<{
-  type: DnsRecordType;
+  type: DnsMutableRecordType;
   label: string;
   description: string;
 }> = [
   { type: 'A', label: 'Host (A)', description: 'Mapeia nome para endereço IPv4' },
-  { type: 'AAAA', label: 'Host IPv6 (AAAA)', description: 'Mapeia nome para endereço IPv6' },
   { type: 'CNAME', label: 'Alias (CNAME)', description: 'Apelido para outro nome FQDN' },
+  { type: 'PTR', label: 'Pointer (PTR)', description: 'Resolução reversa IPv4 para nome' },
   { type: 'MX', label: 'Mail Exchanger (MX)', description: 'Servidor de correio do domínio' },
   { type: 'TXT', label: 'Texto (TXT)', description: 'SPF, DKIM, verificação ou metadados' },
-  { type: 'NS', label: 'Name Server (NS)', description: 'Servidor de nomes autoritativo' },
-  { type: 'SRV', label: 'Service Location (SRV)', description: 'Localização de serviços AD/LDAP/Kerberos' },
-  { type: 'PTR', label: 'Pointer (PTR)', description: 'Resolução reversa IP para nome' },
 ];
+
+const MUTABLE_RECORD_TYPES = new Set<string>(['A', 'CNAME', 'PTR', 'MX', 'TXT']);
+
+function parseMxValue(rawData: string): { priority: number; host: string } {
+  const match = rawData.trim().match(/^(\d+)\s+(.+)$/);
+  if (match) {
+    return {
+      priority: Number.parseInt(match[1], 10) || 10,
+      host: match[2].trim(),
+    };
+  }
+  return { priority: 10, host: rawData.trim() };
+}
+
+function isProtectedZoneName(zoneName: string, domainName: string): boolean {
+  const z = zoneName.trim().toLowerCase();
+  const d = domainName.trim().toLowerCase();
+  if (!z) return true;
+  if (d && (z === d || z === `_msdcs.${d}`)) return true;
+  return z.startsWith('_msdcs.') || z === 'rootdnsservers';
+}
 
 const RECORD_TYPE_DISPLAY: Record<DnsRecordType, string> = {
   A: 'Host (A)',
@@ -388,6 +414,8 @@ export function DnsManagerView() {
   const styles = useStyles();
   const { t } = useI18n();
   const [overview, setOverview] = useState<DnsOverviewResponse | null>(null);
+  const [systemHostname, setSystemHostname] = useState<string>('');
+  const [systemDomain, setSystemDomain] = useState<string>('');
   const [records, setRecords] = useState<DnsRecord[]>([]);
   const [selection, setSelection] = useState<TreeSelection>({ kind: 'forward-folder' });
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
@@ -398,7 +426,7 @@ export function DnsManagerView() {
 
   const [dnsExpanded, setDnsExpanded] = useState(true);
   const [serverExpanded, setServerExpanded] = useState(true);
-  const [forwardExpanded, setForwardExpanded] = useState(false);
+  const [forwardExpanded, setForwardExpanded] = useState(true);
   const [reverseExpanded, setReverseExpanded] = useState(false);
   const [treeVisible, setTreeVisible] = useState(true);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -411,31 +439,59 @@ export function DnsManagerView() {
 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
-  // Create Record Dialog state
+  // Create / Edit Record Dialog state
   const [recordDialogOpen, setRecordDialogOpen] = useState(false);
-  const [recordType, setRecordType] = useState<DnsRecordType>('A');
+  const [editingRecord, setEditingRecord] = useState<DnsRecord | null>(null);
+  const [recordType, setRecordType] = useState<DnsMutableRecordType>('A');
   const [recordName, setRecordName] = useState('');
   const [recordData, setRecordData] = useState('');
   const [recordPriority, setRecordPriority] = useState('10');
-  const [recordWeight, setRecordWeight] = useState('0');
-  const [recordPort, setRecordPort] = useState('389');
+  const [createPtr, setCreatePtr] = useState(false);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  // Create Zone Dialog state
+  // Create / Delete Zone Dialog state
   const [zoneDialogOpen, setZoneDialogOpen] = useState(false);
   const [newZoneKind, setNewZoneKind] = useState<DnsZoneKind>('forward');
   const [newZoneName, setNewZoneName] = useState('');
+  const [deleteZoneTarget, setDeleteZoneTarget] = useState<DnsZone | null>(null);
 
-  // Confirm Delete Dialog state
+  // Confirm Delete Record Dialog state
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+
+  // Forwarders Dialog state
+  const [forwardersDialogOpen, setForwardersDialogOpen] = useState(false);
+  const [forwardersText, setForwardersText] = useState('');
+
+  // DNS Lookup Diagnostic Dialog state
+  const [lookupDialogOpen, setLookupDialogOpen] = useState(false);
+  const [lookupQuery, setLookupQuery] = useState('');
+  const [lookupType, setLookupType] = useState<'A' | 'CNAME' | 'PTR' | 'MX' | 'TXT' | 'NS' | 'SRV'>('A');
+  const [lookupAnswers, setLookupAnswers] = useState<string[] | null>(null);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
     setError(null);
-    try {
-      const data = await fetchDnsOverview();
-      setOverview(data);
-    } catch (err) {
+    const [dnsResult, sysResult] = await Promise.allSettled([
+      fetchDnsOverview(),
+      fetchSystemInfo(),
+    ]);
+
+    if (sysResult.status === 'fulfilled') {
+      const host = (sysResult.value.hostname || '').trim();
+      const dom = (sysResult.value.domainName || '').trim();
+      if (host) {
+        setSystemHostname(host.toUpperCase());
+      }
+      if (dom) {
+        setSystemDomain(dom);
+      }
+    }
+
+    if (dnsResult.status === 'fulfilled') {
+      setOverview(dnsResult.value);
+    } else {
+      const err = dnsResult.reason;
       setOverview(null);
       setError(
         err instanceof Error
@@ -445,9 +501,8 @@ export function DnsManagerView() {
               'Não foi possível consultar o serviço Samba Internal DNS no backend.'
             )
       );
-    } finally {
-      setLoading(false);
     }
+    setLoading(false);
   }, [t]);
 
   const loadRecordsForZone = useCallback(async (zoneName: string) => {
@@ -524,7 +579,11 @@ export function DnsManagerView() {
   }, [resizingTree]);
 
   const activeZone = selection.kind === 'zone' ? selection.zone : null;
-  const serverLabel = overview?.server_name || t('Samba AD Server', 'Servidor Samba AD');
+  const serverLabel =
+    (overview?.server_name || '').trim().toUpperCase() ||
+    systemHostname ||
+    t('Loading...', 'Carregando...');
+  const domainLabel = overview?.domain || systemDomain || '—';
   const forwardZones = overview?.forward_zones ?? [];
   const reverseZones = overview?.reverse_zones ?? [];
 
@@ -546,16 +605,68 @@ export function DnsManagerView() {
     [records, selectedRecordId]
   );
 
-  const openCreateRecordDialog = (type: DnsRecordType) => {
+  const openCreateRecordDialog = (type: DnsMutableRecordType) => {
     setContextMenu(null);
     setActionError(null);
+    setEditingRecord(null);
     setRecordType(type);
     setRecordName('');
     setRecordData('');
     setRecordPriority('10');
-    setRecordWeight('0');
-    setRecordPort('389');
+    setCreatePtr(false);
     setRecordDialogOpen(true);
+  };
+
+  const openEditRecordDialog = (rec: DnsRecord) => {
+    setContextMenu(null);
+    setActionError(null);
+    if (rec.protected || !MUTABLE_RECORD_TYPES.has(rec.type)) {
+      setInfoNotice(
+        t(
+          `Record ${rec.name} (${rec.type}) is protected or read-only in OPNServer V1.`,
+          `O registro ${rec.name} (${rec.type}) é protegido ou somente leitura no OPNServer V1.`
+        )
+      );
+      return;
+    }
+    setEditingRecord(rec);
+    setRecordType(rec.type as DnsMutableRecordType);
+    setRecordName(rec.name);
+    if (rec.type === 'MX') {
+      const parsed = parseMxValue(rec.data);
+      setRecordData(parsed.host);
+      setRecordPriority(String(parsed.priority));
+    } else {
+      setRecordData(rec.data);
+      setRecordPriority('10');
+    }
+    setCreatePtr(false);
+    setRecordDialogOpen(true);
+  };
+
+  const openForwardersDialog = async () => {
+    setContextMenu(null);
+    setActionError(null);
+    setForwardersDialogOpen(true);
+    try {
+      const res = await fetchDnsForwarders();
+      setForwardersText(res.forwarders.join('\n'));
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : t('Could not load DNS forwarders.', 'Não foi possível carregar os encaminhadores DNS.')
+      );
+    }
+  };
+
+  const openLookupDialog = () => {
+    setContextMenu(null);
+    setActionError(null);
+    setLookupAnswers(null);
+    setLookupQuery('');
+    setLookupType('A');
+    setLookupDialogOpen(true);
   };
 
   const openCreateZoneDialog = (kind: DnsZoneKind) => {
@@ -596,22 +707,36 @@ export function DnsManagerView() {
     }
     setSubmitting(true);
     setActionError(null);
+    setInfoNotice(null);
     try {
-      await createDnsRecord({
-        zone: activeZone.name,
-        name: recordName.trim() || '@',
-        type: recordType,
-        data: recordData.trim(),
-        ...(recordType === 'MX' || recordType === 'SRV'
-          ? { priority: Number(recordPriority) || 10 }
-          : {}),
-        ...(recordType === 'SRV'
-          ? {
-              weight: Number(recordWeight) || 0,
-              port: Number(recordPort) || 389,
-            }
-          : {}),
-      });
+      if (editingRecord) {
+        const oldMx = editingRecord.type === 'MX' ? parseMxValue(editingRecord.data) : null;
+        await updateDnsRecord({
+          zone: activeZone.name,
+          name: editingRecord.name,
+          type: recordType,
+          oldData: oldMx ? oldMx.host : editingRecord.data,
+          newData: recordData.trim(),
+          ...(recordType === 'MX'
+            ? {
+                oldPriority: oldMx?.priority ?? 10,
+                newPriority: Number(recordPriority) || 10,
+              }
+            : {}),
+        });
+      } else {
+        const res = await createDnsRecord({
+          zone: activeZone.name,
+          name: recordName.trim() || '@',
+          type: recordType,
+          data: recordData.trim(),
+          ...(recordType === 'MX' ? { priority: Number(recordPriority) || 10 } : {}),
+          ...(recordType === 'A' ? { createPtr } : {}),
+        });
+        if (res.ptrMessage) {
+          setInfoNotice(res.ptrMessage);
+        }
+      }
       setRecordDialogOpen(false);
       await loadRecordsForZone(activeZone.name);
     } catch (err) {
@@ -619,8 +744,8 @@ export function DnsManagerView() {
         err instanceof Error
           ? err.message
           : t(
-              'Failed to create record in Samba Internal DNS.',
-              'Falha ao criar registro no Samba Internal DNS.'
+              'Failed to save record in Samba Internal DNS.',
+              'Falha ao salvar registro no Samba Internal DNS.'
             )
       );
     } finally {
@@ -657,13 +782,20 @@ export function DnsManagerView() {
   };
 
   const handleDeleteRecord = async () => {
-    if (!activeZone || !selectedRecord) {
+    if (!activeZone || !selectedRecord || !MUTABLE_RECORD_TYPES.has(selectedRecord.type)) {
       return;
     }
     setSubmitting(true);
     setActionError(null);
     try {
-      await deleteDnsRecord(activeZone.name, selectedRecord.id);
+      const mxParsed = selectedRecord.type === 'MX' ? parseMxValue(selectedRecord.data) : null;
+      await deleteDnsRecord({
+        zone: activeZone.name,
+        name: selectedRecord.name,
+        type: selectedRecord.type as DnsMutableRecordType,
+        data: mxParsed ? mxParsed.host : selectedRecord.data,
+        ...(mxParsed ? { priority: mxParsed.priority } : {}),
+      });
       setDeleteDialogOpen(false);
       await loadRecordsForZone(activeZone.name);
     } catch (err) {
@@ -680,25 +812,92 @@ export function DnsManagerView() {
     }
   };
 
+  const handleDeleteZone = async () => {
+    if (!deleteZoneTarget) {
+      return;
+    }
+    setSubmitting(true);
+    setActionError(null);
+    try {
+      await deleteDnsZone(deleteZoneTarget.name);
+      if (activeZone?.name === deleteZoneTarget.name) {
+        setSelection({
+          kind: deleteZoneTarget.kind === 'reverse' ? 'reverse-folder' : 'forward-folder',
+        });
+      }
+      setDeleteZoneTarget(null);
+      await loadOverview();
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : t('Failed to delete DNS zone.', 'Falha ao excluir zona DNS.')
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSaveForwarders = async () => {
+    const list = forwardersText
+      .split(/[\s,;]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    setSubmitting(true);
+    setActionError(null);
+    try {
+      const res = await updateDnsForwarders(list);
+      setForwardersText(res.forwarders.join('\n'));
+      setForwardersDialogOpen(false);
+      setInfoNotice(
+        t('DNS forwarders updated and validated.', 'Encaminhadores DNS atualizados e validados.')
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : t('Failed to update DNS forwarders.', 'Falha ao atualizar encaminhadores DNS.')
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRunLookup = async () => {
+    if (!lookupQuery.trim()) {
+      setActionError(t('Enter a hostname or IPv4 to query.', 'Informe um hostname ou IPv4 para consultar.'));
+      return;
+    }
+    setSubmitting(true);
+    setActionError(null);
+    setLookupAnswers(null);
+    try {
+      const res = await testDnsLookup(lookupQuery.trim(), lookupType);
+      setLookupAnswers(res.answers);
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : t('DNS lookup failed.', 'Falha ao executar consulta DNS.')
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const renderDataPlaceholder = () => {
     const prefix = t('e.g.', 'Ex.:');
     switch (recordType) {
       case 'A':
         return `${prefix} 192.168.1.50`;
-      case 'AAAA':
-        return `${prefix} fd00::50`;
       case 'CNAME':
-        return `${prefix} srv01.company.local`;
-      case 'MX':
-        return `${prefix} mail.company.local`;
-      case 'TXT':
-        return `${prefix} v=spf1 mx -all`;
-      case 'NS':
-        return `${prefix} dc1.company.local`;
-      case 'SRV':
-        return `${prefix} dc1.company.local`;
+        return `${prefix} srv01.empresa.local`;
       case 'PTR':
-        return `${prefix} srv01.company.local`;
+        return `${prefix} srv01.empresa.local`;
+      case 'MX':
+        return `${prefix} mail.empresa.local`;
+      case 'TXT':
+        return `${prefix} v=spf1 mx ~all`;
       default:
         return '';
     }
@@ -723,13 +922,19 @@ export function DnsManagerView() {
                 disabled={!activeZone}
                 onClick={() => openCreateRecordDialog('A')}
               >
-                {t('New Host (A or AAAA)...', 'Novo Host (A ou AAAA)...')}
+                {t('New Host (A)...', 'Novo Host (A)...')}
               </MenuItem>
               <MenuItem
                 disabled={!activeZone}
                 onClick={() => openCreateRecordDialog('CNAME')}
               >
                 {t('New Alias (CNAME)...', 'Novo Alias (CNAME)...')}
+              </MenuItem>
+              <MenuItem
+                disabled={!activeZone}
+                onClick={() => openCreateRecordDialog('PTR')}
+              >
+                {t('New Pointer (PTR)...', 'Novo Ponteiro (PTR)...')}
               </MenuItem>
               <MenuItem
                 disabled={!activeZone}
@@ -743,14 +948,28 @@ export function DnsManagerView() {
               >
                 {t('New TXT Record...', 'Novo Registro TXT...')}
               </MenuItem>
-              <MenuItem
-                disabled={!activeZone}
-                onClick={() => openCreateRecordDialog('NS')}
-              >
-                {t('New Name Server (NS)...', 'Novo Servidor de Nomes (NS)...')}
-              </MenuItem>
               <MenuItem onClick={() => openCreateZoneDialog('forward')}>
-                {t('New Forward Lookup Zone...', 'Nova Zona Direta...')}
+                {t('New Forward Lookup Zone...', 'Nova Zona de Pesquisa Direta...')}
+              </MenuItem>
+              <MenuItem onClick={() => openCreateZoneDialog('reverse')}>
+                {t('New Reverse Lookup Zone...', 'Nova Zona de Pesquisa Inversa...')}
+              </MenuItem>
+              <MenuItem
+                disabled={!activeZone || isProtectedZoneName(activeZone.name, domainLabel)}
+                onClick={() => {
+                  if (activeZone) {
+                    setActionError(null);
+                    setDeleteZoneTarget(activeZone);
+                  }
+                }}
+              >
+                {t('Delete Selected Zone...', 'Excluir Zona Selecionada...')}
+              </MenuItem>
+              <MenuItem onClick={() => void openForwardersDialog()}>
+                {t('DNS Forwarders...', 'Encaminhadores DNS...')}
+              </MenuItem>
+              <MenuItem onClick={openLookupDialog}>
+                {t('Test Name Resolution...', 'Testar Resolução DNS...')}
               </MenuItem>
               <MenuItem onClick={handleRefresh}>{t('Refresh', 'Atualizar')}</MenuItem>
             </MenuList>
@@ -828,10 +1047,12 @@ export function DnsManagerView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<AddCircle20Regular style={{ color: '#0078D4' }} />}
-          title={t('New Host (A/AAAA)', 'Novo Host (A/AAAA)')}
+          title={t('New Host (A)', 'Novo Host (A)')}
           aria-label={t('New Host', 'Novo Host')}
           disabled={!activeZone}
-          onClick={() => openCreateRecordDialog('A')}
+          onClick={() =>
+            openCreateRecordDialog(activeZone?.kind === 'reverse' ? 'PTR' : 'A')
+          }
         />
         <Button
           size="small"
@@ -850,7 +1071,14 @@ export function DnsManagerView() {
           icon={<Info20Regular style={{ color: '#2563EB' }} />}
           aria-label={t('Properties', 'Propriedades')}
           title={t('Properties', 'Propriedades')}
-          disabled={!activeZone && !selectedRecord}
+          disabled={!selectedRecord && selection.kind !== 'server'}
+          onClick={() => {
+            if (selectedRecord) {
+              openEditRecordDialog(selectedRecord);
+            } else if (selection.kind === 'server') {
+              void openForwardersDialog();
+            }
+          }}
         />
         <Button
           size="small"
@@ -899,6 +1127,15 @@ export function DnsManagerView() {
                       setServerExpanded((prev) => !prev);
                       setSelection({ kind: 'server' });
                     }}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      setSelection({ kind: 'server' });
+                      setContextMenu({
+                        x: event.clientX,
+                        y: event.clientY,
+                        target: 'server',
+                      });
+                    }}
                   >
                     <span className={styles.treeChevron}>
                       {serverExpanded ? (
@@ -913,7 +1150,7 @@ export function DnsManagerView() {
 
                   {serverExpanded && (
                     <>
-                      {/* Zonas de pesquisa direta */}
+                      {/* Zonas de Pesquisa Direta */}
                       <button
                         type="button"
                         className={`${styles.treeRow} ${
@@ -945,7 +1182,7 @@ export function DnsManagerView() {
                           )}
                         </span>
                         <DnsMmcFolderIcon />
-                        <span>{t('Forward Lookup Zones', 'Zonas de pesquisa direta')}</span>
+                        <span>{t('Forward Lookup Zones', 'Zonas de Pesquisa Direta')}</span>
                       </button>
 
                       {forwardExpanded &&
@@ -1040,42 +1277,6 @@ export function DnsManagerView() {
                             <span>{zone.name}</span>
                           </button>
                         ))}
-
-                      {/* Pontos de Confiança */}
-                      <button
-                        type="button"
-                        className={`${styles.treeRow} ${
-                          selection.kind === 'trust-folder'
-                            ? styles.treeRowActive
-                            : ''
-                        }`}
-                        style={{ paddingLeft: '34px' }}
-                        onClick={() => setSelection({ kind: 'trust-folder' })}
-                      >
-                        <span className={styles.treeChevron}>
-                          <ChevronRight16Regular />
-                        </span>
-                        <DnsMmcFolderIcon />
-                        <span>{t('Trust Points', 'Pontos de Confiança')}</span>
-                      </button>
-
-                      {/* Encaminhadores Condicionais */}
-                      <button
-                        type="button"
-                        className={`${styles.treeRow} ${
-                          selection.kind === 'conditional-folder'
-                            ? styles.treeRowActive
-                            : ''
-                        }`}
-                        style={{ paddingLeft: '34px' }}
-                        onClick={() => setSelection({ kind: 'conditional-folder' })}
-                      >
-                        <span className={styles.treeChevron}>
-                          <ChevronRight16Regular />
-                        </span>
-                        <DnsMmcFolderIcon />
-                        <span>{t('Conditional Forwarders', 'Encaminhadores Condicionais')}</span>
-                      </button>
                     </>
                   )}
                 </>
@@ -1145,6 +1346,14 @@ export function DnsManagerView() {
             </div>
           )}
 
+          {infoNotice && (
+            <div className={styles.bannerWrap}>
+              <MessageBar intent="info">
+                <MessageBarBody>{infoNotice}</MessageBarBody>
+              </MessageBar>
+            </div>
+          )}
+
           <div className={styles.tableWrap}>
             {activeZone ? (
               <table className={styles.mmcTable} aria-label={t('DNS Records', 'Registros DNS')}>
@@ -1164,6 +1373,7 @@ export function DnsManagerView() {
                         selectedRecordId === rec.id ? styles.selectedRow : ''
                       }`}
                       onClick={() => setSelectedRecordId(rec.id)}
+                      onDoubleClick={() => openEditRecordDialog(rec)}
                       onContextMenu={(event) => {
                         event.preventDefault();
                         event.stopPropagation();
@@ -1183,6 +1393,12 @@ export function DnsManagerView() {
                               ? t('(same as parent folder)', '(mesmo que pasta pai)')
                               : rec.name}
                           </span>
+                          {rec.protected && (
+                            <LockClosed16Regular
+                              style={{ color: '#6B7280', flexShrink: 0 }}
+                              title={t('Protected AD record', 'Registro protegido do AD')}
+                            />
+                          )}
                         </span>
                       </td>
                       <td className={styles.mmcTd}>{RECORD_TYPE_DISPLAY[rec.type] ?? rec.type}</td>
@@ -1194,31 +1410,102 @@ export function DnsManagerView() {
                     <tr>
                       <td colSpan={4} style={{ padding: '10px 12px', color: '#6B7280', fontSize: '12px' }}>
                         {t(
-                          'No records displayed. Right-click this area to add a new record (A, AAAA, CNAME, MX, TXT, NS, SRV, or PTR).',
-                          'Nenhum registro exibido. Clique com o botão direito nesta área para adicionar um novo registro (A, AAAA, CNAME, MX, TXT, NS, SRV ou PTR).'
+                          'No records displayed. Right-click this area to add a new record (A, CNAME, PTR, MX, or TXT).',
+                          'Nenhum registro exibido. Clique com o botão direito nesta área para adicionar um novo registro (A, CNAME, PTR, MX ou TXT).'
                         )}
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
+            ) : selection.kind === 'root' ? (
+              <table className={styles.mmcTable} aria-label={t('DNS Servers', 'Servidores DNS')}>
+                <thead>
+                  <tr>
+                    <th className={styles.mmcTh} style={{ width: '40%' }}>{t('Name', 'Nome')}</th>
+                    <th className={styles.mmcTh} style={{ width: '35%' }}>{t('Domain', 'Domínio')}</th>
+                    <th className={styles.mmcTh} style={{ width: '25%' }}>Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    className={styles.mmcTr}
+                    onDoubleClick={() => {
+                      setServerExpanded(true);
+                      setSelection({ kind: 'server' });
+                    }}
+                  >
+                    <td className={styles.mmcTd}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <DnsMmcServerIcon />
+                        <span>{serverLabel}</span>
+                      </span>
+                    </td>
+                    <td className={styles.mmcTd}>{domainLabel}</td>
+                    <td className={styles.mmcTd}>
+                      {overview?.service_status ?? t('Waiting for backend', 'Aguardando backend')}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            ) : selection.kind === 'server' ? (
+              <table className={styles.mmcTable} aria-label={t('DNS Categories', 'Categorias DNS')}>
+                <thead>
+                  <tr>
+                    <th className={styles.mmcTh} style={{ width: '45%' }}>{t('Name', 'Nome')}</th>
+                    <th className={styles.mmcTh} style={{ width: '55%' }}>{t('Summary', 'Resumo')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    className={styles.mmcTr}
+                    onDoubleClick={() => {
+                      setForwardExpanded(true);
+                      setSelection({ kind: 'forward-folder' });
+                    }}
+                  >
+                    <td className={styles.mmcTd}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <DnsMmcFolderIcon />
+                        <span>{t('Forward Lookup Zones', 'Zonas de Pesquisa Direta')}</span>
+                      </span>
+                    </td>
+                    <td className={styles.mmcTd}>
+                      {t(`${forwardZones.length} zone(s)`, `${forwardZones.length} zona(s)`)}
+                    </td>
+                  </tr>
+                  <tr
+                    className={styles.mmcTr}
+                    onDoubleClick={() => {
+                      setReverseExpanded(true);
+                      setSelection({ kind: 'reverse-folder' });
+                    }}
+                  >
+                    <td className={styles.mmcTd}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <DnsMmcFolderIcon />
+                        <span>{t('Reverse Lookup Zones', 'Zonas de Pesquisa Inversa')}</span>
+                      </span>
+                    </td>
+                    <td className={styles.mmcTd}>
+                      {t(`${reverseZones.length} zone(s)`, `${reverseZones.length} zona(s)`)}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
             ) : (
               <table className={styles.mmcTable} aria-label={t('DNS Zones', 'Zonas DNS')}>
                 <thead>
                   <tr>
-                    <th className={styles.mmcTh} style={{ width: '26%' }}>{t('Name', 'Nome')}</th>
-                    <th className={styles.mmcTh} style={{ width: '28%' }}>{t('Type', 'Tipo')}</th>
-                    <th className={styles.mmcTh} style={{ width: '16%' }}>Status</th>
-                    <th className={styles.mmcTh} style={{ width: '16%' }}>{t('DNSSEC Status', 'Status do DNSSEC')}</th>
-                    <th className={styles.mmcTh} style={{ width: '14%' }}>{t('Key Master', 'Mestre de C...')}</th>
+                    <th className={styles.mmcTh} style={{ width: '36%' }}>{t('Name', 'Nome')}</th>
+                    <th className={styles.mmcTh} style={{ width: '40%' }}>{t('Type', 'Tipo')}</th>
+                    <th className={styles.mmcTh} style={{ width: '24%' }}>Status</th>
                   </tr>
                 </thead>
                 <tbody>
                   {(selection.kind === 'reverse-folder'
                     ? reverseZones
-                    : selection.kind === 'trust-folder' || selection.kind === 'conditional-folder'
-                      ? []
-                      : forwardZones
+                    : forwardZones
                   ).map((zone) => (
                     <tr
                       key={zone.name}
@@ -1242,31 +1529,25 @@ export function DnsManagerView() {
                       </td>
                       <td className={styles.mmcTd}>
                         {zone.is_ad_integrated
-                          ? t('Active Directory-Integrated Primary', 'Primário Integrado ao Active ...')
+                          ? t('Active Directory-Integrated Primary', 'Primário Integrado ao Active Directory')
                           : zone.kind === 'reverse'
                             ? t('Reverse Lookup', 'Pesquisa Reversa')
                             : t('Primary', 'Primário')}
                       </td>
                       <td className={styles.mmcTd}>{t('Running', 'Em execução')}</td>
-                      <td className={styles.mmcTd}>{t('Unsigned', 'Não Assinado')}</td>
-                      <td className={styles.mmcTd} />
                     </tr>
                   ))}
                   {!loading &&
                     (selection.kind === 'reverse-folder'
                       ? reverseZones
-                      : selection.kind === 'trust-folder' || selection.kind === 'conditional-folder'
-                        ? []
-                        : forwardZones
+                      : forwardZones
                     ).length === 0 && (
                       <tr>
-                        <td colSpan={5} style={{ padding: '10px 12px', color: '#6B7280', fontSize: '12px' }}>
-                          {selection.kind === 'trust-folder' || selection.kind === 'conditional-folder'
-                            ? t('No items configured in this folder.', 'Nenhum item configurado nesta pasta.')
-                            : t(
-                                'No DNS zones loaded. Right-click the folder on the left to create a new zone.',
-                                'Nenhuma zona DNS carregada. Clique com o botão direito na pasta à esquerda para criar uma nova zona.'
-                              )}
+                        <td colSpan={3} style={{ padding: '10px 12px', color: '#6B7280', fontSize: '12px' }}>
+                          {t(
+                            'No DNS zones loaded. Right-click the folder on the left to create a new zone.',
+                            'Nenhuma zona DNS carregada. Clique com o botão direito na pasta à esquerda para criar uma nova zona.'
+                          )}
                         </td>
                       </tr>
                     )}
@@ -1291,7 +1572,8 @@ export function DnsManagerView() {
               )}
         </Text>
         <Text size={100}>
-          Samba Internal DNS • {overview?.service_status ?? t('Waiting for backend', 'Aguardando backend')}
+          Samba Internal DNS {overview?.server_ip ? `(${overview.server_ip})` : ''} •{' '}
+          {overview?.service_status ?? t('Waiting for backend', 'Aguardando backend')}
         </Text>
       </div>
 
@@ -1312,7 +1594,7 @@ export function DnsManagerView() {
                 className={styles.contextMenuItem}
                 onClick={() => openCreateRecordDialog('A')}
               >
-                <span>{t('New Host (A or AAAA)...', 'Novo Host (A ou AAAA)...')}</span>
+                <span>{t('New Host (A)...', 'Novo Host (A)...')}</span>
               </button>
               <button
                 type="button"
@@ -1320,6 +1602,13 @@ export function DnsManagerView() {
                 onClick={() => openCreateRecordDialog('CNAME')}
               >
                 <span>{t('New Alias (CNAME)...', 'Novo Alias (CNAME)...')}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => openCreateRecordDialog('PTR')}
+              >
+                <span>{t('New Pointer (PTR)...', 'Novo Ponteiro (PTR)...')}</span>
               </button>
               <button
                 type="button"
@@ -1335,21 +1624,19 @@ export function DnsManagerView() {
               >
                 <span>{t('New Text Record (TXT)...', 'Novo Registro de Texto (TXT)...')}</span>
               </button>
-              <button
-                type="button"
-                className={styles.contextMenuItem}
-                onClick={() => openCreateRecordDialog('NS')}
-              >
-                <span>{t('New Name Server (NS)...', 'Novo Servidor de Nomes (NS)...')}</span>
-              </button>
-              <button
-                type="button"
-                className={styles.contextMenuItem}
-                onClick={() => openCreateRecordDialog('SRV')}
-              >
-                <span>{t('Other New Records (SRV / PTR)...', 'Outros Novos Registros (SRV / PTR)...')}</span>
-              </button>
               <div className={styles.contextDivider} />
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                disabled={!selectedRecord || selectedRecord.protected}
+                onClick={() => {
+                  if (selectedRecord) {
+                    openEditRecordDialog(selectedRecord);
+                  }
+                }}
+              >
+                <span>{t('Properties / Edit...', 'Propriedades / Editar...')}</span>
+              </button>
               <button
                 type="button"
                 className={styles.contextMenuItem}
@@ -1361,6 +1648,60 @@ export function DnsManagerView() {
               >
                 <span>{t('Delete', 'Excluir')}</span>
               </button>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                disabled={!activeZone || isProtectedZoneName(activeZone.name, domainLabel)}
+                onClick={() => {
+                  setContextMenu(null);
+                  if (activeZone) {
+                    setActionError(null);
+                    setDeleteZoneTarget(activeZone);
+                  }
+                }}
+              >
+                <span>{t('Delete Zone...', 'Excluir Zona...')}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={handleRefresh}
+              >
+                <span>{t('Refresh', 'Atualizar')}</span>
+              </button>
+            </>
+          ) : contextMenu.target === 'server' ? (
+            <>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => openCreateZoneDialog('forward')}
+              >
+                <span>{t('New Forward Lookup Zone...', 'Nova Zona de Pesquisa Direta...')}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => openCreateZoneDialog('reverse')}
+              >
+                <span>{t('New Reverse Lookup Zone...', 'Nova Zona de Pesquisa Inversa...')}</span>
+              </button>
+              <div className={styles.contextDivider} />
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => void openForwardersDialog()}
+              >
+                <span>{t('DNS Forwarders...', 'Encaminhadores DNS...')}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={openLookupDialog}
+              >
+                <span>{t('Test Name Resolution...', 'Testar Resolução DNS...')}</span>
+              </button>
+              <div className={styles.contextDivider} />
               <button
                 type="button"
                 className={styles.contextMenuItem}
@@ -1393,7 +1734,7 @@ export function DnsManagerView() {
         </div>
       )}
 
-      {/* Diálogo: Novo Registro DNS (Samba Internal DNS) */}
+      {/* Diálogo: Novo / Editar Registro DNS (Samba Internal DNS) */}
       <Dialog
         open={recordDialogOpen}
         onOpenChange={(_, data) => setRecordDialogOpen(data.open)}
@@ -1401,7 +1742,9 @@ export function DnsManagerView() {
         <DialogSurface>
           <DialogBody>
             <DialogTitle>
-              {t('New DNS Record', 'Novo Registro DNS')}{' '}
+              {editingRecord
+                ? t('Edit DNS Record', 'Editar Registro DNS')
+                : t('New DNS Record', 'Novo Registro DNS')}{' '}
               {activeZone ? `${t('in', 'em')} ${activeZone.name}` : ''}
             </DialogTitle>
             <DialogContent>
@@ -1417,6 +1760,7 @@ export function DnsManagerView() {
                 </Label>
                 <Dropdown
                   id="dns-rec-type"
+                  disabled={Boolean(editingRecord)}
                   value={
                     SAMBA_RECORD_TYPES.find((item) => item.type === recordType)
                       ?.label ?? recordType
@@ -1424,7 +1768,7 @@ export function DnsManagerView() {
                   selectedOptions={[recordType]}
                   onOptionSelect={(_, data) => {
                     if (data.optionValue) {
-                      setRecordType(data.optionValue as DnsRecordType);
+                      setRecordType(data.optionValue as DnsMutableRecordType);
                     }
                   }}
                 >
@@ -1449,6 +1793,7 @@ export function DnsManagerView() {
                 </Label>
                 <Input
                   id="dns-rec-name"
+                  disabled={Boolean(editingRecord)}
                   placeholder={t('e.g. www, mail, srv01 or @', 'Ex.: www, mail, srv01 ou @')}
                   value={recordName}
                   onChange={(_, data) => setRecordName(data.value)}
@@ -1467,7 +1812,7 @@ export function DnsManagerView() {
                 />
               </div>
 
-              {(recordType === 'MX' || recordType === 'SRV') && (
+              {recordType === 'MX' && (
                 <div className={styles.dialogField}>
                   <Label htmlFor="dns-rec-prio">{t('Priority', 'Prioridade')}</Label>
                   <Input
@@ -1479,33 +1824,15 @@ export function DnsManagerView() {
                 </div>
               )}
 
-              {recordType === 'SRV' && (
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 1fr',
-                    gap: '10px',
-                  }}
-                >
-                  <div className={styles.dialogField}>
-                    <Label htmlFor="dns-rec-weight">{t('Weight', 'Peso')}</Label>
-                    <Input
-                      id="dns-rec-weight"
-                      type="number"
-                      value={recordWeight}
-                      onChange={(_, data) => setRecordWeight(data.value)}
-                    />
-                  </div>
-                  <div className={styles.dialogField}>
-                    <Label htmlFor="dns-rec-port">{t('Port', 'Porta')}</Label>
-                    <Input
-                      id="dns-rec-port"
-                      type="number"
-                      value={recordPort}
-                      onChange={(_, data) => setRecordPort(data.value)}
-                    />
-                  </div>
-                </div>
+              {!editingRecord && recordType === 'A' && (
+                <Checkbox
+                  checked={createPtr}
+                  onChange={(_, data) => setCreatePtr(Boolean(data.checked))}
+                  label={t(
+                    'Create associated pointer (PTR) record (if reverse zone exists)',
+                    'Criar registro de ponteiro (PTR) associado (se houver zona reversa)'
+                  )}
+                />
               )}
             </DialogContent>
             <DialogActions>
@@ -1521,8 +1848,10 @@ export function DnsManagerView() {
                 onClick={() => void handleSubmitRecord()}
               >
                 {submitting
-                  ? t('Adding...', 'Adicionando...')
-                  : t('Add Record', 'Adicionar Registro')}
+                  ? t('Saving...', 'Salvando...')
+                  : editingRecord
+                    ? t('Save Changes', 'Salvar Alterações')
+                    : t('Add Record', 'Adicionar Registro')}
               </Button>
             </DialogActions>
           </DialogBody>
@@ -1619,6 +1948,147 @@ export function DnsManagerView() {
                 {submitting
                   ? t('Deleting...', 'Excluindo...')
                   : t('Delete', 'Excluir')}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
+      {/* Diálogo: Confirmar Remoção de Zona */}
+      <Dialog
+        open={Boolean(deleteZoneTarget)}
+        onOpenChange={(_, data) => {
+          if (!data.open) setDeleteZoneTarget(null);
+        }}
+      >
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t('Delete DNS zone', 'Excluir zona DNS')}</DialogTitle>
+            <DialogContent>
+              {actionError && (
+                <MessageBar intent="error" style={{ marginBottom: '10px' }}>
+                  <MessageBarBody>{actionError}</MessageBarBody>
+                </MessageBar>
+              )}
+              <Text>
+                {t('Do you want to permanently remove the zone', 'Deseja remover permanentemente a zona')}{' '}
+                <strong>{deleteZoneTarget?.name}</strong>?
+              </Text>
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setDeleteZoneTarget(null)}>
+                {t('Cancel', 'Cancelar')}
+              </Button>
+              <Button appearance="primary" disabled={submitting} onClick={() => void handleDeleteZone()}>
+                {submitting ? t('Deleting...', 'Excluindo...') : t('Delete Zone', 'Excluir Zona')}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
+      {/* Diálogo: Encaminhadores DNS (Forwarders) */}
+      <Dialog
+        open={forwardersDialogOpen}
+        onOpenChange={(_, data) => setForwardersDialogOpen(data.open)}
+      >
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t('DNS Forwarders (smb.conf)', 'Encaminhadores DNS (smb.conf)')}</DialogTitle>
+            <DialogContent>
+              {actionError && (
+                <MessageBar intent="error" style={{ marginBottom: '10px' }}>
+                  <MessageBarBody>{actionError}</MessageBarBody>
+                </MessageBar>
+              )}
+              <div className={styles.dialogField}>
+                <Label htmlFor="dns-forwarders-input">
+                  {t(
+                    'External DNS servers (one IP per line or separated by space):',
+                    'Servidores DNS externos (um IP por linha ou separados por espaço):'
+                  )}
+                </Label>
+                <Textarea
+                  id="dns-forwarders-input"
+                  rows={4}
+                  placeholder={'1.1.1.1\n8.8.8.8'}
+                  value={forwardersText}
+                  onChange={(_, data) => setForwardersText(data.value)}
+                />
+              </div>
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setForwardersDialogOpen(false)}>
+                {t('Cancel', 'Cancelar')}
+              </Button>
+              <Button appearance="primary" disabled={submitting} onClick={() => void handleSaveForwarders()}>
+                {submitting ? t('Validating...', 'Validando...') : t('Save Forwarders', 'Salvar Encaminhadores')}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
+      {/* Diálogo: Teste de Resolução DNS */}
+      <Dialog
+        open={lookupDialogOpen}
+        onOpenChange={(_, data) => setLookupDialogOpen(data.open)}
+      >
+        <DialogSurface>
+          <DialogBody>
+            <DialogTitle>{t('Test Name Resolution', 'Testar Resolução de Nomes')}</DialogTitle>
+            <DialogContent>
+              {actionError && (
+                <MessageBar intent="error" style={{ marginBottom: '10px' }}>
+                  <MessageBarBody>{actionError}</MessageBarBody>
+                </MessageBar>
+              )}
+              <div className={styles.dialogField}>
+                <Label htmlFor="dns-lookup-query">
+                  {t('Hostname, FQDN or IPv4', 'Hostname, FQDN ou IPv4')}
+                </Label>
+                <Input
+                  id="dns-lookup-query"
+                  placeholder="Ex.: dc01.empresa.local ou 192.168.1.10"
+                  value={lookupQuery}
+                  onChange={(_, data) => setLookupQuery(data.value)}
+                />
+              </div>
+              <div className={styles.dialogField}>
+                <Label htmlFor="dns-lookup-type">{t('Query type', 'Tipo de consulta')}</Label>
+                <Dropdown
+                  id="dns-lookup-type"
+                  value={lookupType}
+                  selectedOptions={[lookupType]}
+                  onOptionSelect={(_, data) => {
+                    if (data.optionValue) {
+                      setLookupType(data.optionValue as typeof lookupType);
+                    }
+                  }}
+                >
+                  {(['A', 'CNAME', 'PTR', 'MX', 'TXT', 'NS', 'SRV'] as const).map((qt) => (
+                    <Option key={qt} value={qt}>
+                      {qt}
+                    </Option>
+                  ))}
+                </Dropdown>
+              </div>
+              {lookupAnswers !== null && (
+                <MessageBar intent={lookupAnswers.length > 0 ? 'success' : 'warning'}>
+                  <MessageBarBody>
+                    {lookupAnswers.length > 0
+                      ? lookupAnswers.join(' | ')
+                      : t('No records returned.', 'Nenhum registro retornado.')}
+                  </MessageBarBody>
+                </MessageBar>
+              )}
+            </DialogContent>
+            <DialogActions>
+              <Button appearance="secondary" onClick={() => setLookupDialogOpen(false)}>
+                {t('Close', 'Fechar')}
+              </Button>
+              <Button appearance="primary" disabled={submitting} onClick={() => void handleRunLookup()}>
+                {submitting ? t('Querying...', 'Consultando...') : t('Run Test', 'Executar Teste')}
               </Button>
             </DialogActions>
           </DialogBody>

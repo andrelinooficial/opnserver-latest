@@ -11,6 +11,8 @@ export type DnsRecordType =
   | 'PTR'
   | 'SOA';
 
+export type DnsMutableRecordType = 'A' | 'CNAME' | 'PTR' | 'MX' | 'TXT';
+
 export type DnsZoneKind = 'forward' | 'reverse';
 
 export interface DnsZone {
@@ -33,8 +35,10 @@ export interface DnsRecord {
 
 export interface DnsOverviewResponse {
   server_name: string;
+  server_ip?: string;
   domain: string;
   service_status: string;
+  dns_healthy?: boolean;
   forward_zones: DnsZone[];
   reverse_zones: DnsZone[];
 }
@@ -42,11 +46,34 @@ export interface DnsOverviewResponse {
 export interface CreateDnsRecordPayload {
   zone: string;
   name: string;
-  type: DnsRecordType;
+  type: DnsMutableRecordType;
   data: string;
   priority?: number;
-  weight?: number;
-  port?: number;
+  createPtr?: boolean;
+}
+
+export interface CreateDnsRecordResponse {
+  record: DnsRecord;
+  ptrCreated: boolean;
+  ptrMessage: string;
+}
+
+export interface UpdateDnsRecordPayload {
+  zone: string;
+  name: string;
+  type: DnsMutableRecordType;
+  oldData: string;
+  newData: string;
+  oldPriority?: number;
+  newPriority?: number;
+}
+
+export interface DeleteDnsRecordPayload {
+  zone: string;
+  name: string;
+  type: DnsMutableRecordType;
+  data: string;
+  priority?: number;
 }
 
 export interface CreateDnsZonePayload {
@@ -54,42 +81,86 @@ export interface CreateDnsZonePayload {
   kind: DnsZoneKind;
 }
 
+export interface DnsForwardersResponse {
+  forwarders: string[];
+}
+
+export interface DnsLookupResponse {
+  query: string;
+  recordType: string;
+  answers: string[];
+}
+
 export function fetchDnsOverview(): Promise<DnsOverviewResponse> {
-  return apiRequest<DnsOverviewResponse>('/api/dns/overview');
+  return apiRequest<DnsOverviewResponse>('/dns/overview');
 }
 
 export function fetchDnsZoneRecords(zoneName: string): Promise<DnsRecord[]> {
   return apiRequest<DnsRecord[]>(
-    `/api/dns/zones/${encodeURIComponent(zoneName)}/records`
+    `/dns/zones/${encodeURIComponent(zoneName)}/records`
   );
+}
+
+export function createDnsZone(payload: CreateDnsZonePayload): Promise<DnsZone> {
+  return apiRequest<DnsZone>('/dns/zones', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function deleteDnsZone(name: string): Promise<{ ok: boolean; zone: string }> {
+  return apiRequest<{ ok: boolean; zone: string }>('/dns/zones/delete', {
+    method: 'POST',
+    body: JSON.stringify({ name }),
+  });
 }
 
 export function createDnsRecord(
   payload: CreateDnsRecordPayload
+): Promise<CreateDnsRecordResponse> {
+  return apiRequest<CreateDnsRecordResponse>('/dns/records', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function updateDnsRecord(
+  payload: UpdateDnsRecordPayload
 ): Promise<DnsRecord> {
-  return apiRequest<DnsRecord>('/api/dns/records', {
+  return apiRequest<DnsRecord>('/dns/records/update', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
 }
 
 export function deleteDnsRecord(
-  zoneName: string,
-  recordId: string
-): Promise<void> {
-  return apiRequest<void>(
-    `/api/dns/zones/${encodeURIComponent(zoneName)}/records/${encodeURIComponent(
-      recordId
-    )}`,
-    {
-      method: 'DELETE',
-    }
-  );
-}
-
-export function createDnsZone(payload: CreateDnsZonePayload): Promise<DnsZone> {
-  return apiRequest<DnsZone>('/api/dns/zones', {
+  payload: DeleteDnsRecordPayload
+): Promise<{ ok: boolean }> {
+  return apiRequest<{ ok: boolean }>('/dns/records/delete', {
     method: 'POST',
     body: JSON.stringify(payload),
+  });
+}
+
+export function fetchDnsForwarders(): Promise<DnsForwardersResponse> {
+  return apiRequest<DnsForwardersResponse>('/dns/forwarders');
+}
+
+export function updateDnsForwarders(
+  forwarders: string[]
+): Promise<{ ok: boolean; forwarders: string[] }> {
+  return apiRequest<{ ok: boolean; forwarders: string[] }>('/dns/forwarders/update', {
+    method: 'POST',
+    body: JSON.stringify({ forwarders }),
+  });
+}
+
+export function testDnsLookup(
+  query: string,
+  recordType: 'A' | 'CNAME' | 'PTR' | 'MX' | 'TXT' | 'NS' | 'SRV'
+): Promise<DnsLookupResponse> {
+  return apiRequest<DnsLookupResponse>('/dns/lookup', {
+    method: 'POST',
+    body: JSON.stringify({ query, recordType }),
   });
 }
