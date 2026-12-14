@@ -3,6 +3,7 @@ import { ActiveDirectoryView } from './active-directory/ActiveDirectoryView';
 import { CalculatorView } from './calculator/CalculatorView';
 import { DnsManagerView } from './dns/DnsManagerView';
 import { ExplorerView, type ExplorerSection } from './explorer/ExplorerView';
+import { FileServerView } from './file-server/FileServerView';
 import { GroupPolicyView } from './group-policy/GroupPolicyView';
 import { TaskManagerView } from './monitoring/TaskManagerView';
 import { NetworkView } from './network/NetworkView';
@@ -50,6 +51,8 @@ export function renderModuleContent({
       return <DnsManagerView />;
     case 'network':
       return <NetworkView />;
+    case 'fileserver':
+      return <FileServerView />;
 
     // Recursos do sistema
     case 'explorer':
@@ -84,7 +87,6 @@ export function renderModuleContent({
 
     // Módulos em roadmap (exibem fallback em ModuleWindow até implementação)
     case 'dhcp':
-    case 'fileserver':
     case 'security':
     default:
       return null;

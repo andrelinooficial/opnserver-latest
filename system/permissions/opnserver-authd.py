@@ -2324,6 +2324,36 @@ def _handle_request(raw_data: bytes) -> tuple[dict, int | None]:
             raw_type=str(req.get("recordType", "A")),
         ), None
 
+    if action == "list_smb_shares":
+        return _list_smb_shares(), None
+
+    if action == "list_smb_folders":
+        return _list_smb_folders(str(req.get("path", "/srv/shares"))), None
+
+    if action == "create_smb_share":
+        return _create_smb_share(req), None
+
+    if action == "update_smb_share":
+        return _update_smb_share(req), None
+
+    if action == "delete_smb_share":
+        return _delete_smb_share(str(req.get("name", ""))), None
+
+    if action == "get_smb_share_permissions":
+        return _get_smb_share_permissions(str(req.get("name", ""))), None
+
+    if action == "set_smb_share_permissions":
+        return _set_smb_share_permissions(req), None
+
+    if action == "get_smb_sessions":
+        return _get_smb_sessions(), None
+
+    if action == "close_smb_session":
+        return _close_smb_session(
+            client_ip=str(req.get("clientIp", "")),
+            share_name=str(req.get("shareName", "")),
+        ), None
+
     return {"ok": False, "error": "Ação não suportada."}, None
 
 
@@ -6805,6 +6835,754 @@ def _dns_lookup_test(raw_query: str, raw_type: str) -> dict[str, object]:
         infos = socket.getaddrinfo(query, None, socket.AF_INET)
         ips = sorted({str(info[4][0]) for info in infos})
         return {"ok": True, "query": query, "recordType": "A", "answers": ips}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+# ==============================================================================
+# File Server (Samba SMB/CIFS + ACLs) — Helpers e Actions Seguras (V1)
+# ==============================================================================
+
+_SMB_SHARES_ROOT = Path("/srv/shares")
+_SMB_ALLOWED_ROOTS = (Path("/srv/shares"), Path("/mnt"))
+_SMB_PROTECTED_SHARES = {"global", "sysvol", "netlogon", "ipc$", "print$", "homes", "printers"}
+_SMB_SHARE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,62}\$?$")
+_SMB_PRINCIPAL_RE = re.compile(r"^[a-zA-Z0-9._@\\ -]{1,128}$")
+_SMB_BLOCKED_PREFIXES = (
+    "/etc",
+    "/boot",
+    "/proc",
+    "/sys",
+    "/dev",
+    "/run",
+    "/root",
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/var",
+    "/opt",
+    "/tmp",
+    "/home",
+)
+
+
+def _validate_smb_share_name(raw_name: str) -> str:
+    name = raw_name.strip()
+    if not name or any(ch in name for ch in ("\r", "\n", "\0", "[", "]", "/", "\\", ";", "|", "&", "`")):
+        raise ValueError("Nome de compartilhamento inválido.")
+    if not _SMB_SHARE_NAME_RE.match(name):
+        raise ValueError("Nome de compartilhamento deve iniciar com letra/número e ter até 64 caracteres (opcional '$' no final).")
+    return name
+
+
+def _is_protected_smb_share(name: str) -> bool:
+    return name.strip().lower() in _SMB_PROTECTED_SHARES
+
+
+def _validate_smb_share_path(raw_path: str) -> Path:
+    clean = raw_path.strip()
+    if not clean or any(ch in clean for ch in ("\r", "\n", "\0", ";", "|", "&", "`")):
+        raise ValueError("Caminho de diretório inválido.")
+    if ".." in Path(clean).parts:
+        raise ValueError("Path traversal ('..') não é permitido.")
+
+    resolved = Path(clean).resolve(strict=False)
+    resolved_str = str(resolved)
+    if resolved_str == "/" or any(
+        resolved_str == p or resolved_str.startswith(f"{p}/") for p in _SMB_BLOCKED_PREFIXES
+    ):
+        raise PermissionError(f"Diretório protegido do sistema operacional não pode ser compartilhado: {resolved_str}")
+
+    if resolved == _SMB_SHARES_ROOT or resolved == Path("/mnt"):
+        raise ValueError("Selecione ou crie uma subpasta dentro de /srv/shares (ou /mnt), não a raiz inteira.")
+
+    if not any(resolved.is_relative_to(root) for root in _SMB_ALLOWED_ROOTS):
+        raise PermissionError(
+            f"Caminho fora das raízes autorizadas (/srv/shares/* ou /mnt/*): {resolved_str}"
+        )
+
+    # Garante que nenhum symlink intermediário aponta para fora das raízes autorizadas
+    cur = Path(clean)
+    if cur.exists() and cur.is_symlink():
+        target = cur.resolve(strict=False)
+        if not any(target.is_relative_to(root) for root in _SMB_ALLOWED_ROOTS):
+            raise PermissionError("Symlink aponta para fora dos diretórios autorizados.")
+
+    return resolved
+
+
+def _check_smb_service_status() -> tuple[str, bool]:
+    service_active = False
+    for unit in ("samba-ad-dc", "smbd"):
+        try:
+            res = subprocess.run(
+                ["systemctl", "is-active", unit],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if (res.stdout or "").strip() == "active":
+                service_active = True
+                break
+        except Exception:
+            continue
+
+    if not service_active:
+        return "Parado", False
+
+    try:
+        with socket.create_connection(("127.0.0.1", 445), timeout=2.0):
+            return "Ativo", True
+    except OSError:
+        return "Falha", False
+
+
+def _parse_smb_conf_sections(text: str) -> list[tuple[str, list[str]]]:
+    """Lê seções de /etc/samba/smb.conf preservando ordem e comentários."""
+    sections: list[tuple[str, list[str]]] = []
+    current_name = ""
+    current_lines: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            if current_name or current_lines:
+                sections.append((current_name, current_lines))
+            current_name = stripped[1:-1].strip()
+            current_lines = []
+        else:
+            current_lines.append(line)
+    if current_name or current_lines:
+        sections.append((current_name, current_lines))
+    return sections
+
+
+def _parse_section_kv(lines: list[str]) -> dict[str, str]:
+    kv: dict[str, str] = {}
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith(("#", ";")) or "=" not in stripped:
+            continue
+        k, v = stripped.split("=", 1)
+        kv[k.strip().lower()] = v.strip()
+    return kv
+
+
+def _transactional_smb_conf_update(mutator_fn) -> None:
+    """Atualiza /etc/samba/smb.conf de forma atômica com testparm -s, reload e rollback automático."""
+    smb_conf = Path("/etc/samba/smb.conf")
+    if not smb_conf.exists():
+        raise RuntimeError("Arquivo /etc/samba/smb.conf não encontrado.")
+
+    original_text = smb_conf.read_text(encoding="utf-8", errors="replace")
+    updated_text = mutator_fn(original_text)
+    tmp_path = smb_conf.with_name(".smb.conf.opnserver.tmp")
+
+    try:
+        tmp_path.write_text(updated_text, encoding="utf-8")
+        os.chmod(tmp_path, 0o644)
+        os.replace(tmp_path, smb_conf)
+
+        testparm_bin = shutil.which("testparm") or "/usr/bin/testparm"
+        if Path(testparm_bin).is_file():
+            tp = subprocess.run(
+                [testparm_bin, "-s"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if tp.returncode != 0:
+                raise RuntimeError((tp.stderr or tp.stdout or "testparm -s falhou").strip())
+
+        smbcontrol_bin = shutil.which("smbcontrol") or "/usr/bin/smbcontrol"
+        reloaded = False
+        if Path(smbcontrol_bin).is_file():
+            rc = subprocess.run(
+                [smbcontrol_bin, "all", "reload-config"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            reloaded = rc.returncode == 0
+        if not reloaded:
+            subprocess.run(
+                ["systemctl", "reload-or-restart", "samba-ad-dc"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+
+        _, smb_ok = _check_smb_service_status()
+        if not smb_ok:
+            raise RuntimeError("Serviço SMB (porta 445) não respondeu após o recarregamento.")
+    except Exception as exc:
+        try:
+            tmp_path.write_text(original_text, encoding="utf-8")
+            os.chmod(tmp_path, 0o644)
+            os.replace(tmp_path, smb_conf)
+            subprocess.run(["systemctl", "reload-or-restart", "samba-ad-dc"], capture_output=True, timeout=15, check=False)
+        except Exception:
+            pass
+        raise RuntimeError(f"Alteração no smb.conf revertida (rollback): {exc}") from exc
+
+
+def _format_smb_principal(principal: str, is_group: bool = False) -> str:
+    clean = principal.strip().strip('"')
+    if not clean or any(ch in clean for ch in ("\r", "\n", "\0", ";", "|", "&", "`")):
+        raise ValueError(f"Principal AD inválido: {principal}")
+    if not _SMB_PRINCIPAL_RE.match(clean):
+        raise ValueError(f"Formato de principal AD inválido: {principal}")
+    prefix = "@" if is_group and not clean.startswith("@") else ""
+    token = f"{prefix}{clean}"
+    return f'"{token}"' if " " in token else token
+
+
+def _build_share_stanza_lines(
+    path_str: str,
+    comment: str,
+    browseable: bool,
+    read_only: bool,
+    abe: bool,
+    valid_users: list[str] | None = None,
+    read_list: list[str] | None = None,
+    write_list: list[str] | None = None,
+    admin_users: list[str] | None = None,
+    invalid_users: list[str] | None = None,
+) -> list[str]:
+    # Em Samba 4 AD DC, acl_xattr + dfs_samba4 já operam por padrão;
+    # map acl inherit e store dos attributes garantem compatibilidade total com ACLs Windows.
+    lines = [
+        f"\tpath = {path_str}",
+        f"\tcomment = {comment.strip()}" if comment.strip() else "\tcomment = Compartilhamento OPNServer",
+        f"\tbrowseable = {'yes' if browseable else 'no'}",
+        f"\tread only = {'yes' if read_only else 'no'}",
+        f"\taccess based share enum = {'yes' if abe else 'no'}",
+        "\tmap acl inherit = yes",
+        "\tstore dos attributes = yes",
+        "\tcreate mask = 0660",
+        "\tdirectory mask = 0770",
+    ]
+    if valid_users:
+        lines.append(f"\tvalid users = {' '.join(valid_users)}")
+    if read_list:
+        lines.append(f"\tread list = {' '.join(read_list)}")
+    if write_list:
+        lines.append(f"\twrite list = {' '.join(write_list)}")
+    if admin_users:
+        lines.append(f"\tadmin users = {' '.join(admin_users)}")
+    if invalid_users:
+        lines.append(f"\tinvalid users = {' '.join(invalid_users)}")
+    return lines
+
+
+def _list_smb_shares() -> dict[str, object]:
+    try:
+        _SMB_SHARES_ROOT.mkdir(parents=True, exist_ok=True)
+        status_label, smb_ok = _check_smb_service_status()
+        server_name = socket.gethostname().split(".", 1)[0].strip().upper() or "OPNSERVER"
+        smb_conf = Path("/etc/samba/smb.conf")
+        shares: list[dict] = []
+
+        if smb_conf.exists():
+            sections = _parse_smb_conf_sections(smb_conf.read_text(encoding="utf-8", errors="replace"))
+            for sec_name, sec_lines in sections:
+                if not sec_name or sec_name.lower() == "global":
+                    continue
+                kv = _parse_section_kv(sec_lines)
+                path_val = kv.get("path", "")
+                browseable = kv.get("browseable", "yes").lower() in {"yes", "true", "1"}
+                read_only = kv.get("read only", "yes").lower() in {"yes", "true", "1"}
+                abe = kv.get("access based share enum", "no").lower() in {"yes", "true", "1"}
+                is_prot = _is_protected_smb_share(sec_name)
+                allowed_groups = sorted(
+                    {
+                        p.lstrip("@")
+                        for key in ("valid users", "write list", "read list", "admin users")
+                        for p in _split_smb_user_list(kv.get(key, ""))
+                    }
+                )
+                shares.append(
+                    {
+                        "name": sec_name,
+                        "path": path_val,
+                        "comment": kv.get("comment", ""),
+                        "browseable": browseable,
+                        "readOnly": read_only,
+                        "abe": abe,
+                        "hidden": sec_name.endswith("$"),
+                        "protected": is_prot,
+                        "uncPath": f"\\\\{server_name}\\{sec_name}",
+                        "existsOnDisk": bool(path_val and Path(path_val).exists()),
+                        "allowedGroups": allowed_groups,
+                    }
+                )
+
+        return {
+            "ok": True,
+            "serviceStatus": status_label,
+            "smbHealthy": smb_ok,
+            "serverName": server_name,
+            "defaultRoot": str(_SMB_SHARES_ROOT),
+            "shares": shares,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _list_smb_folders(raw_path: str) -> dict[str, object]:
+    try:
+        _SMB_SHARES_ROOT.mkdir(parents=True, exist_ok=True)
+        clean = raw_path.strip() or str(_SMB_SHARES_ROOT)
+        target = Path(clean).resolve(strict=False)
+        if not any(target.is_relative_to(root) for root in _SMB_ALLOWED_ROOTS):
+            return {"ok": False, "status_code": 403, "error": "Caminho fora das raízes autorizadas (/srv/shares ou /mnt)."}
+        if not target.exists() or not target.is_dir():
+            return {"ok": False, "error": f"Diretório não encontrado: {target}"}
+
+        folders = sorted(
+            [
+                {"name": child.name, "path": str(child)}
+                for child in target.iterdir()
+                if child.is_dir() and not child.is_symlink()
+            ],
+            key=lambda x: x["name"].lower(),
+        )
+        return {"ok": True, "path": str(target), "folders": folders}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _create_smb_share(req: dict) -> dict[str, object]:
+    try:
+        name = _validate_smb_share_name(str(req.get("name", "")))
+        if _is_protected_smb_share(name):
+            return {"ok": False, "status_code": 403, "error": f"Nome reservado do sistema não permitido: {name}"}
+
+        raw_path = str(req.get("path", "")).strip()
+        if not raw_path:
+            folder_slug = name.rstrip("$").strip()
+            raw_path = str(_SMB_SHARES_ROOT / folder_slug)
+
+        target_path = _validate_smb_share_path(raw_path)
+        comment = str(req.get("comment", "")).replace("\r", " ").replace("\n", " ").strip()[:200]
+        browseable = bool(req.get("browseable", True)) and not name.endswith("$")
+        read_only = bool(req.get("readOnly", False))
+        abe = bool(req.get("abe", True))
+
+        _SMB_SHARES_ROOT.mkdir(parents=True, exist_ok=True)
+        target_path.mkdir(parents=True, exist_ok=True)
+        os.chmod(target_path, 0o2770)
+
+        def _mutate(original_text: str) -> str:
+            sections = _parse_smb_conf_sections(original_text)
+            for sec_name, _ in sections:
+                if sec_name.lower() == name.lower():
+                    raise ValueError(f"Já existe um compartilhamento chamado '{name}'.")
+            stanza_lines = _build_share_stanza_lines(
+                path_str=str(target_path),
+                comment=comment,
+                browseable=browseable,
+                read_only=read_only,
+                abe=abe,
+            )
+            block = "\n".join([f"[{name}]", *stanza_lines])
+            return original_text.rstrip() + "\n\n" + block + "\n"
+
+        _transactional_smb_conf_update(_mutate)
+        return {"ok": True, "name": name, "path": str(target_path)}
+    except PermissionError as exc:
+        return {"ok": False, "status_code": 403, "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _update_smb_share(req: dict) -> dict[str, object]:
+    try:
+        name = _validate_smb_share_name(str(req.get("name", "")))
+        if _is_protected_smb_share(name):
+            return {"ok": False, "status_code": 403, "error": f"Compartilhamento protegido do AD não pode ser alterado: {name}"}
+
+        comment = str(req.get("comment", "")).replace("\r", " ").replace("\n", " ").strip()[:200]
+        browseable = bool(req.get("browseable", True)) and not name.endswith("$")
+        read_only = bool(req.get("readOnly", False))
+        abe = bool(req.get("abe", True))
+
+        def _mutate(original_text: str) -> str:
+            sections = _parse_smb_conf_sections(original_text)
+            found = False
+            out_chunks: list[str] = []
+            for sec_name, sec_lines in sections:
+                if not sec_name:
+                    out_chunks.extend(sec_lines)
+                    continue
+                if sec_name.lower() == name.lower():
+                    found = True
+                    kv = _parse_section_kv(sec_lines)
+                    existing_path = kv.get("path", "")
+                    if not existing_path:
+                        raise ValueError(f"Compartilhamento '{name}' não possui caminho válido.")
+                    _validate_smb_share_path(existing_path)
+                    # Preserva listas de acesso existentes ao editar propriedades gerais
+                    kept = [
+                        line for line in sec_lines
+                        if line.strip() and not line.strip().lower().startswith((
+                            "path =", "comment =", "browseable =", "read only =",
+                            "access based share enum =", "map acl inherit =",
+                            "store dos attributes =", "create mask =", "directory mask ="
+                        ))
+                    ]
+                    new_lines = _build_share_stanza_lines(
+                        path_str=existing_path,
+                        comment=comment,
+                        browseable=browseable,
+                        read_only=read_only,
+                        abe=abe,
+                    )
+                    out_chunks.append(f"[{sec_name}]")
+                    out_chunks.extend(new_lines)
+                    out_chunks.extend(kept)
+                else:
+                    out_chunks.append(f"[{sec_name}]")
+                    out_chunks.extend(sec_lines)
+            if not found:
+                raise ValueError(f"Compartilhamento '{name}' não encontrado no smb.conf.")
+            return "\n".join(out_chunks).rstrip() + "\n"
+
+        _transactional_smb_conf_update(_mutate)
+        return {"ok": True, "name": name}
+    except PermissionError as exc:
+        return {"ok": False, "status_code": 403, "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _delete_smb_share(raw_name: str) -> dict[str, object]:
+    try:
+        name = _validate_smb_share_name(raw_name)
+        if _is_protected_smb_share(name):
+            return {"ok": False, "status_code": 403, "error": f"Compartilhamento crítico '{name}' não pode ser removido."}
+
+        def _mutate(original_text: str) -> str:
+            sections = _parse_smb_conf_sections(original_text)
+            found = False
+            out_chunks: list[str] = []
+            for sec_name, sec_lines in sections:
+                if not sec_name:
+                    out_chunks.extend(sec_lines)
+                    continue
+                if sec_name.lower() == name.lower():
+                    found = True
+                    continue
+                out_chunks.append(f"[{sec_name}]")
+                out_chunks.extend(sec_lines)
+            if not found:
+                raise ValueError(f"Compartilhamento '{name}' não encontrado.")
+            return "\n".join(out_chunks).rstrip() + "\n"
+
+        _transactional_smb_conf_update(_mutate)
+        return {"ok": True, "name": name}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _split_smb_user_list(raw_val: str) -> list[str]:
+    if not raw_val.strip():
+        return []
+    tokens = re.findall(r'"[^"]+"|\S+', raw_val.strip())
+    return [tok.strip('"').strip() for tok in tokens if tok.strip('"').strip()]
+
+
+def _get_smb_share_permissions(raw_name: str) -> dict[str, object]:
+    try:
+        name = _validate_smb_share_name(raw_name)
+        if _is_protected_smb_share(name):
+            return {"ok": False, "status_code": 403, "error": f"Compartilhamento '{name}' é protegido."}
+
+        smb_conf = Path("/etc/samba/smb.conf")
+        if not smb_conf.exists():
+            raise RuntimeError("/etc/samba/smb.conf não encontrado.")
+
+        sections = _parse_smb_conf_sections(smb_conf.read_text(encoding="utf-8", errors="replace"))
+        kv: dict[str, str] | None = None
+        for sec_name, sec_lines in sections:
+            if sec_name.lower() == name.lower():
+                kv = _parse_section_kv(sec_lines)
+                break
+        if kv is None:
+            raise ValueError(f"Compartilhamento '{name}' não encontrado.")
+
+        share_path = kv.get("path", "")
+        share_perms: list[dict[str, str]] = []
+        seen_principals: dict[str, str] = {}
+
+        for p in _split_smb_user_list(kv.get("invalid users", "")):
+            seen_principals[p] = "deny"
+        for p in _split_smb_user_list(kv.get("admin users", "")):
+            seen_principals[p] = "full"
+        for p in _split_smb_user_list(kv.get("write list", "")):
+            seen_principals.setdefault(p, "change")
+        for p in _split_smb_user_list(kv.get("read list", "")):
+            seen_principals.setdefault(p, "read")
+        for p in _split_smb_user_list(kv.get("valid users", "")):
+            seen_principals.setdefault(p, "read")
+
+        for p, lvl in seen_principals.items():
+            is_grp = p.startswith("@")
+            share_perms.append(
+                {
+                    "principal": p.lstrip("@"),
+                    "isGroup": is_grp,
+                    "access": lvl,
+                }
+            )
+
+        ntfs_acls: list[dict[str, object]] = []
+        getfacl_bin = shutil.which("getfacl") or "/usr/bin/getfacl"
+        if share_path and Path(share_path).exists() and Path(getfacl_bin).is_file():
+            res = subprocess.run(
+                [getfacl_bin, "-p", "--absolute-names", share_path],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if res.returncode == 0:
+                for line in (res.stdout or "").splitlines():
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("#"):
+                        continue
+                    if stripped.startswith(("user:", "group:")) and not stripped.startswith(("user::", "group::")):
+                        parts = stripped.split(":")
+                        if len(parts) >= 3:
+                            kind, entity, perms = parts[0], parts[1], parts[2]
+                            ntfs_acls.append(
+                                {
+                                    "principal": entity,
+                                    "isGroup": kind == "group",
+                                    "perms": perms,
+                                }
+                            )
+
+        return {
+            "ok": True,
+            "name": name,
+            "path": share_path,
+            "sharePermissions": share_perms,
+            "filesystemAcls": ntfs_acls,
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _set_smb_share_permissions(req: dict) -> dict[str, object]:
+    try:
+        name = _validate_smb_share_name(str(req.get("name", "")))
+        if _is_protected_smb_share(name):
+            return {"ok": False, "status_code": 403, "error": f"Compartilhamento '{name}' é protegido."}
+
+        share_entries = req.get("sharePermissions")
+        fs_entries = req.get("filesystemAcls")
+        recursive = bool(req.get("recursive", False))
+
+        valid_users: list[str] = []
+        read_list: list[str] = []
+        write_list: list[str] = []
+        admin_users: list[str] = []
+        invalid_users: list[str] = []
+
+        if isinstance(share_entries, list):
+            for entry in share_entries:
+                if not isinstance(entry, dict):
+                    continue
+                principal = str(entry.get("principal", "")).strip()
+                is_group = bool(entry.get("isGroup", False))
+                access = str(entry.get("access", "read")).strip().lower()
+                if not principal:
+                    continue
+                formatted = _format_smb_principal(principal, is_group=is_group)
+                if access == "deny":
+                    invalid_users.append(formatted)
+                elif access == "full":
+                    valid_users.append(formatted)
+                    write_list.append(formatted)
+                    admin_users.append(formatted)
+                elif access == "change":
+                    valid_users.append(formatted)
+                    write_list.append(formatted)
+                elif access == "read":
+                    valid_users.append(formatted)
+                    read_list.append(formatted)
+                else:
+                    raise ValueError(f"Nível de permissão SMB inválido: {access}")
+
+        share_path_holder: list[str] = []
+
+        def _mutate(original_text: str) -> str:
+            sections = _parse_smb_conf_sections(original_text)
+            found = False
+            out_chunks: list[str] = []
+            for sec_name, sec_lines in sections:
+                if not sec_name:
+                    out_chunks.extend(sec_lines)
+                    continue
+                if sec_name.lower() == name.lower():
+                    found = True
+                    kv = _parse_section_kv(sec_lines)
+                    existing_path = kv.get("path", "")
+                    _validate_smb_share_path(existing_path)
+                    share_path_holder.append(existing_path)
+                    browseable = kv.get("browseable", "yes").lower() in {"yes", "true", "1"}
+                    read_only = kv.get("read only", "no").lower() in {"yes", "true", "1"}
+                    abe = kv.get("access based share enum", "yes").lower() in {"yes", "true", "1"}
+                    new_lines = _build_share_stanza_lines(
+                        path_str=existing_path,
+                        comment=kv.get("comment", ""),
+                        browseable=browseable,
+                        read_only=read_only,
+                        abe=abe,
+                        valid_users=valid_users or None,
+                        read_list=read_list or None,
+                        write_list=write_list or None,
+                        admin_users=admin_users or None,
+                        invalid_users=invalid_users or None,
+                    )
+                    out_chunks.append(f"[{sec_name}]")
+                    out_chunks.extend(new_lines)
+                else:
+                    out_chunks.append(f"[{sec_name}]")
+                    out_chunks.extend(sec_lines)
+            if not found:
+                raise ValueError(f"Compartilhamento '{name}' não encontrado.")
+            return "\n".join(out_chunks).rstrip() + "\n"
+
+        _transactional_smb_conf_update(_mutate)
+
+        # Aplica ACLs POSIX no sistema de arquivos se fornecido
+        if isinstance(fs_entries, list) and share_path_holder:
+            target_dir = _validate_smb_share_path(share_path_holder[0])
+            setfacl_bin = shutil.which("setfacl") or "/usr/bin/setfacl"
+            if Path(setfacl_bin).is_file() and target_dir.exists():
+                acl_specs: list[str] = []
+                for entry in fs_entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    principal = str(entry.get("principal", "")).strip()
+                    is_group = bool(entry.get("isGroup", False))
+                    perms = str(entry.get("perms", "r-x")).strip().lower()
+                    if not principal or not _SMB_PRINCIPAL_RE.match(principal):
+                        continue
+                    if perms not in {"rwx", "r-x", "r--", "---", "-wx"}:
+                        raise ValueError(f"Permissão ACL inválida: {perms}")
+                    prefix = "g" if is_group else "u"
+                    acl_specs.append(f"{prefix}:{principal}:{perms}")
+                    acl_specs.append(f"d:{prefix}:{principal}:{perms}")
+                if acl_specs:
+                    cmd = [setfacl_bin]
+                    if recursive:
+                        cmd.append("-R")
+                    cmd.extend(["-m", ",".join(acl_specs), str(target_dir)])
+                    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+                    if res.returncode != 0:
+                        err = (res.stderr or res.stdout or "").strip()
+                        raise RuntimeError(f"Falha ao aplicar ACLs no diretório: {err}")
+
+        return {"ok": True, "name": name}
+    except PermissionError as exc:
+        return {"ok": False, "status_code": 403, "error": str(exc)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _get_smb_sessions() -> dict[str, object]:
+    try:
+        smbstatus_bin = shutil.which("smbstatus") or "/usr/bin/smbstatus"
+        if not Path(smbstatus_bin).is_file():
+            return {"ok": True, "sessions": [], "openFiles": []}
+
+        res = subprocess.run(
+            [smbstatus_bin, "--json"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        sessions: list[dict] = []
+        open_files: list[dict] = []
+        if res.returncode == 0 and (res.stdout or "").strip().startswith("{"):
+            parsed = json.loads(res.stdout)
+            raw_sessions = parsed.get("sessions") or {}
+            if isinstance(raw_sessions, dict):
+                for sid, info in raw_sessions.items():
+                    if not isinstance(info, dict):
+                        continue
+                    sessions.append(
+                        {
+                            "sessionId": str(sid),
+                            "username": str(info.get("username") or ""),
+                            "groupname": str(info.get("groupname") or ""),
+                            "remoteMachine": str(info.get("remote_machine") or ""),
+                            "hostname": str(info.get("hostname") or ""),
+                            "dialect": str(info.get("protocol_version") or ""),
+                        }
+                    )
+            raw_locks = parsed.get("open_files") or {}
+            if isinstance(raw_locks, dict):
+                for fid, info in raw_locks.items():
+                    if not isinstance(info, dict):
+                        continue
+                    open_files.append(
+                        {
+                            "fileId": str(fid),
+                            "servicePath": str(info.get("service_path") or ""),
+                            "filename": str(info.get("filename") or ""),
+                            "username": str(info.get("username") or ""),
+                        }
+                    )
+        return {"ok": True, "sessions": sessions, "openFiles": open_files}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _close_smb_session(client_ip: str, share_name: str) -> dict[str, object]:
+    try:
+        smbcontrol_bin = shutil.which("smbcontrol") or "/usr/bin/smbcontrol"
+        if not Path(smbcontrol_bin).is_file():
+            raise RuntimeError("Utilitário 'smbcontrol' não encontrado.")
+
+        if client_ip.strip():
+            ip_obj = ipaddress.ip_address(client_ip.strip())
+            res = subprocess.run(
+                [smbcontrol_bin, "smbd", "kill-client-ip", str(ip_obj)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if res.returncode != 0:
+                raise RuntimeError((res.stderr or res.stdout or "Falha ao encerrar sessão SMB.").strip())
+            return {"ok": True, "closedIp": str(ip_obj)}
+
+        if share_name.strip():
+            clean_share = _validate_smb_share_name(share_name)
+            if _is_protected_smb_share(clean_share):
+                return {"ok": False, "status_code": 403, "error": "Não é permitido encerrar compartilhamentos críticos do AD."}
+            res = subprocess.run(
+                [smbcontrol_bin, "smbd", "close-share", clean_share],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if res.returncode != 0:
+                raise RuntimeError((res.stderr or res.stdout or "Falha ao desconectar compartilhamento.").strip())
+            return {"ok": True, "closedShare": clean_share}
+
+        raise ValueError("Informe clientIp ou shareName para encerrar sessão SMB.")
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
