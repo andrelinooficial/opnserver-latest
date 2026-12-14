@@ -553,7 +553,7 @@ export function EntryPropertiesWindow({
           } else {
             setPathAcls([]);
             setAclEditable(
-              res.path.startsWith('/srv/shares') || res.path.startsWith('/var/lib/samba/sysvol')
+              res.path.startsWith('/srv/shares/') || res.path.startsWith('/var/lib/samba/sysvol/')
             );
           }
         } else {
@@ -1534,14 +1534,6 @@ export function EntryPropertiesWindow({
                   <button
                     type="button"
                     className={styles.winBtn}
-                    disabled={!shareEnabled}
-                    onClick={() => setPermissionsModalOpen(true)}
-                  >
-                    {t('Add', 'Adicionar')}
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.winBtn}
                     disabled={!shareEnabled || !matchedShare}
                     onClick={() => setShareEnabled(false)}
                   >
@@ -1696,7 +1688,7 @@ export function EntryPropertiesWindow({
                 gap: '8px',
               }}
             >
-              {shareMsg && shareModalMode === 'simple' && (
+              {shareMsg && (
                 <div style={{ color: '#b91c1c', backgroundColor: '#fee2e2', padding: '6px 8px' }}>
                   {shareMsg}
                 </div>
@@ -1863,6 +1855,38 @@ export function EntryPropertiesWindow({
                 onClick={() => {
                   if (shareModalMode === 'simple') {
                     void handleSaveShareModal();
+                  } else if (matchedShare && shareEnabled) {
+                    setShareSaving(true);
+                    setShareMsg(null);
+                    const effectivePerms = sharePerms.filter((p) => p.access !== 'none');
+                    void saveSharePermissions({
+                      name: matchedShare.name,
+                      sharePermissions: effectivePerms,
+                      filesystemAcls: effectivePerms
+                        .filter((p) => p.access !== 'deny')
+                        .map((p) => ({
+                          principal: p.principal,
+                          isGroup: p.isGroup,
+                          perms: p.access === 'read' ? 'r-x' : 'rwx',
+                        })),
+                      recursive: true,
+                    })
+                      .then(() => {
+                        setPermissionsModalOpen(false);
+                      })
+                      .catch((err) => {
+                        setShareMsg(
+                          err instanceof Error
+                            ? err.message
+                            : t(
+                                'Could not save share permissions.',
+                                'Não foi possível salvar as permissões do compartilhamento.'
+                              )
+                        );
+                      })
+                      .finally(() => {
+                        setShareSaving(false);
+                      });
                   } else {
                     setPermissionsModalOpen(false);
                   }

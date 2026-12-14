@@ -30,7 +30,7 @@ router = APIRouter(
 logger = logging.getLogger(__name__)
 
 _SHARE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,62}\$?$")
-_PRINCIPAL_RE = re.compile(r"^[a-zA-Z0-9._@\\ -]{1,128}$")
+_PRINCIPAL_RE = re.compile(r"^[\w.@\\ -]{1,128}$")
 _PROTECTED_SHARES = {"global", "sysvol", "netlogon", "ipc$", "print$", "homes", "printers"}
 _ALLOWED_ROOTS = ("/srv/shares", "/mnt")
 _BLOCKED_PREFIXES = (
@@ -499,35 +499,46 @@ def set_path_acls(
     admin_user = require_opnadmin_session(session)
     clean = payload.path.strip()
     if ".." in Path(clean).parts or any(ch in clean for ch in ("\r", "\n", "\0")):
+        _record_fileserver_audit(db, admin_user, "set_path_acls", clean, "blocked: invalid path characters", request)
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Caminho inválido.")
-    if not (clean.startswith("/srv/shares") or clean.startswith("/var/lib/samba/sysvol")):
+
+    resolved_target = Path(clean).resolve(strict=False)
+    allowed_roots = (Path("/srv/shares"), Path("/var/lib/samba/sysvol"))
+    if not any(resolved_target != root and resolved_target.is_relative_to(root) for root in allowed_roots):
+        _record_fileserver_audit(db, admin_user, "set_path_acls", clean, "blocked: path outside allowed ACL subtrees", request)
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Edição de ACLs permitida apenas em /srv/shares/* ou /var/lib/samba/sysvol/*.",
+            detail="Edição de ACLs permitida apenas em subpastas/arquivos dentro de /srv/shares/ ou /var/lib/samba/sysvol/.",
         )
     for entry in payload.acls:
         if not _PRINCIPAL_RE.match(entry.principal.strip()):
+            _record_fileserver_audit(db, admin_user, "set_path_acls", clean, f"blocked: invalid principal {entry.principal}", request)
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Principal ACL inválido: {entry.principal}")
 
     res = _call_authd(
         {
             "action": "set_path_acls",
-            "path": clean,
+            "path": str(resolved_target),
             "acls": [e.model_dump() for e in payload.acls],
             "recursive": payload.recursive,
         },
         timeout_sec=35.0,
     )
     if not res.get("ok"):
-        _record_fileserver_audit(db, admin_user, "set_path_acls", clean, f"error: {res.get('error')}", request)
+        _record_fileserver_audit(db, admin_user, "set_path_acls", str(resolved_target), f"error: {res.get('error')}", request)
         _raise_for_authd_error(res, "Falha ao aplicar ACLs no caminho.")
 
+    acl_summary = ", ".join(
+        f"{'g:' if e.isGroup else 'u:'}{e.principal.strip()}={e.perms}" for e in payload.acls[:20]
+    )
+    if len(payload.acls) > 20:
+        acl_summary += f", ... (+{len(payload.acls) - 20})"
     _record_fileserver_audit(
         db,
         admin_user,
         "set_path_acls",
-        clean,
-        f"success (entries={len(payload.acls)}, recursive={payload.recursive})",
+        str(resolved_target),
+        f"success (recursive={payload.recursive}, entries=[{acl_summary}])",
         request,
     )
     return res

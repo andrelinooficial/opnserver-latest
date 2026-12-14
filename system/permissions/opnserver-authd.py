@@ -6855,7 +6855,7 @@ _SMB_SHARES_ROOT = Path("/srv/shares")
 _SMB_ALLOWED_ROOTS = (Path("/srv/shares"), Path("/mnt"))
 _SMB_PROTECTED_SHARES = {"global", "sysvol", "netlogon", "ipc$", "print$", "homes", "printers"}
 _SMB_SHARE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,62}\$?$")
-_SMB_PRINCIPAL_RE = re.compile(r"^[a-zA-Z0-9._@\\ -]{1,128}$")
+_SMB_PRINCIPAL_RE = re.compile(r"^[\w.@\\ -]{1,128}$")
 _SMB_BLOCKED_PREFIXES = (
     "/etc",
     "/boot",
@@ -7647,40 +7647,11 @@ def _set_smb_share_permissions(req: dict) -> dict[str, object]:
                     check=False,
                 )
 
-        # Aplica ACLs POSIX no sistema de arquivos se fornecido
+        # Aplica e sincroniza ACLs POSIX no sistema de arquivos se fornecido
         if isinstance(fs_entries, list) and share_path_holder:
             target_dir = _validate_smb_share_path(share_path_holder[0])
-            setfacl_bin = shutil.which("setfacl") or "/usr/bin/setfacl"
-            if Path(setfacl_bin).is_file() and target_dir.exists():
-                acl_specs: list[str] = []
-                for entry in fs_entries:
-                    if not isinstance(entry, dict):
-                        continue
-                    principal = str(entry.get("principal", "")).strip()
-                    is_group = bool(entry.get("isGroup", False))
-                    perms = str(entry.get("perms", "r-x")).strip().lower()
-                    if not principal or not _SMB_PRINCIPAL_RE.match(principal):
-                        continue
-                    if principal.lower() in {"todos", "everyone"}:
-                        principal = "Domain Users"
-                        is_group = True
-                    if perms not in {"rwx", "r-x", "r--", "---", "-wx"}:
-                        raise ValueError(f"Permissão ACL inválida: {perms}")
-                    resolved_entity = _resolve_acl_entity(principal, is_group)
-                    prefix = "g" if is_group else "u"
-                    acl_specs.append(f"{prefix}:{resolved_entity}:{perms}")
-                    acl_specs.append(f"d:{prefix}:{resolved_entity}:{perms}")
-                if acl_specs:
-                    # Preserva permissão total administrativa do grupo local opnadmin
-                    acl_specs.extend([f"g:{ALLOWED_LOCAL_GROUP}:rwx", f"d:g:{ALLOWED_LOCAL_GROUP}:rwx"])
-                    cmd = [setfacl_bin]
-                    if recursive:
-                        cmd.append("-R")
-                    cmd.extend(["-m", ",".join(acl_specs), str(target_dir)])
-                    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
-                    if res.returncode != 0:
-                        err = (res.stderr or res.stdout or "").strip()
-                        raise RuntimeError(f"Falha ao aplicar ACLs no diretório: {err}")
+            if target_dir.exists():
+                _apply_acl_sync(target_dir, fs_entries, recursive=recursive)
 
         return {"ok": True, "name": name}
     except PermissionError as exc:
@@ -7784,10 +7755,15 @@ def _validate_acl_target_path(raw_path: str) -> Path:
         raise ValueError("Caminho inválido para ACL.")
     if ".." in Path(clean).parts:
         raise ValueError("Path traversal ('..') não é permitido.")
-    resolved = Path(clean).resolve(strict=False)
+    raw_obj = Path(clean)
+    if raw_obj.is_symlink():
+        raise PermissionError("Edição de ACLs em links simbólicos não é permitida.")
+    resolved = raw_obj.resolve(strict=False)
     allowed_acl_roots = (Path("/srv/shares"), Path("/var/lib/samba/sysvol"))
-    if not any(resolved == root or resolved.is_relative_to(root) for root in allowed_acl_roots):
-        raise PermissionError("Edição de ACLs permitida apenas em /srv/shares/* ou /var/lib/samba/sysvol/*.")
+    if not any(resolved != root and resolved.is_relative_to(root) for root in allowed_acl_roots):
+        raise PermissionError(
+            "Edição de ACLs permitida apenas em subpastas/arquivos dentro de /srv/shares/ ou /var/lib/samba/sysvol/."
+        )
     return resolved
 
 
@@ -7800,8 +7776,8 @@ def _get_path_acls(raw_path: str) -> dict[str, object]:
         if not target.exists():
             raise ValueError(f"Caminho não encontrado: {target}")
 
-        editable = any(
-            target == root or target.is_relative_to(root)
+        editable = not Path(clean).is_symlink() and any(
+            target != root and target.is_relative_to(root)
             for root in (Path("/srv/shares"), Path("/var/lib/samba/sysvol"))
         )
 
@@ -7837,6 +7813,96 @@ def _get_path_acls(raw_path: str) -> dict[str, object]:
         return {"ok": False, "error": str(exc)}
 
 
+def _apply_acl_sync(target: Path, entries: list | None, recursive: bool) -> int:
+    """Sincroniza ACLs POSIX nomeadas (adiciona/atualiza e remove excluídas), preservando opnadmin e apiopnserver."""
+    setfacl_bin = shutil.which("setfacl") or "/usr/bin/setfacl"
+    if not Path(setfacl_bin).is_file():
+        raise RuntimeError("Utilitário 'setfacl' (pacote acl) não encontrado no servidor.")
+
+    acl_specs: list[str] = []
+    desired_keys: set[tuple[str, str]] = {("g", ALLOWED_LOCAL_GROUP)}
+    try:
+        pwd.getpwnam("apiopnserver")
+        desired_keys.add(("u", "apiopnserver"))
+    except KeyError:
+        pass
+
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            principal = str(entry.get("principal", "")).strip()
+            is_group = bool(entry.get("isGroup", False))
+            perms = str(entry.get("perms", "r-x")).strip().lower()
+            if not principal or not _SMB_PRINCIPAL_RE.match(principal):
+                continue
+            if principal.lower() in {"todos", "everyone"}:
+                principal = "Domain Users"
+                is_group = True
+            if perms not in {"rwx", "r-x", "r--", "---", "-wx"}:
+                raise ValueError(f"Permissão ACL inválida: {perms}")
+            resolved_entity = _resolve_acl_entity(principal, is_group)
+            prefix = "g" if is_group else "u"
+            desired_keys.add((prefix, resolved_entity))
+            acl_specs.append(f"{prefix}:{resolved_entity}:{perms}")
+            if target.is_dir():
+                acl_specs.append(f"d:{prefix}:{resolved_entity}:{perms}")
+
+    # Sempre preserva acesso administrativo local de opnadmin e apiopnserver
+    acl_specs.append(f"g:{ALLOWED_LOCAL_GROUP}:rwx")
+    if target.is_dir():
+        acl_specs.append(f"d:g:{ALLOWED_LOCAL_GROUP}:rwx")
+    try:
+        pwd.getpwnam("apiopnserver")
+        acl_specs.append("u:apiopnserver:rwx")
+        if target.is_dir():
+            acl_specs.append("d:u:apiopnserver:rwx")
+    except KeyError:
+        pass
+
+    getfacl_bin = shutil.which("getfacl") or "/usr/bin/getfacl"
+    if Path(getfacl_bin).is_file():
+        cur_res = subprocess.run(
+            [getfacl_bin, "-p", "--absolute-names", str(target)],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if cur_res.returncode == 0:
+            remove_specs: list[str] = []
+            for line in (cur_res.stdout or "").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                is_default = stripped.startswith("default:")
+                body = stripped[len("default:"):] if is_default else stripped
+                if body.startswith(("user:", "group:")) and not body.startswith(("user::", "group::")):
+                    parts = body.split(":")
+                    if len(parts) >= 3 and parts[1]:
+                        kind_prefix = "g" if parts[0] == "group" else "u"
+                        entity = parts[1]
+                        if (kind_prefix, entity) not in desired_keys:
+                            spec = f"d:{kind_prefix}:{entity}" if is_default else f"{kind_prefix}:{entity}"
+                            if spec not in remove_specs:
+                                remove_specs.append(spec)
+            if remove_specs:
+                rm_cmd = [setfacl_bin]
+                if recursive and target.is_dir():
+                    rm_cmd.append("-R")
+                rm_cmd.extend(["-x", ",".join(remove_specs), str(target)])
+                subprocess.run(rm_cmd, capture_output=True, text=True, timeout=30, check=False)
+
+    cmd = [setfacl_bin]
+    if recursive and target.is_dir():
+        cmd.append("-R")
+    cmd.extend(["-m", ",".join(acl_specs), str(target)])
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
+    if res.returncode != 0:
+        raise RuntimeError((res.stderr or res.stdout or "setfacl falhou.").strip())
+    return len(acl_specs)
+
+
 def _set_path_acls(req: dict) -> dict[str, object]:
     try:
         target = _validate_acl_target_path(str(req.get("path", "")))
@@ -7845,52 +7911,9 @@ def _set_path_acls(req: dict) -> dict[str, object]:
 
         entries = req.get("acls")
         recursive = bool(req.get("recursive", False))
-        setfacl_bin = shutil.which("setfacl") or "/usr/bin/setfacl"
-        if not Path(setfacl_bin).is_file():
-            raise RuntimeError("Utilitário 'setfacl' (pacote acl) não encontrado no servidor.")
+        applied_count = _apply_acl_sync(target, entries if isinstance(entries, list) else None, recursive)
 
-        acl_specs: list[str] = []
-        if isinstance(entries, list):
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    continue
-                principal = str(entry.get("principal", "")).strip()
-                is_group = bool(entry.get("isGroup", False))
-                perms = str(entry.get("perms", "r-x")).strip().lower()
-                if not principal or not _SMB_PRINCIPAL_RE.match(principal):
-                    continue
-                if principal.lower() in {"todos", "everyone"}:
-                    principal = "Domain Users"
-                    is_group = True
-                if perms not in {"rwx", "r-x", "r--", "---", "-wx"}:
-                    raise ValueError(f"Permissão ACL inválida: {perms}")
-                resolved_entity = _resolve_acl_entity(principal, is_group)
-                prefix = "g" if is_group else "u"
-                acl_specs.append(f"{prefix}:{resolved_entity}:{perms}")
-                if target.is_dir():
-                    acl_specs.append(f"d:{prefix}:{resolved_entity}:{perms}")
-
-        # Sempre preserva acesso administrativo local de opnadmin e apiopnserver
-        acl_specs.append(f"g:{ALLOWED_LOCAL_GROUP}:rwx")
-        if target.is_dir():
-            acl_specs.append(f"d:g:{ALLOWED_LOCAL_GROUP}:rwx")
-        try:
-            pwd.getpwnam("apiopnserver")
-            acl_specs.append("u:apiopnserver:rwx")
-            if target.is_dir():
-                acl_specs.append("d:u:apiopnserver:rwx")
-        except KeyError:
-            pass
-
-        cmd = [setfacl_bin]
-        if recursive and target.is_dir():
-            cmd.append("-R")
-        cmd.extend(["-m", ",".join(acl_specs), str(target)])
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
-        if res.returncode != 0:
-            raise RuntimeError((res.stderr or res.stdout or "setfacl falhou.").strip())
-
-        return {"ok": True, "path": str(target)}
+        return {"ok": True, "path": str(target), "appliedCount": applied_count}
     except PermissionError as exc:
         return {"ok": False, "status_code": 403, "error": str(exc)}
     except Exception as exc:
