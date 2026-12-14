@@ -145,6 +145,30 @@ export function fetchSmbSessions(): Promise<SmbSessionsResponse> {
   return apiRequest<SmbSessionsResponse>('/fileserver/sessions');
 }
 
+export interface PathAclsResponse {
+  ok: boolean;
+  path: string;
+  editable: boolean;
+  acls: FilesystemAclEntry[];
+}
+
+export function fetchPathAcls(path: string): Promise<PathAclsResponse> {
+  return apiRequest<PathAclsResponse>(
+    `/fileserver/path-acls?path=${encodeURIComponent(path)}`
+  );
+}
+
+export function savePathAcls(payload: {
+  path: string;
+  acls: FilesystemAclEntry[];
+  recursive: boolean;
+}): Promise<{ ok: boolean; path: string }> {
+  return apiRequest<{ ok: boolean; path: string }>('/fileserver/path-acls', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function closeSmbSession(payload: {
   clientIp?: string;
   shareName?: string;

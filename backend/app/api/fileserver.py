@@ -98,6 +98,12 @@ class CloseSmbSessionPayload(BaseModel):
     shareName: str = Field(default="", max_length=64)
 
 
+class SetPathAclsPayload(BaseModel):
+    path: str = Field(..., min_length=1, max_length=512)
+    acls: list[FilesystemAclEntry] = Field(default_factory=list, max_length=100)
+    recursive: bool = False
+
+
 def _call_authd(payload: dict[str, Any], timeout_sec: float = 25.0) -> dict[str, Any]:
     """Envia comando estruturado para o daemon opnserver-authd via socket Unix."""
     try:
@@ -461,4 +467,63 @@ def close_smb_session(
         _raise_for_authd_error(res, "Falha ao encerrar sessão SMB.")
 
     _record_fileserver_audit(db, admin_user, "close_smb_session", target, "success", request)
+    return res
+
+
+@router.get("/path-acls")
+def get_path_acls(
+    path: str = Query(..., min_length=1, max_length=512),
+    session: dict[str, Any] = Depends(require_active_session),
+) -> dict[str, Any]:
+    require_opnadmin_session(session)
+    clean = path.strip()
+    if ".." in Path(clean).parts or any(ch in clean for ch in ("\r", "\n", "\0")):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Caminho inválido.")
+    res = _call_authd({"action": "get_path_acls", "path": clean})
+    _raise_for_authd_error(res, "Falha ao consultar ACLs do caminho.")
+    return res
+
+
+@router.post("/path-acls")
+def set_path_acls(
+    payload: SetPathAclsPayload,
+    request: Request,
+    session: dict[str, Any] = Depends(require_active_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    verify_same_origin(request)
+    admin_user = require_opnadmin_session(session)
+    clean = payload.path.strip()
+    if ".." in Path(clean).parts or any(ch in clean for ch in ("\r", "\n", "\0")):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Caminho inválido.")
+    if not (clean.startswith("/srv/shares") or clean.startswith("/var/lib/samba/sysvol")):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Edição de ACLs permitida apenas em /srv/shares/* ou /var/lib/samba/sysvol/*.",
+        )
+    for entry in payload.acls:
+        if not _PRINCIPAL_RE.match(entry.principal.strip()):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Principal ACL inválido: {entry.principal}")
+
+    res = _call_authd(
+        {
+            "action": "set_path_acls",
+            "path": clean,
+            "acls": [e.model_dump() for e in payload.acls],
+            "recursive": payload.recursive,
+        },
+        timeout_sec=35.0,
+    )
+    if not res.get("ok"):
+        _record_fileserver_audit(db, admin_user, "set_path_acls", clean, f"error: {res.get('error')}", request)
+        _raise_for_authd_error(res, "Falha ao aplicar ACLs no caminho.")
+
+    _record_fileserver_audit(
+        db,
+        admin_user,
+        "set_path_acls",
+        clean,
+        f"success (entries={len(payload.acls)}, recursive={payload.recursive})",
+        request,
+    )
     return res
