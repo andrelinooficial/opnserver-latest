@@ -1521,9 +1521,9 @@ export function ExplorerView({
     }
   }, [pendingNewFolderInput]);
 
-  const startInlineNewFolder = useCallback(() => {
+  const startInlineNewFolder = useCallback((parentOverride?: string) => {
     const parent =
-      resolvedDirectoryPath || currentPath || '/home/opnserver';
+      parentOverride || resolvedDirectoryPath || currentPath || '/home/opnserver';
     const existingNames = new Set(entries.map((e) => e.name.toLowerCase()));
     const baseFolderName = t('New folder', 'Nova pasta');
     let defaultName = baseFolderName;
@@ -1572,9 +1572,9 @@ export function ExplorerView({
     t,
   ]);
 
-  const createNewTextFile = useCallback(async () => {
+  const createNewTextFile = useCallback(async (parentOverride?: string) => {
     const parent =
-      resolvedDirectoryPath || currentPath || '/home/opnserver';
+      parentOverride || resolvedDirectoryPath || currentPath || '/home/opnserver';
     const existingNames = new Set(entries.map((e) => e.name.toLowerCase()));
     const baseFileName = t('New Text Document', 'Novo Documento de Texto');
     let fileName = `${baseFileName}.txt`;
@@ -3066,7 +3066,7 @@ export function ExplorerView({
           onContextMenu={(event) => {
             event.preventDefault();
             setExplorerContextMenu({
-              kind: 'directory-empty',
+              kind: section === 'fileserver' ? 'fileserver-empty' : 'directory-empty',
               x: event.clientX,
               y: event.clientY,
             });
@@ -4728,25 +4728,64 @@ export function ExplorerView({
                 onClick={() => {
                   setExplorerContextMenu(null);
                   navigateToSection('directory', '/srv/shares');
+                  setTimeout(() => startInlineNewFolder('/srv/shares'), 120);
+                }}
+              >
+                <Win11FolderIcon size={18} />
+                <span>{t('New folder', 'Criar nova pasta')}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  navigateToSection('directory', '/srv/shares');
+                  setTimeout(() => void createNewTextFile('/srv/shares'), 120);
+                }}
+              >
+                <Win11TextFileIcon size={18} />
+                <span>{t('New text document', 'Novo documento de texto')}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                disabled={!clipboard}
+                style={{ opacity: clipboard ? 1 : 0.45 }}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  void handlePaste('/srv/shares');
+                }}
+              >
+                <ClipboardPaste20Regular />
+                <span>
+                  {clipboard
+                    ? t(
+                        `Paste (${
+                          clipboard.entries.length === 1
+                            ? clipboard.entries[0].name
+                            : `${clipboard.entries.length} items`
+                        })`,
+                        `Colar (${
+                          clipboard.entries.length === 1
+                            ? clipboard.entries[0].name
+                            : `${clipboard.entries.length} itens`
+                        })`
+                      )
+                    : t('Paste', 'Colar')}
+                </span>
+              </button>
+              <div className={styles.sidebarDivider} />
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  navigateToSection('directory', '/srv/shares');
                 }}
               >
                 <Win11FolderIcon size={18} />
                 <span>{t('Open /srv/shares folder', 'Abrir pasta raiz /srv/shares')}</span>
               </button>
-              {clipboard && (
-                <button
-                  type="button"
-                  className={styles.contextMenuItem}
-                  onClick={() => {
-                    setExplorerContextMenu(null);
-                    void handlePaste('/srv/shares');
-                  }}
-                >
-                  <ClipboardPaste20Regular />
-                  <span>{t('Paste into /srv/shares', 'Colar em /srv/shares')}</span>
-                </button>
-              )}
-              <div className={styles.sidebarDivider} />
               <button
                 type="button"
                 className={styles.contextMenuItem}
