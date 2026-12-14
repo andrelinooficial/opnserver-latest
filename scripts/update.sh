@@ -405,8 +405,8 @@ EOF
 
     if [[ -f "${SERVICE_FILE}" ]]; then
         sed -i 's/^ProtectHome=yes/ProtectHome=no/' "${SERVICE_FILE}"
-        if grep -q '^ReadWritePaths=' "${SERVICE_FILE}" && ! grep -q "/srv/shares" "${SERVICE_FILE}"; then
-            sed -i "s|^ReadWritePaths=.*|ReadWritePaths=${DB_DIR} -/home/${LOCAL_ADMIN_USER} -/srv/shares|" "${SERVICE_FILE}"
+        if grep -q '^ReadWritePaths=' "${SERVICE_FILE}" && ! grep -q "/var/lib/samba/sysvol" "${SERVICE_FILE}"; then
+            sed -i "s|^ReadWritePaths=.*|ReadWritePaths=${DB_DIR} -/home/${LOCAL_ADMIN_USER} -/srv/shares -/var/lib/samba/sysvol|" "${SERVICE_FILE}"
         fi
     fi
 
@@ -414,6 +414,10 @@ EOF
         install -d -o root -g "opnadmin" -m 2770 "/srv/shares"
         if command -v setfacl >/dev/null 2>&1; then
             setfacl -m "g:opnadmin:rwx,d:g:opnadmin:rwx,u:${API_USER}:rwx,d:u:${API_USER}:rwx" "/srv/shares" || true
+            if [[ -d "/var/lib/samba/sysvol" ]]; then
+                setfacl -m "g:opnadmin:x,u:${API_USER}:x" "/var/lib/samba" || true
+                setfacl -R -m "g:opnadmin:rwx,d:g:opnadmin:rwx,u:${API_USER}:rwx,d:u:${API_USER}:rwx" "/var/lib/samba/sysvol" || true
+            fi
         fi
     fi
 

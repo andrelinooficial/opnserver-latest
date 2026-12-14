@@ -3018,9 +3018,12 @@ export function ExplorerView({
             <button
               type="button"
               className={`${styles.sidebarItem} ${
-                section === 'fileserver' ? styles.sidebarItemActive : ''
+                section === 'fileserver' ||
+                (section === 'directory' && currentPath.startsWith('/srv/shares'))
+                  ? styles.sidebarItemActive
+                  : ''
               }`}
-              onClick={() => navigateToSection('fileserver')}
+              onClick={() => navigateToSection('directory', '/srv/shares')}
             >
               <Server20Filled style={{ color: '#038387', flexShrink: 0 }} />
               <Text size={200}>File Server (SMB)</Text>
@@ -4510,6 +4513,21 @@ export function ExplorerView({
                 </span>
               </button>
               <div className={styles.sidebarDivider} />
+              {explorerContextMenu.entry.isDirectory &&
+                explorerContextMenu.entry.path.startsWith('/srv/shares/') && (
+                  <button
+                    type="button"
+                    className={styles.contextMenuItem}
+                    onClick={() => {
+                      setExplorerContextMenu(null);
+                      onOpenModule?.('fileserver');
+                    }}
+                  >
+                    <span>
+                      {t('Share & Permissions (File Server)...', 'Compartilhar / Permissões (File Server)...')}
+                    </span>
+                  </button>
+                )}
               <button
                 type="button"
                 className={styles.contextMenuItem}

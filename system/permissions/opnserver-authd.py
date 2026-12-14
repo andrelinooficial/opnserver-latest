@@ -7117,9 +7117,47 @@ def _ensure_srv_shares_permissions(target_dir: Path | None = None) -> None:
         )
 
 
+def _ensure_sysvol_admin_permissions() -> None:
+    """Garante acesso de leitura/administração para opnadmin e apiopnserver em /var/lib/samba/sysvol."""
+    samba_lib = Path("/var/lib/samba")
+    sysvol_dir = samba_lib / "sysvol"
+    if not sysvol_dir.exists() or not sysvol_dir.is_dir():
+        return
+
+    setfacl_bin = shutil.which("setfacl") or "/usr/bin/setfacl"
+    if not Path(setfacl_bin).is_file():
+        return
+
+    # Permite travessia (x) em /var/lib/samba sem expor private/
+    traverse_acls = [f"g:{ALLOWED_LOCAL_GROUP}:x"]
+    sysvol_acls = [f"g:{ALLOWED_LOCAL_GROUP}:rwx", f"d:g:{ALLOWED_LOCAL_GROUP}:rwx"]
+    try:
+        pwd.getpwnam("apiopnserver")
+        traverse_acls.append("u:apiopnserver:x")
+        sysvol_acls.extend(["u:apiopnserver:rwx", "d:u:apiopnserver:rwx"])
+    except KeyError:
+        pass
+
+    subprocess.run(
+        [setfacl_bin, "-m", ",".join(traverse_acls), str(samba_lib)],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    subprocess.run(
+        [setfacl_bin, "-R", "-m", ",".join(sysvol_acls), str(sysvol_dir)],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+
+
 def _list_smb_shares() -> dict[str, object]:
     try:
         _ensure_srv_shares_permissions()
+        _ensure_sysvol_admin_permissions()
         status_label, smb_ok = _check_smb_service_status()
         server_name = socket.gethostname().split(".", 1)[0].strip().upper() or "OPNSERVER"
         smb_conf = Path("/etc/samba/smb.conf")

@@ -32,6 +32,7 @@ router = APIRouter(
 
 _ADMIN_HOME_ROOT = Path("/home/opnserver")
 _SRV_SHARES_ROOT = Path("/srv/shares")
+_SYSVOL_ROOT = Path("/var/lib/samba/sysvol")
 _AUTHORIZED_ROOTS = [
     "/home/opnserver",
     "/",
@@ -229,16 +230,31 @@ def _is_inside_srv_shares(target: Path) -> bool:
     return target == shares_resolved or target.is_relative_to(shares_resolved)
 
 
+def _is_inside_sysvol(target: Path) -> bool:
+    """Verifica se o caminho resolvido pertence a /var/lib/samba/sysvol (SYSVOL / NETLOGON)."""
+    sysvol_resolved = _SYSVOL_ROOT.resolve() if _SYSVOL_ROOT.exists() else _SYSVOL_ROOT
+    return target == sysvol_resolved or target.is_relative_to(sysvol_resolved)
+
+
 def _is_writable_admin_scope(target: Path) -> bool:
-    """Permite escrita administrativa em /home/opnserver/* e /srv/shares/*."""
-    return _is_inside_admin_home(target) or _is_inside_srv_shares(target)
+    """Permite escrita administrativa em /home/opnserver/*, /srv/shares/* e /var/lib/samba/sysvol/*."""
+    return (
+        _is_inside_admin_home(target)
+        or _is_inside_srv_shares(target)
+        or _is_inside_sysvol(target)
+    )
 
 
 def _is_protected_native_folder(target: Path) -> bool:
-    """Impede renomear, mover ou excluir /home/opnserver, /srv/shares, suas 5 pastas nativas e a Lixeira."""
+    """Impede renomear, mover ou excluir /home/opnserver, /srv/shares, /var/lib/samba/sysvol, suas pastas nativas e a Lixeira."""
     admin_resolved = _ADMIN_HOME_ROOT.resolve() if _ADMIN_HOME_ROOT.exists() else _ADMIN_HOME_ROOT
     shares_resolved = _SRV_SHARES_ROOT.resolve() if _SRV_SHARES_ROOT.exists() else _SRV_SHARES_ROOT
-    if target == admin_resolved or target == shares_resolved:
+    sysvol_resolved = _SYSVOL_ROOT.resolve() if _SYSVOL_ROOT.exists() else _SYSVOL_ROOT
+    if target == admin_resolved or target == shares_resolved or target == sysvol_resolved:
+        return True
+    if target.parent == sysvol_resolved:
+        return True
+    if target.parent.parent == sysvol_resolved and target.name in {"Policies", "scripts"}:
         return True
     if target.parent == admin_resolved and target.name in _PROTECTED_NATIVE_FOLDER_NAMES:
         return True
@@ -248,7 +264,7 @@ def _is_protected_native_folder(target: Path) -> bool:
 
 
 def _ensure_writable_admin_path(raw_path: str) -> Path:
-    """Valida que a operação de escrita ocorre dentro de /home/opnserver ou /srv/shares."""
+    """Valida que a operação de escrita ocorre dentro de /home/opnserver, /srv/shares ou /var/lib/samba/sysvol."""
     try:
         target = Path(raw_path).resolve()
     except OSError as exc:
@@ -260,7 +276,7 @@ def _ensure_writable_admin_path(raw_path: str) -> Path:
     if not _is_writable_admin_scope(target):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Escrita pelo Explorer permitida apenas dentro de /home/opnserver ou /srv/shares.",
+            detail="Escrita pelo Explorer permitida apenas em /home/opnserver, /srv/shares ou /var/lib/samba/sysvol.",
         )
     return target
 
