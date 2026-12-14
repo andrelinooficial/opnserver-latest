@@ -7477,6 +7477,9 @@ def _set_smb_share_permissions(req: dict) -> dict[str, object]:
                 access = str(entry.get("access", "read")).strip().lower()
                 if not principal:
                     continue
+                if principal.lower() in {"todos", "everyone"}:
+                    principal = "Domain Users"
+                    is_group = True
                 formatted = _format_smb_principal(principal, is_group=is_group)
                 if access == "deny":
                     invalid_users.append(formatted)
@@ -7549,6 +7552,9 @@ def _set_smb_share_permissions(req: dict) -> dict[str, object]:
                     perms = str(entry.get("perms", "r-x")).strip().lower()
                     if not principal or not _SMB_PRINCIPAL_RE.match(principal):
                         continue
+                    if principal.lower() in {"todos", "everyone"}:
+                        principal = "Domain Users"
+                        is_group = True
                     if perms not in {"rwx", "r-x", "r--", "---", "-wx"}:
                         raise ValueError(f"Permissão ACL inválida: {perms}")
                     prefix = "g" if is_group else "u"

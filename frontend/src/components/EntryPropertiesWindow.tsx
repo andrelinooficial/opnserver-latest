@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import {
   Button,
   Checkbox,
@@ -10,11 +10,24 @@ import {
   LockClosed16Regular,
   Person16Regular,
   People16Regular,
+  Shield16Filled,
 } from '@fluentui/react-icons';
+import { fetchAdPrincipals, type AdPrincipalItem } from '../services/adService';
 import {
   fetchExplorerEntryProperties,
   type ExplorerEntryPropertiesResponse,
 } from '../services/explorerService';
+import {
+  createFileServerShare,
+  deleteFileServerShare,
+  fetchFileServerShares,
+  fetchSharePermissions,
+  saveSharePermissions,
+  updateFileServerShare,
+  type FileServerShare,
+  type SharePermissionAccess,
+  type SharePermissionEntry,
+} from '../services/fileServerService';
 import { useI18n } from '../i18n/I18nContext';
 import { Win11FolderIcon } from './Win11FolderIcon';
 import { Win11TextFileIcon } from './Win11TextFileIcon';
@@ -24,7 +37,7 @@ interface EntryPropertiesWindowProps {
   onClose: () => void;
 }
 
-type PropertiesTab = 'general' | 'security' | 'details';
+type PropertiesTab = 'general' | 'sharing' | 'security' | 'details';
 type PrincipalRole = 'owner' | 'group' | 'others';
 
 const useStyles = makeStyles({
@@ -51,7 +64,7 @@ const useStyles = makeStyles({
     padding: '0 4px 0 10px',
     backgroundColor: '#f5f5f5',
     userSelect: 'none',
-    cursor: 'default',
+    cursor: 'move',
   },
   titleLeft: {
     display: 'flex',
@@ -233,6 +246,72 @@ const useStyles = makeStyles({
       borderBottomColor: '#0078d7',
       borderLeftColor: '#0078d7',
     },
+    ':disabled': {
+      color: '#6b7280',
+      cursor: 'default',
+    },
+  },
+  groupBox: {
+    border: '1px solid #d0d0d0',
+    padding: '12px 12px 12px',
+    position: 'relative',
+    marginTop: '6px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '8px',
+  },
+  groupBoxLegend: {
+    position: 'absolute',
+    top: '-9px',
+    left: '8px',
+    backgroundColor: '#ffffff',
+    padding: '0 4px',
+    fontSize: '12px',
+    color: '#111827',
+  },
+  subModalOverlay: {
+    position: 'fixed',
+    inset: 0,
+    zIndex: 980,
+    pointerEvents: 'none',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  subModalBox: {
+    pointerEvents: 'auto',
+    width: 'min(430px, calc(100vw - 24px))',
+    backgroundColor: '#f0f0f0',
+    border: '1px solid #8f8f8f',
+    boxShadow: '0 10px 28px rgba(0, 0, 0, 0.25)',
+    display: 'flex',
+    flexDirection: 'column',
+    fontSize: '12px',
+    color: '#111827',
+  },
+  subInput: {
+    width: '100%',
+    height: '24px',
+    padding: '2px 6px',
+    border: '1px solid #7a7a7a',
+    backgroundColor: '#ffffff',
+    color: '#111827',
+    fontSize: '12px',
+    boxSizing: 'border-box',
+  },
+  subSelect: {
+    height: '24px',
+    padding: '1px 6px',
+    border: '1px solid #7a7a7a',
+    backgroundColor: '#ffffff',
+    color: '#111827',
+    fontSize: '12px',
+  },
+  permBox: {
+    border: '1px solid #b5b5b5',
+    backgroundColor: '#ffffff',
+    maxHeight: '130px',
+    overflowY: 'auto',
   },
 });
 
@@ -263,6 +342,116 @@ function parseRwxTriple(permString: string, role: PrincipalRole) {
   };
 }
 
+function DraggableSubWindow({
+  open,
+  width,
+  zIndex,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  width: string;
+  zIndex: number;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setOffset({ x: 0, y: 0 });
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, open]);
+
+  useEffect(() => {
+    const onMove = (event: PointerEvent) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      setOffset({
+        x: drag.origX + (event.clientX - drag.startX),
+        y: drag.origY + (event.clientY - drag.startY),
+      });
+    };
+    const onUp = () => {
+      dragRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, []);
+
+  if (!open) return null;
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex,
+        pointerEvents: 'none',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div
+        role="dialog"
+        aria-modal="false"
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          const target = e.target as HTMLElement | null;
+          if (!target || target.closest('button')) return;
+          if (!target.closest('[data-mmc-titlebar="true"]')) return;
+          dragRef.current = {
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: offset.x,
+            origY: offset.y,
+          };
+        }}
+        style={{
+          pointerEvents: 'auto',
+          width,
+          backgroundColor: '#f0f0f0',
+          border: '1px solid #8f8f8f',
+          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.25)',
+          display: 'flex',
+          flexDirection: 'column',
+          fontSize: '12px',
+          color: '#111827',
+          transform: `translate(${offset.x}px, ${offset.y}px)`,
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 export function EntryPropertiesWindow({
   targetPath,
   onClose,
@@ -273,6 +462,22 @@ export function EntryPropertiesWindow({
   const [selectedRole, setSelectedRole] = useState<PrincipalRole>('owner');
   const [propsData, setPropsData] =
     useState<ExplorerEntryPropertiesResponse | null>(null);
+  const [matchedShare, setMatchedShare] = useState<FileServerShare | null>(null);
+  const [shareModalMode, setShareModalMode] = useState<'simple' | 'advanced' | null>(null);
+  const [shareEnabled, setShareEnabled] = useState(false);
+  const [shareNameInput, setShareNameInput] = useState('');
+  const [shareUserLimit, setShareUserLimit] = useState('20');
+  const [shareCommentInput, setShareCommentInput] = useState('');
+  const [shareReadOnly, setShareReadOnly] = useState(false);
+  const [shareAbe, setShareAbe] = useState(true);
+  const [sharePerms, setSharePerms] = useState<SharePermissionEntry[]>([]);
+  const [selectedSharePermIdx, setSelectedSharePermIdx] = useState<number | null>(0);
+  const [permissionsModalOpen, setPermissionsModalOpen] = useState(false);
+  const [principalPickerOpen, setPrincipalPickerOpen] = useState(false);
+  const [adPrincipals, setAdPrincipals] = useState<AdPrincipalItem[]>([]);
+  const [selectedPrincipalToAdd, setSelectedPrincipalToAdd] = useState('');
+  const [shareSaving, setShareSaving] = useState(false);
+  const [shareMsg, setShareMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pos, setPos] = useState({ x: 200, y: 90 });
@@ -295,15 +500,29 @@ export function EntryPropertiesWindow({
     let cancelled = false;
     setLoading(true);
     setError(null);
-    void fetchExplorerEntryProperties(targetPath)
-      .then((res) => {
-        if (!cancelled) {
+    setMatchedShare(null);
+    setShareModalMode(null);
+    setShareMsg(null);
+    void Promise.allSettled([
+      fetchExplorerEntryProperties(targetPath),
+      fetchFileServerShares(),
+    ])
+      .then(([entryRes, sharesRes]) => {
+        if (cancelled) return;
+        if (entryRes.status === 'fulfilled') {
+          const res = entryRes.value;
           setPropsData(res);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
+          if (sharesRes.status === 'fulfilled' && res.isDirectory) {
+            const normTarget = res.path.replace(/\/+$/, '');
+            const found =
+              sharesRes.value.shares.find(
+                (s) => s.path.replace(/\/+$/, '') === normTarget
+              ) ?? null;
+            setMatchedShare(found);
+          }
+        } else {
           setPropsData(null);
+          const err = entryRes.reason;
           setError(
             err instanceof Error
               ? err.message
@@ -383,6 +602,104 @@ export function EntryPropertiesWindow({
     ? parseRwxTriple(propsData.permissionsString, selectedRole)
     : { read: false, write: false, execute: false };
 
+  const openShareModal = async (mode: 'simple' | 'advanced') => {
+    if (!propsData) return;
+    setShareMsg(null);
+    setShareModalMode(mode);
+    setPermissionsModalOpen(false);
+    setPrincipalPickerOpen(false);
+    setShareEnabled(mode === 'simple' ? true : Boolean(matchedShare));
+    setShareNameInput(matchedShare?.name ?? propsData.name);
+    setShareUserLimit('20');
+    setShareCommentInput(matchedShare?.comment ?? '');
+    setShareReadOnly(matchedShare?.readOnly ?? false);
+    setShareAbe(matchedShare?.abe ?? true);
+    setSelectedPrincipalToAdd('');
+
+    const [principalsRes, permsRes] = await Promise.allSettled([
+      fetchAdPrincipals(),
+      matchedShare ? fetchSharePermissions(matchedShare.name) : Promise.resolve(null),
+    ]);
+    if (principalsRes.status === 'fulfilled') {
+      setAdPrincipals(principalsRes.value.filter((p) => p.type !== 'Computador'));
+    }
+    if (permsRes.status === 'fulfilled' && permsRes.value && permsRes.value.sharePermissions.length > 0) {
+      setSharePerms(permsRes.value.sharePermissions);
+      setSelectedSharePermIdx(0);
+    } else {
+      setSharePerms([{ principal: 'Todos', isGroup: true, access: 'read' }]);
+      setSelectedSharePermIdx(0);
+    }
+  };
+
+  const handleSaveShareModal = async () => {
+    if (!propsData) return;
+    setShareSaving(true);
+    setShareMsg(null);
+    try {
+      if (matchedShare && !shareEnabled) {
+        await deleteFileServerShare(matchedShare.name);
+        setMatchedShare(null);
+        setShareModalMode(null);
+        return;
+      }
+
+      const finalName = (matchedShare?.name ?? shareNameInput).trim();
+      if (!finalName) {
+        setShareMsg(t('Enter the share name.', 'Informe o nome do compartilhamento.'));
+        setShareSaving(false);
+        return;
+      }
+
+      if (matchedShare) {
+        await updateFileServerShare({
+          name: matchedShare.name,
+          comment: shareCommentInput.trim(),
+          browseable: !matchedShare.name.endsWith('$'),
+          readOnly: shareReadOnly,
+          abe: shareAbe,
+        });
+      } else {
+        await createFileServerShare({
+          name: finalName,
+          path: propsData.path,
+          comment: shareCommentInput.trim(),
+          browseable: !finalName.endsWith('$'),
+          readOnly: shareReadOnly,
+          abe: shareAbe,
+        });
+      }
+
+      await saveSharePermissions({
+        name: finalName,
+        sharePermissions: sharePerms,
+        filesystemAcls: sharePerms
+          .filter((p) => p.access !== 'deny')
+          .map((p) => ({
+            principal: p.principal,
+            isGroup: p.isGroup,
+            perms: p.access === 'read' ? 'r-x' : 'rwx',
+          })),
+        recursive: true,
+      });
+
+      const refreshed = await fetchFileServerShares();
+      const normTarget = propsData.path.replace(/\/+$/, '');
+      const updated =
+        refreshed.shares.find((s) => s.path.replace(/\/+$/, '') === normTarget) ?? null;
+      setMatchedShare(updated);
+      setShareModalMode(null);
+    } catch (err) {
+      setShareMsg(
+        err instanceof Error
+          ? err.message
+          : t('Failed to configure share.', 'Falha ao configurar compartilhamento.')
+      );
+    } finally {
+      setShareSaving(false);
+    }
+  };
+
   const titleText = t(`${displayName} Properties`, `Propriedades de ${displayName}`);
 
   return (
@@ -432,6 +749,15 @@ export function EntryPropertiesWindow({
         >
           {t('General', 'Geral')}
         </button>
+        {propsData?.isDirectory && (
+          <button
+            type="button"
+            className={`${styles.tabBtn} ${tab === 'sharing' ? styles.tabBtnActive : ''}`}
+            onClick={() => setTab('sharing')}
+          >
+            {t('Sharing', 'Compartilhamento')}
+          </button>
+        )}
         <button
           type="button"
           className={`${styles.tabBtn} ${tab === 'security' ? styles.tabBtnActive : ''}`}
@@ -535,6 +861,86 @@ export function EntryPropertiesWindow({
                   </div>
                 </div>
               </>
+            )}
+
+            {tab === 'sharing' && propsData.isDirectory && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+                <div className={styles.groupBox}>
+                  <span className={styles.groupBoxLegend}>
+                    {t(
+                      'Network File and Folder Sharing',
+                      'Compartilhamento de Arquivos e Pastas para Redes'
+                    )}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                    <Win11FolderIcon size={36} />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                      <span>{displayName}</span>
+                      <span style={{ color: '#4b5563' }}>
+                        {matchedShare
+                          ? t('Shared', 'Compartilhado')
+                          : t('Not Shared', 'Não Compartilhado')}
+                      </span>
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <span>{t('Network Path:', 'Caminho de Rede:')}</span>
+                    <span style={{ color: '#111827', wordBreak: 'break-all' }}>
+                      {matchedShare
+                        ? matchedShare.uncPath
+                        : t('Not Shared', 'Não Compartilhado')}
+                    </span>
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      className={styles.winBtn}
+                      disabled={
+                        Boolean(matchedShare?.protected) ||
+                        !propsData.path.startsWith('/srv/shares/')
+                      }
+                      onClick={() => void openShareModal('simple')}
+                    >
+                      {t('Share...', 'Compartilhar...')}
+                    </button>
+                  </div>
+                  {!propsData.path.startsWith('/srv/shares/') && (
+                    <span style={{ color: '#6b7280', fontSize: '11px' }}>
+                      {t(
+                        'Only folders inside /srv/shares/* can be shared via OPNServer.',
+                        'Apenas pastas dentro de /srv/shares/* podem ser compartilhadas pelo OPNServer.'
+                      )}
+                    </span>
+                  )}
+                </div>
+
+                <div className={styles.groupBox}>
+                  <span className={styles.groupBoxLegend}>
+                    {t('Advanced Sharing', 'Compartilhamento Avançado')}
+                  </span>
+                  <span style={{ color: '#111827', lineHeight: 1.4 }}>
+                    {t(
+                      'Set custom permissions, create multiple shares, and set other advanced sharing options.',
+                      'Define permissões personalizadas, cria vários compartilhamentos e define outras opções avançadas de compartilhamento.'
+                    )}
+                  </span>
+                  <div>
+                    <button
+                      type="button"
+                      className={styles.winBtn}
+                      disabled={
+                        Boolean(matchedShare?.protected) ||
+                        !propsData.path.startsWith('/srv/shares/')
+                      }
+                      onClick={() => void openShareModal('advanced')}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                    >
+                      <Shield16Filled style={{ color: '#D97706' }} />
+                      <span>{t('Advanced Sharing...', 'Compartilhamento Avançado...')}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
             )}
 
             {tab === 'security' && (
@@ -711,6 +1117,493 @@ export function EntryPropertiesWindow({
           {t('Apply', 'Aplicar')}
         </button>
       </div>
+
+      <DraggableSubWindow
+        open={Boolean(shareModalMode === 'advanced' && propsData)}
+        width="min(370px, calc(100vw - 24px))"
+        zIndex={980}
+        onClose={() => setShareModalMode(null)}
+      >
+            <div className={styles.titleBar} data-mmc-titlebar="true">
+              <div className={styles.titleLeft}>
+                <span className={styles.titleText}>
+                  {t('Advanced Sharing', 'Compartilhamento Avançado')}
+                </span>
+              </div>
+              <Button
+                appearance="subtle"
+                size="small"
+                icon={<Dismiss16Regular />}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => setShareModalMode(null)}
+              />
+            </div>
+
+            <div style={{ padding: '12px 14px 12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              {shareMsg && (
+                <div style={{ color: '#b91c1c', backgroundColor: '#fee2e2', padding: '6px 8px' }}>
+                  {shareMsg}
+                </div>
+              )}
+
+              <Checkbox
+                checked={shareEnabled}
+                onChange={(_, d) => {
+                  const checked = Boolean(d.checked);
+                  setShareEnabled(checked);
+                  if (checked && !shareNameInput.trim() && propsData) {
+                    setShareNameInput(propsData.name);
+                  }
+                }}
+                label={t('Share this folder', 'Compartilhar a pasta')}
+              />
+
+              <div className={styles.groupBox} style={{ backgroundColor: '#f0f0f0', marginTop: '4px' }}>
+                <span className={styles.groupBoxLegend} style={{ backgroundColor: '#f0f0f0' }}>
+                  {t('Settings', 'Configurações')}
+                </span>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label style={{ color: shareEnabled ? '#111827' : '#6b7280' }}>
+                    {t('Share name:', 'Nome do compartilhamento:')}
+                  </label>
+                  <input
+                    type="text"
+                    className={styles.subInput}
+                    disabled={!shareEnabled || Boolean(matchedShare)}
+                    style={{
+                      backgroundColor: !shareEnabled || Boolean(matchedShare) ? '#e5e7eb' : '#ffffff',
+                    }}
+                    value={shareEnabled ? shareNameInput : ''}
+                    onChange={(e) => setShareNameInput(e.target.value)}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className={styles.winBtn}
+                    disabled={!shareEnabled}
+                    onClick={() => setPermissionsModalOpen(true)}
+                  >
+                    {t('Add', 'Adicionar')}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.winBtn}
+                    disabled={!shareEnabled || !matchedShare}
+                    onClick={() => setShareEnabled(false)}
+                  >
+                    {t('Remove', 'Remover')}
+                  </button>
+                </div>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '8px',
+                  }}
+                >
+                  <label style={{ color: shareEnabled ? '#111827' : '#6b7280' }}>
+                    {t(
+                      'Limit the number of simultaneous users to:',
+                      'Limite o número de usuários simultâneos a:'
+                    )}
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={16777216}
+                    className={styles.subInput}
+                    style={{
+                      width: '68px',
+                      backgroundColor: shareEnabled ? '#ffffff' : '#e5e7eb',
+                    }}
+                    disabled={!shareEnabled}
+                    value={shareEnabled ? shareUserLimit : ''}
+                    onChange={(e) => setShareUserLimit(e.target.value)}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label style={{ color: shareEnabled ? '#111827' : '#6b7280' }}>
+                    {t('Comments:', 'Comentários:')}
+                  </label>
+                  <textarea
+                    rows={3}
+                    disabled={!shareEnabled}
+                    style={{
+                      width: '100%',
+                      padding: '4px 6px',
+                      border: '1px solid #7a7a7a',
+                      backgroundColor: shareEnabled ? '#ffffff' : '#e5e7eb',
+                      color: '#111827',
+                      fontSize: '12px',
+                      fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+                      resize: 'none',
+                      boxSizing: 'border-box',
+                    }}
+                    value={shareEnabled ? shareCommentInput : ''}
+                    onChange={(e) => setShareCommentInput(e.target.value)}
+                  />
+                </div>
+
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className={styles.winBtn}
+                    disabled={!shareEnabled}
+                    onClick={() => setPermissionsModalOpen(true)}
+                  >
+                    {t('Permissions', 'Permissões')}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.winBtn}
+                    disabled
+                    style={{ color: '#6b7280', cursor: 'default' }}
+                  >
+                    Cache
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+                <button
+                  type="button"
+                  className={styles.winBtn}
+                  disabled={shareSaving || (!shareEnabled && !matchedShare)}
+                  onClick={() => void handleSaveShareModal()}
+                >
+                  {shareSaving ? t('Saving...', 'Salvando...') : 'OK'}
+                </button>
+                <button
+                  type="button"
+                  className={styles.winBtn}
+                  onClick={() => setShareModalMode(null)}
+                >
+                  {t('Cancel', 'Cancelar')}
+                </button>
+                <button
+                  type="button"
+                  className={styles.winBtn}
+                  disabled={shareSaving || (!shareEnabled && !matchedShare)}
+                  onClick={() => void handleSaveShareModal()}
+                >
+                  {t('Apply', 'Aplicar')}
+                </button>
+              </div>
+            </div>
+      </DraggableSubWindow>
+
+      <DraggableSubWindow
+        open={Boolean((shareModalMode === 'simple' || permissionsModalOpen) && propsData)}
+        width="min(390px, calc(100vw - 24px))"
+        zIndex={995}
+        onClose={() => {
+          setPermissionsModalOpen(false);
+          if (shareModalMode === 'simple') setShareModalMode(null);
+        }}
+      >
+            <div className={styles.titleBar} data-mmc-titlebar="true">
+              <div className={styles.titleLeft}>
+                <span className={styles.titleText}>
+                  {t(
+                    `Permissions for ${shareNameInput || propsData?.name || ''}`,
+                    `Permissões para ${shareNameInput || propsData?.name || ''}`
+                  )}
+                </span>
+              </div>
+              <Button
+                appearance="subtle"
+                size="small"
+                icon={<Dismiss16Regular />}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => {
+                  setPermissionsModalOpen(false);
+                  if (shareModalMode === 'simple') setShareModalMode(null);
+                }}
+              />
+            </div>
+
+            <div className={styles.tabsBar} style={{ paddingTop: '6px' }}>
+              <button type="button" className={`${styles.tabBtn} ${styles.tabBtnActive}`}>
+                {t('Share Permissions', 'Permissões de Compartilhamento')}
+              </button>
+            </div>
+
+            <div
+              style={{
+                margin: '0 10px',
+                padding: '12px',
+                backgroundColor: '#ffffff',
+                border: '1px solid #d9d9d9',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              {shareMsg && shareModalMode === 'simple' && (
+                <div style={{ color: '#b91c1c', backgroundColor: '#fee2e2', padding: '6px 8px' }}>
+                  {shareMsg}
+                </div>
+              )}
+
+              <span>{t('Group or user names:', 'Nomes de grupo ou de usuário:')}</span>
+              <div className={styles.permBox} style={{ minHeight: '105px' }}>
+                {sharePerms.map((entry, idx) => (
+                  <button
+                    key={`${entry.principal}-${idx}`}
+                    type="button"
+                    className={`${styles.securityRow} ${
+                      selectedSharePermIdx === idx ? styles.securityRowActive : ''
+                    }`}
+                    onClick={() => setSelectedSharePermIdx(idx)}
+                  >
+                    {entry.isGroup ? <People16Regular /> : <Person16Regular />}
+                    <span>{entry.principal}</span>
+                  </button>
+                ))}
+                {sharePerms.length === 0 && (
+                  <div style={{ padding: '8px', color: '#6b7280' }}>
+                    {t('No groups or users selected.', 'Nenhum grupo ou usuário selecionado.')}
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button
+                  type="button"
+                  className={styles.winBtn}
+                  onClick={() => setPrincipalPickerOpen(true)}
+                >
+                  {t('Add...', 'Adicionar...')}
+                </button>
+                <button
+                  type="button"
+                  className={styles.winBtn}
+                  disabled={selectedSharePermIdx === null}
+                  onClick={() => {
+                    if (selectedSharePermIdx === null) return;
+                    setSharePerms((prev) => {
+                      const next = prev.filter((_, i) => i !== selectedSharePermIdx);
+                      setSelectedSharePermIdx(next.length > 0 ? 0 : null);
+                      return next;
+                    });
+                  }}
+                >
+                  {t('Remove', 'Remover')}
+                </button>
+              </div>
+
+              {(() => {
+                const activePerm =
+                  selectedSharePermIdx !== null ? sharePerms[selectedSharePermIdx] ?? null : null;
+                const access = activePerm?.access ?? 'read';
+                const setAccess = (nextAccess: SharePermissionAccess) => {
+                  if (selectedSharePermIdx === null) return;
+                  setSharePerms((prev) =>
+                    prev.map((item, i) =>
+                      i === selectedSharePermIdx ? { ...item, access: nextAccess } : item
+                    )
+                  );
+                };
+                return (
+                  <div style={{ marginTop: '4px' }}>
+                    <div style={{ marginBottom: '4px' }}>
+                      {t('Permissions for', 'Permissões para')}{' '}
+                      <strong>{activePerm?.principal ?? '—'}</strong>
+                    </div>
+                    <table className={styles.permTable}>
+                      <thead>
+                        <tr>
+                          <th className={styles.permTh} />
+                          <th className={styles.permTh} style={{ width: '68px', textAlign: 'center' }}>
+                            {t('Allow', 'Permitir')}
+                          </th>
+                          <th className={styles.permTh} style={{ width: '68px', textAlign: 'center' }}>
+                            {t('Deny', 'Negar')}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr>
+                          <td className={styles.permTd}>{t('Full Control', 'Controle total')}</td>
+                          <td className={styles.permTd} style={{ textAlign: 'center' }}>
+                            <input
+                              type="checkbox"
+                              disabled={!activePerm}
+                              checked={Boolean(activePerm && access === 'full')}
+                              onChange={() => setAccess('full')}
+                            />
+                          </td>
+                          <td className={styles.permTd} style={{ textAlign: 'center' }}>
+                            <input
+                              type="checkbox"
+                              disabled={!activePerm}
+                              checked={Boolean(activePerm && access === 'deny')}
+                              onChange={() => setAccess('deny')}
+                            />
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className={styles.permTd}>{t('Change', 'Alteração')}</td>
+                          <td className={styles.permTd} style={{ textAlign: 'center' }}>
+                            <input
+                              type="checkbox"
+                              disabled={!activePerm}
+                              checked={Boolean(activePerm && (access === 'full' || access === 'change'))}
+                              onChange={() => setAccess('change')}
+                            />
+                          </td>
+                          <td className={styles.permTd} style={{ textAlign: 'center' }}>
+                            <input
+                              type="checkbox"
+                              disabled={!activePerm}
+                              checked={Boolean(activePerm && access === 'deny')}
+                              onChange={() => setAccess('deny')}
+                            />
+                          </td>
+                        </tr>
+                        <tr>
+                          <td className={styles.permTd}>{t('Read', 'Leitura')}</td>
+                          <td className={styles.permTd} style={{ textAlign: 'center' }}>
+                            <input
+                              type="checkbox"
+                              disabled={!activePerm}
+                              checked={Boolean(
+                                activePerm &&
+                                  (access === 'full' || access === 'change' || access === 'read')
+                              )}
+                              onChange={() => setAccess('read')}
+                            />
+                          </td>
+                          <td className={styles.permTd} style={{ textAlign: 'center' }}>
+                            <input
+                              type="checkbox"
+                              disabled={!activePerm}
+                              checked={Boolean(activePerm && access === 'deny')}
+                              onChange={() => setAccess('deny')}
+                            />
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })()}
+            </div>
+
+            <div className={styles.footer}>
+              <button
+                type="button"
+                className={styles.winBtn}
+                disabled={shareSaving}
+                onClick={() => {
+                  if (shareModalMode === 'simple') {
+                    void handleSaveShareModal();
+                  } else {
+                    setPermissionsModalOpen(false);
+                  }
+                }}
+              >
+                {shareSaving ? t('Saving...', 'Salvando...') : 'OK'}
+              </button>
+              <button
+                type="button"
+                className={styles.winBtn}
+                onClick={() => {
+                  setPermissionsModalOpen(false);
+                  if (shareModalMode === 'simple') setShareModalMode(null);
+                }}
+              >
+                {t('Cancel', 'Cancelar')}
+              </button>
+            </div>
+      </DraggableSubWindow>
+
+      <DraggableSubWindow
+        open={principalPickerOpen}
+        width="min(360px, calc(100vw - 24px))"
+        zIndex={1010}
+        onClose={() => setPrincipalPickerOpen(false)}
+      >
+            <div className={styles.titleBar} data-mmc-titlebar="true">
+              <div className={styles.titleLeft}>
+                <span className={styles.titleText}>
+                  {t('Select Users or Groups', 'Selecionar Usuários ou Grupos')}
+                </span>
+              </div>
+              <Button
+                appearance="subtle"
+                size="small"
+                icon={<Dismiss16Regular />}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={() => setPrincipalPickerOpen(false)}
+              />
+            </div>
+            <div style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+              <select
+                className={styles.subSelect}
+                value={selectedPrincipalToAdd}
+                onChange={(e) => setSelectedPrincipalToAdd(e.target.value)}
+              >
+                <option value="">
+                  {t('Select AD user or group...', 'Selecionar usuário ou grupo do AD...')}
+                </option>
+                <option value="Todos">Todos (Grupo padrão)</option>
+                {adPrincipals.map((p) => (
+                  <option key={p.dn} value={p.samAccountName || p.name}>
+                    {p.samAccountName || p.name} ({p.type})
+                  </option>
+                ))}
+              </select>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                <button
+                  type="button"
+                  className={styles.winBtn}
+                  disabled={!selectedPrincipalToAdd}
+                  onClick={() => {
+                    const isTodos = selectedPrincipalToAdd === 'Todos';
+                    const found = adPrincipals.find(
+                      (p) => (p.samAccountName || p.name) === selectedPrincipalToAdd
+                    );
+                    const nameVal = isTodos ? 'Todos' : found?.samAccountName || found?.name || '';
+                    if (
+                      nameVal &&
+                      !sharePerms.some((x) => x.principal.toLowerCase() === nameVal.toLowerCase())
+                    ) {
+                      setSharePerms((prev) => {
+                        const next: SharePermissionEntry[] = [
+                          ...prev,
+                          {
+                            principal: nameVal,
+                            isGroup: isTodos || found?.type === 'Grupo de Segurança',
+                            access: 'read',
+                          },
+                        ];
+                        setSelectedSharePermIdx(next.length - 1);
+                        return next;
+                      });
+                    }
+                    setSelectedPrincipalToAdd('');
+                    setPrincipalPickerOpen(false);
+                  }}
+                >
+                  OK
+                </button>
+                <button
+                  type="button"
+                  className={styles.winBtn}
+                  onClick={() => setPrincipalPickerOpen(false)}
+                >
+                  {t('Cancel', 'Cancelar')}
+                </button>
+              </div>
+            </div>
+      </DraggableSubWindow>
     </div>
   );
 }

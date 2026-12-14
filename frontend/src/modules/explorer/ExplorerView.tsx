@@ -4534,21 +4534,6 @@ export function ExplorerView({
                 </span>
               </button>
               <div className={styles.sidebarDivider} />
-              {explorerContextMenu.entry.isDirectory &&
-                explorerContextMenu.entry.path.startsWith('/srv/shares/') && (
-                  <button
-                    type="button"
-                    className={styles.contextMenuItem}
-                    onClick={() => {
-                      setExplorerContextMenu(null);
-                      onOpenModule?.('fileserver');
-                    }}
-                  >
-                    <span>
-                      {t('Share & Permissions (File Server)...', 'Compartilhar / Permissões (File Server)...')}
-                    </span>
-                  </button>
-                )}
               <button
                 type="button"
                 className={styles.contextMenuItem}
