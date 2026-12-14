@@ -6760,14 +6760,16 @@ def _update_dns_forwarders(raw_forwarders: list[object]) -> dict[str, object]:
         smbcontrol_bin = shutil.which("smbcontrol") or "/usr/bin/smbcontrol"
         reloaded = False
         if Path(smbcontrol_bin).is_file():
-            rc = subprocess.run(
-                [smbcontrol_bin, "all", "reload-config"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            reloaded = rc.returncode == 0
+            for target in ("all", "smbd"):
+                rc = subprocess.run(
+                    [smbcontrol_bin, target, "reload-config"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                if rc.returncode == 0:
+                    reloaded = True
         if not reloaded:
             subprocess.run(
                 ["systemctl", "reload-or-restart", "samba-ad-dc"],
@@ -7006,14 +7008,16 @@ def _transactional_smb_conf_update(mutator_fn) -> None:
         smbcontrol_bin = shutil.which("smbcontrol") or "/usr/bin/smbcontrol"
         reloaded = False
         if Path(smbcontrol_bin).is_file():
-            rc = subprocess.run(
-                [smbcontrol_bin, "all", "reload-config"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            reloaded = rc.returncode == 0
+            for target in ("all", "smbd"):
+                rc = subprocess.run(
+                    [smbcontrol_bin, target, "reload-config"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                if rc.returncode == 0:
+                    reloaded = True
         if not reloaded:
             subprocess.run(
                 ["systemctl", "reload-or-restart", "samba-ad-dc"],
@@ -7392,6 +7396,16 @@ def _update_smb_share(req: dict) -> dict[str, object]:
             return "\n".join(out_chunks).rstrip() + "\n"
 
         _transactional_smb_conf_update(_mutate)
+        smbcontrol_bin = shutil.which("smbcontrol") or "/usr/bin/smbcontrol"
+        if Path(smbcontrol_bin).is_file():
+            for target in ("smbd", "all"):
+                subprocess.run(
+                    [smbcontrol_bin, target, "close-share", name],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
         return {"ok": True, "name": name}
     except PermissionError as exc:
         return {"ok": False, "status_code": 403, "error": str(exc)}
@@ -7423,6 +7437,16 @@ def _delete_smb_share(raw_name: str) -> dict[str, object]:
             return "\n".join(out_chunks).rstrip() + "\n"
 
         _transactional_smb_conf_update(_mutate)
+        smbcontrol_bin = shutil.which("smbcontrol") or "/usr/bin/smbcontrol"
+        if Path(smbcontrol_bin).is_file():
+            for target in ("smbd", "all"):
+                subprocess.run(
+                    [smbcontrol_bin, target, "close-share", name],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
         return {"ok": True, "name": name}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -7612,6 +7636,16 @@ def _set_smb_share_permissions(req: dict) -> dict[str, object]:
             return "\n".join(out_chunks).rstrip() + "\n"
 
         _transactional_smb_conf_update(_mutate)
+        smbcontrol_bin = shutil.which("smbcontrol") or "/usr/bin/smbcontrol"
+        if Path(smbcontrol_bin).is_file():
+            for target in ("smbd", "all"):
+                subprocess.run(
+                    [smbcontrol_bin, target, "close-share", name],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
 
         # Aplica ACLs POSIX no sistema de arquivos se fornecido
         if isinstance(fs_entries, list) and share_path_holder:
