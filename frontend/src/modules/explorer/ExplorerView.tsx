@@ -84,6 +84,7 @@ import {
   type ExplorerEntry,
   type FileServerOverviewResponse,
   type LinuxDiskInfo,
+  type SmbShareInfo,
   type TransferJobStatus,
   type TrashEntry,
   type UserFolderKey,
@@ -1019,7 +1020,9 @@ type ExplorerContextMenuState =
   | { kind: 'entry'; x: number; y: number; entry: ExplorerEntry }
   | { kind: 'directory-empty'; x: number; y: number }
   | { kind: 'trash-entry'; x: number; y: number; entry: TrashEntry }
-  | { kind: 'trash-empty'; x: number; y: number };
+  | { kind: 'trash-empty'; x: number; y: number }
+  | { kind: 'fileserver-share'; x: number; y: number; share: SmbShareInfo }
+  | { kind: 'fileserver-empty'; x: number; y: number };
 
 export function ExplorerView({
   initialSection = 'this-pc',
@@ -4124,7 +4127,17 @@ export function ExplorerView({
           {section === 'fileserver' &&
             (viewMode === 'large-icons' ? (
               filteredShares.length > 0 ? (
-                <div className={styles.largeIconsGrid}>
+                <div
+                  className={styles.largeIconsGrid}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setExplorerContextMenu({
+                      kind: 'fileserver-empty',
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
+                  }}
+                >
                   {filteredShares.map((share) => {
                     const isSelected = selectedItemNames.includes(share.name);
                     return (
@@ -4146,6 +4159,19 @@ export function ExplorerView({
                             navigateToSection('directory', share.path);
                           }
                         }}
+                        onContextMenu={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          if (!selectedItemNames.includes(share.name)) {
+                            setSelectedItemNames([share.name]);
+                          }
+                          setExplorerContextMenu({
+                            kind: 'fileserver-share',
+                            x: event.clientX,
+                            y: event.clientY,
+                            share,
+                          });
+                        }}
                         title={`${share.name} (${share.path})`}
                       >
                         <Win11FolderIcon size={48} />
@@ -4160,13 +4186,33 @@ export function ExplorerView({
                     padding: '16px 8px',
                     color: '#6B7280',
                     fontSize: '12px',
+                    minHeight: '140px',
+                  }}
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    setExplorerContextMenu({
+                      kind: 'fileserver-empty',
+                      x: event.clientX,
+                      y: event.clientY,
+                    });
                   }}
                 >
                   {t('This folder is empty.', 'Esta pasta está vazia.')}
                 </div>
               )
             ) : (
-              <Table size="small" className={styles.detailsTable}>
+              <Table
+                size="small"
+                className={styles.detailsTable}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setExplorerContextMenu({
+                    kind: 'fileserver-empty',
+                    x: event.clientX,
+                    y: event.clientY,
+                  });
+                }}
+              >
                 <TableHeader>
                   <TableRow className={styles.detailsHeaderRow}>
                     <TableHeaderCell className={styles.detailsHeaderCell} style={{ width: '30%' }}>
@@ -4210,6 +4256,19 @@ export function ExplorerView({
                           if (share.path) {
                             navigateToSection('directory', share.path);
                           }
+                        }}
+                        onContextMenu={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          if (!selectedItemNames.includes(share.name)) {
+                            setSelectedItemNames([share.name]);
+                          }
+                          setExplorerContextMenu({
+                            kind: 'fileserver-share',
+                            x: event.clientX,
+                            y: event.clientY,
+                            share,
+                          });
                         }}
                       >
                         <TableCell className={styles.detailsCell}>
@@ -4531,6 +4590,172 @@ export function ExplorerView({
               >
                 <Delete20Regular />
                 <span>{t('Empty Recycle Bin', 'Esvaziar Lixeira')}</span>
+              </button>
+            </>
+          )}
+
+          {explorerContextMenu.kind === 'fileserver-share' && (
+            <>
+              <button
+                type="button"
+                className={`${styles.contextMenuItem} ${styles.contextMenuItemPrimary}`}
+                disabled={!explorerContextMenu.share.path}
+                onClick={() => {
+                  const targetPath = explorerContextMenu.share.path;
+                  setExplorerContextMenu(null);
+                  if (targetPath) {
+                    navigateToSection('directory', targetPath);
+                  }
+                }}
+              >
+                <span>{t('Open', 'Abrir')}</span>
+              </button>
+              {explorerContextMenu.share.path.startsWith('/srv/shares/') &&
+                !explorerContextMenu.share.protected && (
+                  <>
+                    <div className={styles.sidebarDivider} />
+                    <button
+                      type="button"
+                      className={styles.contextMenuItem}
+                      onClick={() => {
+                        const s = explorerContextMenu.share;
+                        setExplorerContextMenu(null);
+                        handleCutEntries([
+                          {
+                            name: s.name,
+                            path: s.path,
+                            isDirectory: true,
+                            sizeBytes: 0,
+                            modifiedAt: '',
+                            owner: 'root',
+                            group: 'opnadmin',
+                            permissions: 'drwxrwx---',
+                          },
+                        ]);
+                      }}
+                    >
+                      <span>{t('Cut', 'Recortar')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.contextMenuItem}
+                      onClick={() => {
+                        const s = explorerContextMenu.share;
+                        setExplorerContextMenu(null);
+                        handleCopyEntries([
+                          {
+                            name: s.name,
+                            path: s.path,
+                            isDirectory: true,
+                            sizeBytes: 0,
+                            modifiedAt: '',
+                            owner: 'root',
+                            group: 'opnadmin',
+                            permissions: 'drwxrwx---',
+                          },
+                        ]);
+                      }}
+                    >
+                      <span>{t('Copy', 'Copiar')}</span>
+                    </button>
+                    {clipboard && (
+                      <button
+                        type="button"
+                        className={styles.contextMenuItem}
+                        onClick={() => {
+                          const targetPath = explorerContextMenu.share.path;
+                          setExplorerContextMenu(null);
+                          void handlePaste(targetPath);
+                        }}
+                      >
+                        <span>{t('Paste into folder', 'Colar dentro da pasta')}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={styles.contextMenuItem}
+                      onClick={() => {
+                        const s = explorerContextMenu.share;
+                        setExplorerContextMenu(null);
+                        void handleMoveToTrash([
+                          {
+                            name: s.name,
+                            path: s.path,
+                            isDirectory: true,
+                            sizeBytes: 0,
+                            modifiedAt: '',
+                            owner: 'root',
+                            group: 'opnadmin',
+                            permissions: 'drwxrwx---',
+                          },
+                        ]);
+                      }}
+                    >
+                      <span>{t('Delete', 'Excluir')}</span>
+                    </button>
+                  </>
+                )}
+              <div className={styles.sidebarDivider} />
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  onOpenModule?.('fileserver');
+                }}
+              >
+                <span>{t('Share & Permissions (File Server)...', 'Compartilhamento e Permissões...')}</span>
+              </button>
+            </>
+          )}
+
+          {explorerContextMenu.kind === 'fileserver-empty' && (
+            <>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  void loadSectionData('fileserver');
+                }}
+              >
+                <ArrowClockwise20Regular />
+                <span>{t('Refresh', 'Atualizar')}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  navigateToSection('directory', '/srv/shares');
+                }}
+              >
+                <Win11FolderIcon size={18} />
+                <span>{t('Open /srv/shares folder', 'Abrir pasta raiz /srv/shares')}</span>
+              </button>
+              {clipboard && (
+                <button
+                  type="button"
+                  className={styles.contextMenuItem}
+                  onClick={() => {
+                    setExplorerContextMenu(null);
+                    void handlePaste('/srv/shares');
+                  }}
+                >
+                  <ClipboardPaste20Regular />
+                  <span>{t('Paste into /srv/shares', 'Colar em /srv/shares')}</span>
+                </button>
+              )}
+              <div className={styles.sidebarDivider} />
+              <button
+                type="button"
+                className={styles.contextMenuItem}
+                onClick={() => {
+                  setExplorerContextMenu(null);
+                  onOpenModule?.('fileserver');
+                }}
+              >
+                <span>{t('Manage Shares (File Server)...', 'Gerenciar Compartilhamentos...')}</span>
               </button>
             </>
           )}

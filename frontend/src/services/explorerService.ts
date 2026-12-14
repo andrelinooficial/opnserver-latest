@@ -63,6 +63,7 @@ export interface SmbShareInfo {
   comment: string;
   readOnly: boolean;
   allowedGroups: string[];
+  protected?: boolean;
 }
 
 export interface FileServerOverviewResponse {
