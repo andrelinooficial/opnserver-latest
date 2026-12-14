@@ -7146,7 +7146,7 @@ def _ensure_srv_shares_permissions(target_dir: Path | None = None) -> None:
         os.chown(_SMB_SHARES_ROOT, 0, opnadmin_gid)
     except KeyError:
         opnadmin_gid = None
-    os.chmod(_SMB_SHARES_ROOT, 0o2770)
+    os.chmod(_SMB_SHARES_ROOT, 0o2771)
 
     if target_dir is not None:
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -7558,6 +7558,8 @@ def _set_smb_share_permissions(req: dict) -> dict[str, object]:
                 elif access == "read":
                     valid_users.append(formatted)
                     read_list.append(formatted)
+                elif access == "none":
+                    continue
                 else:
                     raise ValueError(f"Nível de permissão SMB inválido: {access}")
 
@@ -7578,14 +7580,22 @@ def _set_smb_share_permissions(req: dict) -> dict[str, object]:
                     _validate_smb_share_path(existing_path)
                     share_path_holder.append(existing_path)
                     browseable = kv.get("browseable", "yes").lower() in {"yes", "true", "1"}
-                    read_only = kv.get("read only", "no").lower() in {"yes", "true", "1"}
+                    if write_list or admin_users:
+                        read_only = False
+                    elif isinstance(share_entries, list) and len(share_entries) > 0:
+                        read_only = True
+                    else:
+                        read_only = kv.get("read only", "no").lower() in {"yes", "true", "1"}
                     abe = kv.get("access based share enum", "yes").lower() in {"yes", "true", "1"}
+                    raw_max_conn = kv.get("max connections", "").strip()
+                    max_conn = int(raw_max_conn) if raw_max_conn.isdigit() else None
                     new_lines = _build_share_stanza_lines(
                         path_str=existing_path,
                         comment=kv.get("comment", ""),
                         browseable=browseable,
                         read_only=read_only,
                         abe=abe,
+                        max_connections=max_conn,
                         valid_users=valid_users or None,
                         read_list=read_list or None,
                         write_list=write_list or None,

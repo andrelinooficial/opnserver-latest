@@ -79,7 +79,7 @@ class DeleteSharePayload(BaseModel):
 class SharePermissionEntry(BaseModel):
     principal: str = Field(..., min_length=1, max_length=128)
     isGroup: bool = False
-    access: Literal["full", "change", "read", "deny"] = "read"
+    access: Literal["full", "change", "read", "deny", "none"] = "read"
 
 
 class FilesystemAclEntry(BaseModel):

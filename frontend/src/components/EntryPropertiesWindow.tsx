@@ -476,8 +476,21 @@ export function EntryPropertiesWindow({
   const [permissionsModalOpen, setPermissionsModalOpen] = useState(false);
   const [principalPickerOpen, setPrincipalPickerOpen] = useState(false);
   const [adPrincipals, setAdPrincipals] = useState<AdPrincipalItem[]>([]);
-  const [selectedPrincipalToAdd, setSelectedPrincipalToAdd] = useState('');
   const [pickerContext, setPickerContext] = useState<'share' | 'acl'>('share');
+  const [pickerObjectTypes, setPickerObjectTypes] = useState({
+    users: true,
+    groups: true,
+    builtin: true,
+  });
+  const [pickerTypesOpen, setPickerTypesOpen] = useState(false);
+  const [pickerExamplesOpen, setPickerExamplesOpen] = useState(false);
+  const [pickerAdvancedOpen, setPickerAdvancedOpen] = useState(false);
+  const [pickerQuery, setPickerQuery] = useState('');
+  const [pickerMatches, setPickerMatches] = useState<
+    Array<{ principal: string; displayLabel: string; typeLabel: string; isGroup: boolean }>
+  >([]);
+  const [pickerSelectedPrincipals, setPickerSelectedPrincipals] = useState<string[]>([]);
+  const [pickerError, setPickerError] = useState<string | null>(null);
   const [shareSaving, setShareSaving] = useState(false);
   const [shareMsg, setShareMsg] = useState<string | null>(null);
   const [pathAcls, setPathAcls] = useState<FilesystemAclEntry[]>([]);
@@ -633,7 +646,6 @@ export function EntryPropertiesWindow({
     setShareCommentInput(matchedShare?.comment ?? '');
     setShareReadOnly(matchedShare?.readOnly ?? false);
     setShareAbe(matchedShare?.abe ?? true);
-    setSelectedPrincipalToAdd('');
 
     const [principalsRes, permsRes] = await Promise.allSettled([
       fetchAdPrincipals(),
@@ -649,6 +661,236 @@ export function EntryPropertiesWindow({
       setSharePerms([{ principal: 'Todos', isGroup: true, access: 'read' }]);
       setSelectedSharePermIdx(0);
     }
+  };
+
+  const adDomainLabel = (() => {
+    for (const p of adPrincipals) {
+      const dcParts = p.dn
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => /^DC=/i.test(part))
+        .map((part) => part.replace(/^DC=/i, ''));
+      if (dcParts.length > 0) {
+        return dcParts.join('.');
+      }
+    }
+    return 'opnserver.local';
+  })();
+
+  const pickerObjectTypeSummary = (() => {
+    const parts: string[] = [];
+    if (pickerObjectTypes.users) parts.push(t('Users', 'Usuários'));
+    if (pickerObjectTypes.groups) parts.push(t('Groups', 'Grupos'));
+    if (pickerObjectTypes.builtin) {
+      parts.push(t('Built-in security principals', 'Entidades de segurança interna'));
+    }
+    if (parts.length === 0) return t('None selected', 'Nenhum selecionado');
+    if (parts.length === 1) return parts[0];
+    return `${parts.slice(0, -1).join(', ')} ${t('or', 'ou')} ${parts[parts.length - 1]}`;
+  })();
+
+  const getPickerCandidates = () => {
+    const list: Array<{
+      principal: string;
+      displayLabel: string;
+      searchText: string;
+      typeLabel: string;
+      isGroup: boolean;
+    }> = [];
+
+    if (pickerObjectTypes.builtin) {
+      list.push({
+        principal: 'Todos',
+        displayLabel: `Todos - ${t('Built-in group', 'Grupo padrão')}`,
+        searchText: 'todos everyone built-in grupo padrao',
+        typeLabel: t('Built-in security principal', 'Entidade de segurança interna'),
+        isGroup: true,
+      });
+    }
+
+    for (const p of adPrincipals) {
+      const isUser = p.type === 'Usuário';
+      const isGroup = p.type === 'Grupo de Segurança';
+      if (isUser && !pickerObjectTypes.users) continue;
+      if (isGroup && !pickerObjectTypes.groups) continue;
+      if (!isUser && !isGroup) continue;
+
+      const account = p.samAccountName || p.name;
+      const displayLabel =
+        p.name && account && p.name.toLowerCase() !== account.toLowerCase()
+          ? `${p.name} - ${account}`
+          : account;
+
+      list.push({
+        principal: account,
+        displayLabel,
+        searchText: `${p.name} ${account} ${p.description ?? ''}`.toLowerCase(),
+        typeLabel: isGroup ? t('Group', 'Grupo') : t('User', 'Usuário'),
+        isGroup,
+      });
+    }
+    return list;
+  };
+
+  const openPrincipalPicker = (context: 'share' | 'acl') => {
+    setPickerContext(context);
+    setPickerQuery('');
+    setPickerMatches([]);
+    setPickerSelectedPrincipals([]);
+    setPickerError(null);
+    setPickerTypesOpen(false);
+    setPickerExamplesOpen(false);
+    setPickerAdvancedOpen(false);
+    setPrincipalPickerOpen(true);
+
+    if (adPrincipals.length === 0) {
+      void fetchAdPrincipals()
+        .then((res) => {
+          setAdPrincipals(res.filter((p) => p.type !== 'Computador'));
+        })
+        .catch(() => {
+          // ignore if AD principals fail to preload
+        });
+    }
+  };
+
+  const handleVerifyObjectNames = () => {
+    const tokens = pickerQuery
+      .split(/[;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    if (tokens.length === 0) {
+      setPickerError(t('Enter at least one name to verify.', 'Digite ao menos um nome para verificar.'));
+      setPickerMatches([]);
+      return;
+    }
+
+    const candidates = getPickerCandidates();
+    const matchedList: Array<{
+      principal: string;
+      displayLabel: string;
+      typeLabel: string;
+      isGroup: boolean;
+    }> = [];
+    const seen = new Set<string>();
+    const unresolved: string[] = [];
+    const autoResolvedTexts: string[] = [];
+    const autoSelected: string[] = [];
+
+    for (const token of tokens) {
+      const q = token.toLowerCase();
+      const exact = candidates.filter(
+        (c) => c.principal.toLowerCase() === q || c.displayLabel.toLowerCase() === q
+      );
+      const hits =
+        exact.length > 0
+          ? exact
+          : candidates.filter((c) => c.searchText.includes(q));
+
+      if (hits.length === 0) {
+        unresolved.push(token);
+      } else if (hits.length === 1) {
+        const hit = hits[0];
+        autoResolvedTexts.push(hit.displayLabel);
+        autoSelected.push(hit.principal);
+      } else {
+        autoResolvedTexts.push(token);
+        for (const hit of hits) {
+          if (!seen.has(hit.principal.toLowerCase())) {
+            seen.add(hit.principal.toLowerCase());
+            matchedList.push({
+              principal: hit.principal,
+              displayLabel: hit.displayLabel,
+              typeLabel: hit.typeLabel,
+              isGroup: hit.isGroup,
+            });
+          }
+        }
+      }
+    }
+
+    setPickerMatches(matchedList);
+    if (autoSelected.length > 0) {
+      setPickerSelectedPrincipals(Array.from(new Set(autoSelected)));
+    }
+    if (autoResolvedTexts.length > 0 && unresolved.length === 0) {
+      setPickerQuery(autoResolvedTexts.join('; '));
+    }
+    if (unresolved.length > 0) {
+      setPickerError(
+        t(
+          `Name not found: "${unresolved.join('", "')}". Check spelling or try part of the name.`,
+          `Nome não encontrado: "${unresolved.join('", "')}". Verifique a ortografia ou tente parte do nome.`
+        )
+      );
+    } else {
+      setPickerError(null);
+    }
+  };
+
+  const handleConfirmPrincipalPicker = () => {
+    const candidates = getPickerCandidates();
+    let targets = pickerSelectedPrincipals;
+
+    if (targets.length === 0 && pickerMatches.length === 1) {
+      targets = [pickerMatches[0].principal];
+    }
+
+    if (targets.length === 0 && pickerQuery.trim()) {
+      const q = pickerQuery.trim().toLowerCase();
+      const exact = candidates.find(
+        (c) => c.principal.toLowerCase() === q || c.displayLabel.toLowerCase() === q
+      );
+      if (exact) {
+        targets = [exact.principal];
+      }
+    }
+
+    if (targets.length === 0) return;
+
+    for (const principalName of targets) {
+      const found = candidates.find(
+        (c) => c.principal.toLowerCase() === principalName.toLowerCase()
+      );
+      const isGroup = found ? found.isGroup : principalName === 'Todos';
+
+      if (pickerContext === 'acl') {
+        setDraftAcls((prev) => {
+          if (prev.some((x) => x.principal.toLowerCase() === principalName.toLowerCase())) {
+            return prev;
+          }
+          const next: FilesystemAclEntry[] = [
+            ...prev,
+            {
+              principal: principalName,
+              isGroup,
+              perms: 'r-x',
+            },
+          ];
+          setSelectedDraftAclIdx(next.length - 1);
+          return next;
+        });
+      } else {
+        setSharePerms((prev) => {
+          if (prev.some((x) => x.principal.toLowerCase() === principalName.toLowerCase())) {
+            return prev;
+          }
+          const next: SharePermissionEntry[] = [
+            ...prev,
+            {
+              principal: principalName,
+              isGroup,
+              access: 'read',
+            },
+          ];
+          setSelectedSharePermIdx(next.length - 1);
+          return next;
+        });
+      }
+    }
+
+    setPrincipalPickerOpen(false);
   };
 
   const handleSaveShareModal = async () => {
@@ -695,10 +937,11 @@ export function EntryPropertiesWindow({
         });
       }
 
+      const effectivePerms = sharePerms.filter((p) => p.access !== 'none');
       await saveSharePermissions({
         name: finalName,
-        sharePermissions: sharePerms,
-        filesystemAcls: sharePerms
+        sharePermissions: effectivePerms,
+        filesystemAcls: effectivePerms
           .filter((p) => p.access !== 'deny')
           .map((p) => ({
             principal: p.principal,
@@ -1485,10 +1728,7 @@ export function EntryPropertiesWindow({
                 <button
                   type="button"
                   className={styles.winBtn}
-                  onClick={() => {
-                    setPickerContext('share');
-                    setPrincipalPickerOpen(true);
-                  }}
+                  onClick={() => openPrincipalPicker('share')}
                 >
                   {t('Add...', 'Adicionar...')}
                 </button>
@@ -1547,7 +1787,7 @@ export function EntryPropertiesWindow({
                               type="checkbox"
                               disabled={!activePerm}
                               checked={Boolean(activePerm && access === 'full')}
-                              onChange={() => setAccess('full')}
+                              onChange={() => setAccess(access === 'full' ? 'change' : 'full')}
                             />
                           </td>
                           <td className={styles.permTd} style={{ textAlign: 'center' }}>
@@ -1555,7 +1795,7 @@ export function EntryPropertiesWindow({
                               type="checkbox"
                               disabled={!activePerm}
                               checked={Boolean(activePerm && access === 'deny')}
-                              onChange={() => setAccess('deny')}
+                              onChange={() => setAccess(access === 'deny' ? 'none' : 'deny')}
                             />
                           </td>
                         </tr>
@@ -1566,7 +1806,9 @@ export function EntryPropertiesWindow({
                               type="checkbox"
                               disabled={!activePerm}
                               checked={Boolean(activePerm && (access === 'full' || access === 'change'))}
-                              onChange={() => setAccess('change')}
+                              onChange={() =>
+                                setAccess(access === 'full' || access === 'change' ? 'read' : 'change')
+                              }
                             />
                           </td>
                           <td className={styles.permTd} style={{ textAlign: 'center' }}>
@@ -1574,7 +1816,7 @@ export function EntryPropertiesWindow({
                               type="checkbox"
                               disabled={!activePerm}
                               checked={Boolean(activePerm && access === 'deny')}
-                              onChange={() => setAccess('deny')}
+                              onChange={() => setAccess(access === 'deny' ? 'none' : 'deny')}
                             />
                           </td>
                         </tr>
@@ -1588,7 +1830,13 @@ export function EntryPropertiesWindow({
                                 activePerm &&
                                   (access === 'full' || access === 'change' || access === 'read')
                               )}
-                              onChange={() => setAccess('read')}
+                              onChange={() =>
+                                setAccess(
+                                  access === 'full' || access === 'change' || access === 'read'
+                                    ? 'none'
+                                    : 'read'
+                                )
+                              }
                             />
                           </td>
                           <td className={styles.permTd} style={{ textAlign: 'center' }}>
@@ -1596,7 +1844,7 @@ export function EntryPropertiesWindow({
                               type="checkbox"
                               disabled={!activePerm}
                               checked={Boolean(activePerm && access === 'deny')}
-                              onChange={() => setAccess('deny')}
+                              onChange={() => setAccess(access === 'deny' ? 'none' : 'deny')}
                             />
                           </td>
                         </tr>
@@ -1637,14 +1885,17 @@ export function EntryPropertiesWindow({
 
       <DraggableSubWindow
         open={principalPickerOpen}
-        width="min(360px, calc(100vw - 24px))"
+        width="min(460px, calc(100vw - 24px))"
         zIndex={1010}
         onClose={() => setPrincipalPickerOpen(false)}
       >
             <div className={styles.titleBar} data-mmc-titlebar="true">
               <div className={styles.titleLeft}>
                 <span className={styles.titleText}>
-                  {t('Select Users or Groups', 'Selecionar Usuários ou Grupos')}
+                  {t(
+                    'Select Users, Computers, Service Accounts, or Groups',
+                    'Selecionar Usuários, Computadores, Contas de Serviço ou Grupos'
+                  )}
                 </span>
               </div>
               <Button
@@ -1655,81 +1906,386 @@ export function EntryPropertiesWindow({
                 onClick={() => setPrincipalPickerOpen(false)}
               />
             </div>
-            <div style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-              <select
-                className={styles.subSelect}
-                value={selectedPrincipalToAdd}
-                onChange={(e) => setSelectedPrincipalToAdd(e.target.value)}
-              >
-                <option value="">
-                  {t('Select AD user or group...', 'Selecionar usuário ou grupo do AD...')}
-                </option>
-                <option value="Todos">Todos (Grupo padrão)</option>
-                {adPrincipals.map((p) => (
-                  <option key={p.dn} value={p.samAccountName || p.name}>
-                    {p.samAccountName || p.name} ({p.type})
-                  </option>
-                ))}
-              </select>
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
-                <button
-                  type="button"
-                  className={styles.winBtn}
-                  disabled={!selectedPrincipalToAdd}
-                  onClick={() => {
-                    const isTodos = selectedPrincipalToAdd === 'Todos';
-                    const found = adPrincipals.find(
-                      (p) => (p.samAccountName || p.name) === selectedPrincipalToAdd
-                    );
-                    const nameVal = isTodos ? 'Todos' : found?.samAccountName || found?.name || '';
-                    if (nameVal) {
-                      if (pickerContext === 'acl') {
-                        if (!draftAcls.some((x) => x.principal.toLowerCase() === nameVal.toLowerCase())) {
-                          setDraftAcls((prev) => {
-                            const next: FilesystemAclEntry[] = [
-                              ...prev,
-                              {
-                                principal: nameVal,
-                                isGroup: isTodos || found?.type === 'Grupo de Segurança',
-                                perms: 'r-x',
-                              },
-                            ];
-                            setSelectedDraftAclIdx(next.length - 1);
-                            return next;
-                          });
-                        }
-                      } else if (
-                        !sharePerms.some((x) => x.principal.toLowerCase() === nameVal.toLowerCase())
-                      ) {
-                        setSharePerms((prev) => {
-                          const next: SharePermissionEntry[] = [
-                            ...prev,
-                            {
-                              principal: nameVal,
-                              isGroup: isTodos || found?.type === 'Grupo de Segurança',
-                              access: 'read',
-                            },
-                          ];
-                          setSelectedSharePermIdx(next.length - 1);
-                          return next;
-                        });
+
+            <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label style={{ color: '#111827' }}>
+                  {t('Select this object type:', 'Selecionar este tipo de objeto:')}
+                </label>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    readOnly
+                    className={styles.subInput}
+                    style={{ flex: 1, backgroundColor: '#ffffff', color: '#111827' }}
+                    value={pickerObjectTypeSummary}
+                  />
+                  <button
+                    type="button"
+                    className={styles.winBtn}
+                    style={{ minWidth: '106px', whiteSpace: 'nowrap' }}
+                    onClick={() => setPickerTypesOpen((prev) => !prev)}
+                  >
+                    {t('Object Types...', 'Tipos de objeto...')}
+                  </button>
+                </div>
+                {pickerTypesOpen && (
+                  <div
+                    style={{
+                      marginTop: '4px',
+                      padding: '8px 10px',
+                      backgroundColor: '#ffffff',
+                      border: '1px solid #a0a0a0',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: '12px',
+                    }}
+                  >
+                    <Checkbox
+                      checked={pickerObjectTypes.users}
+                      onChange={(_, d) =>
+                        setPickerObjectTypes((prev) => ({ ...prev, users: Boolean(d.checked) }))
                       }
-                    }
-                    setSelectedPrincipalToAdd('');
-                    setPrincipalPickerOpen(false);
+                      label={t('Users', 'Usuários')}
+                    />
+                    <Checkbox
+                      checked={pickerObjectTypes.groups}
+                      onChange={(_, d) =>
+                        setPickerObjectTypes((prev) => ({ ...prev, groups: Boolean(d.checked) }))
+                      }
+                      label={t('Groups', 'Grupos')}
+                    />
+                    <Checkbox
+                      checked={pickerObjectTypes.builtin}
+                      onChange={(_, d) =>
+                        setPickerObjectTypes((prev) => ({ ...prev, builtin: Boolean(d.checked) }))
+                      }
+                      label={t('Built-in security principals', 'Entidades de segurança interna')}
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label style={{ color: '#111827' }}>
+                  {t('From this location:', 'Deste local:')}
+                </label>
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    readOnly
+                    className={styles.subInput}
+                    style={{ flex: 1, backgroundColor: '#ffffff', color: '#111827' }}
+                    value={adDomainLabel}
+                  />
+                  <button
+                    type="button"
+                    className={styles.winBtn}
+                    style={{ minWidth: '106px', whiteSpace: 'nowrap' }}
+                    onClick={() => setPickerError(null)}
+                  >
+                    {t('Locations...', 'Locais...')}
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label style={{ color: '#111827' }}>
+                  {t(
+                    'Enter the object names to select (',
+                    'Digite os nomes de objeto a serem selecionados ('
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setPickerExamplesOpen((prev) => !prev)}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      padding: 0,
+                      color: '#0066cc',
+                      textDecoration: 'underline',
+                      cursor: 'pointer',
+                      fontSize: 'inherit',
+                      fontFamily: 'inherit',
+                    }}
+                  >
+                    {t('examples', 'exemplos')}
+                  </button>
+                  ):
+                </label>
+
+                {pickerExamplesOpen && (
+                  <div
+                    style={{
+                      padding: '6px 8px',
+                      backgroundColor: '#eff6ff',
+                      border: '1px solid #bfdbfe',
+                      color: '#1e3a8a',
+                      fontSize: '11.5px',
+                    }}
+                  >
+                    {t(
+                      'Examples: andre.lima; André Lima; Domain Users; Todos (separate multiple names with ";")',
+                      'Exemplos: andre.lima; André Lima; Domain Users; Todos (separe vários nomes com ";")'
+                    )}
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
+                  <textarea
+                    rows={3}
+                    spellCheck={false}
+                    value={pickerQuery}
+                    onChange={(e) => {
+                      setPickerQuery(e.target.value);
+                      if (pickerSelectedPrincipals.length > 0) {
+                        setPickerSelectedPrincipals([]);
+                      }
+                      if (pickerError) setPickerError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleVerifyObjectNames();
+                      }
+                    }}
+                    style={{
+                      flex: 1,
+                      padding: '5px 7px',
+                      border: '1px solid #7a7a7a',
+                      backgroundColor: '#ffffff',
+                      color: '#111827',
+                      fontSize: '12px',
+                      fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+                      textDecoration:
+                        pickerSelectedPrincipals.length > 0 && pickerMatches.length === 0
+                          ? 'underline'
+                          : 'none',
+                      resize: 'vertical',
+                      minHeight: '62px',
+                      boxSizing: 'border-box',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className={styles.winBtn}
+                    disabled={!pickerQuery.trim()}
+                    style={{
+                      minWidth: '106px',
+                      whiteSpace: 'nowrap',
+                      color: pickerQuery.trim() ? '#111827' : '#6b7280',
+                    }}
+                    onClick={handleVerifyObjectNames}
+                  >
+                    {t('Check Names', 'Verificar nomes')}
+                  </button>
+                </div>
+              </div>
+
+              {pickerError && (
+                <div
+                  style={{
+                    color: '#b91c1c',
+                    backgroundColor: '#fee2e2',
+                    border: '1px solid #fecaca',
+                    padding: '6px 8px',
+                    fontSize: '11.5px',
                   }}
                 >
-                  OK
-                </button>
+                  {pickerError}
+                </div>
+              )}
+
+              {pickerAdvancedOpen && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <div
+                    className={styles.permBox}
+                    style={{ maxHeight: '132px', minHeight: '72px', overflowY: 'auto' }}
+                  >
+                    {getPickerCandidates()
+                      .filter((c) => {
+                        const q = pickerQuery.trim().toLowerCase();
+                        return !q || c.searchText.includes(q);
+                      })
+                      .map((item) => {
+                        const isChecked = pickerSelectedPrincipals.some(
+                          (s) => s.toLowerCase() === item.principal.toLowerCase()
+                        );
+                        return (
+                          <button
+                            key={item.principal}
+                            type="button"
+                            className={`${styles.securityRow} ${
+                              isChecked ? styles.securityRowActive : ''
+                            }`}
+                            onClick={() => {
+                              setPickerSelectedPrincipals((prev) => {
+                                const next = isChecked
+                                  ? prev.filter(
+                                      (s) => s.toLowerCase() !== item.principal.toLowerCase()
+                                    )
+                                  : [...prev, item.principal];
+                                const labels = next
+                                  .map(
+                                    (p) =>
+                                      getPickerCandidates().find(
+                                        (c) => c.principal.toLowerCase() === p.toLowerCase()
+                                      )?.displayLabel ?? p
+                                  )
+                                  .join('; ');
+                                setPickerQuery(labels);
+                                return next;
+                              });
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              readOnly
+                              checked={isChecked}
+                              style={{ margin: 0, pointerEvents: 'none' }}
+                            />
+                            {item.isGroup ? <People16Regular /> : <Person16Regular />}
+                            <span style={{ flex: 1, textAlign: 'left' }}>{item.displayLabel}</span>
+                            <span style={{ fontSize: '11px', color: '#6b7280' }}>
+                              {item.typeLabel}
+                            </span>
+                          </button>
+                        );
+                      })}
+                  </div>
+                </div>
+              )}
+
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginTop: '2px',
+                }}
+              >
                 <button
                   type="button"
                   className={styles.winBtn}
-                  onClick={() => setPrincipalPickerOpen(false)}
+                  onClick={() => {
+                    setPickerMatches([]);
+                    setPickerError(null);
+                    setPickerAdvancedOpen((prev) => !prev);
+                  }}
                 >
-                  {t('Cancel', 'Cancelar')}
+                  {t('Advanced...', 'Avançado...')}
                 </button>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    className={styles.winBtn}
+                    disabled={
+                      pickerSelectedPrincipals.length === 0 &&
+                      !(pickerMatches.length === 1)
+                    }
+                    onClick={handleConfirmPrincipalPicker}
+                  >
+                    OK
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.winBtn}
+                    onClick={() => setPrincipalPickerOpen(false)}
+                  >
+                    {t('Cancel', 'Cancelar')}
+                  </button>
+                </div>
               </div>
             </div>
+      </DraggableSubWindow>
+
+      <DraggableSubWindow
+        open={principalPickerOpen && pickerMatches.length > 1}
+        width="min(390px, calc(100vw - 24px))"
+        zIndex={1020}
+        onClose={() => setPickerMatches([])}
+      >
+        <div className={styles.titleBar} data-mmc-titlebar="true">
+          <div className={styles.titleLeft}>
+            <span className={styles.titleText}>
+              {t('Multiple Names Found', 'Vários Nomes Encontrados')}
+            </span>
+          </div>
+          <Button
+            appearance="subtle"
+            size="small"
+            icon={<Dismiss16Regular />}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => setPickerMatches([])}
+          />
+        </div>
+        <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <span style={{ color: '#111827' }}>
+            {t('Select the matching object:', 'Selecione o objeto correspondente:')}
+          </span>
+          <div className={styles.permBox} style={{ maxHeight: '150px', overflowY: 'auto' }}>
+            {pickerMatches.map((item) => {
+              const isChecked = pickerSelectedPrincipals.some(
+                (s) => s.toLowerCase() === item.principal.toLowerCase()
+              );
+              return (
+                <button
+                  key={item.principal}
+                  type="button"
+                  className={`${styles.securityRow} ${
+                    isChecked ? styles.securityRowActive : ''
+                  }`}
+                  onClick={() => {
+                    setPickerSelectedPrincipals((prev) =>
+                      isChecked
+                        ? prev.filter((s) => s.toLowerCase() !== item.principal.toLowerCase())
+                        : [...prev, item.principal]
+                    );
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    readOnly
+                    checked={isChecked}
+                    style={{ margin: 0, pointerEvents: 'none' }}
+                  />
+                  {item.isGroup ? <People16Regular /> : <Person16Regular />}
+                  <span style={{ flex: 1, textAlign: 'left' }}>{item.displayLabel}</span>
+                  <span style={{ fontSize: '11px', color: '#6b7280' }}>{item.typeLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+            <button
+              type="button"
+              className={styles.winBtn}
+              disabled={pickerSelectedPrincipals.length === 0}
+              onClick={() => {
+                const labels = pickerSelectedPrincipals
+                  .map(
+                    (p) =>
+                      pickerMatches.find((m) => m.principal.toLowerCase() === p.toLowerCase())
+                        ?.displayLabel ?? p
+                  )
+                  .join('; ');
+                if (labels) {
+                  setPickerQuery(labels);
+                }
+                setPickerMatches([]);
+              }}
+            >
+              OK
+            </button>
+            <button
+              type="button"
+              className={styles.winBtn}
+              onClick={() => setPickerMatches([])}
+            >
+              {t('Cancel', 'Cancelar')}
+            </button>
+          </div>
+        </div>
       </DraggableSubWindow>
 
       <DraggableSubWindow
@@ -1808,10 +2364,7 @@ export function EntryPropertiesWindow({
             <button
               type="button"
               className={styles.winBtn}
-              onClick={() => {
-                setPickerContext('acl');
-                setPrincipalPickerOpen(true);
-              }}
+              onClick={() => openPrincipalPicker('acl')}
             >
               {t('Add...', 'Adicionar...')}
             </button>
