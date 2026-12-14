@@ -1,13 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   Checkbox,
-  Dialog,
-  DialogActions,
-  DialogBody,
-  DialogContent,
-  DialogSurface,
-  DialogTitle,
   Divider,
   Dropdown,
   Input,
@@ -78,18 +72,6 @@ interface ContextMenuState {
   target: 'zone-or-list' | 'folder' | 'server';
   folderKind?: DnsZoneKind;
 }
-
-const SAMBA_RECORD_TYPES: Array<{
-  type: DnsMutableRecordType;
-  label: string;
-  description: string;
-}> = [
-  { type: 'A', label: 'Host (A)', description: 'Mapeia nome para endereço IPv4' },
-  { type: 'CNAME', label: 'Alias (CNAME)', description: 'Apelido para outro nome FQDN' },
-  { type: 'PTR', label: 'Pointer (PTR)', description: 'Resolução reversa IPv4 para nome' },
-  { type: 'MX', label: 'Mail Exchanger (MX)', description: 'Servidor de correio do domínio' },
-  { type: 'TXT', label: 'Texto (TXT)', description: 'SPF, DKIM, verificação ou metadados' },
-];
 
 const MUTABLE_RECORD_TYPES = new Set<string>(['A', 'CNAME', 'PTR', 'MX', 'TXT']);
 
@@ -251,11 +233,12 @@ const useStyles = makeStyles({
   },
   tableWrap: {
     flex: 1,
-    overflowY: 'auto',
+    overflow: 'auto',
     backgroundColor: '#FFFFFF',
   },
   mmcTable: {
-    width: '100%',
+    minWidth: '100%',
+    width: 'max-content',
     borderCollapse: 'collapse',
     fontSize: '12px',
     color: '#111827',
@@ -266,7 +249,7 @@ const useStyles = makeStyles({
     fontWeight: 400,
     fontSize: '12px',
     color: '#4B5563',
-    padding: '4px 8px',
+    padding: '4px 10px 4px 8px',
     borderBottom: '1px solid #E5E7EB',
     borderRight: '1px solid #E5E7EB',
     backgroundColor: '#FFFFFF',
@@ -274,6 +257,22 @@ const useStyles = makeStyles({
     position: 'sticky',
     top: 0,
     zIndex: 1,
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  colResizer: {
+    position: 'absolute',
+    top: 0,
+    right: '-3px',
+    bottom: 0,
+    width: '6px',
+    cursor: 'col-resize',
+    zIndex: 2,
+    touchAction: 'none',
+    ':hover': {
+      backgroundColor: 'rgba(0, 120, 212, 0.28)',
+    },
   },
   mmcTr: {
     height: '22px',
@@ -352,7 +351,241 @@ const useStyles = makeStyles({
     gap: '4px',
     marginBottom: '10px',
   },
+  mmcWinTitleBar: {
+    height: '30px',
+    backgroundColor: '#FFFFFF',
+    borderBottom: '1px solid #E5E7EB',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: '0 6px 0 12px',
+    cursor: 'move',
+    userSelect: 'none',
+  },
+  mmcWinTitleText: {
+    fontSize: '12.5px',
+    color: '#111827',
+    fontWeight: 400,
+  },
+  mmcWinCloseBtn: {
+    width: '26px',
+    height: '24px',
+    border: 'none',
+    backgroundColor: 'transparent',
+    color: '#374151',
+    fontSize: '15px',
+    lineHeight: '24px',
+    cursor: 'pointer',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    ':hover': {
+      backgroundColor: '#E81123',
+      color: '#FFFFFF',
+    },
+  },
+  mmcWinBody: {
+    padding: '12px 14px 14px',
+    backgroundColor: '#F0F0F0',
+    color: '#111827',
+    fontSize: '12px',
+  },
+  mmcWinLabel: {
+    display: 'block',
+    fontSize: '12px',
+    color: '#111827',
+    marginBottom: '4px',
+  },
+  mmcWinInput: {
+    width: '100%',
+    height: '24px',
+    padding: '2px 6px',
+    borderRadius: 0,
+    border: '1px solid #7A7A7A',
+    backgroundColor: '#FFFFFF',
+    color: '#111827',
+    fontSize: '12px',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    boxSizing: 'border-box',
+    outline: 'none',
+    ':focus': {
+      border: '1px solid #0078D7',
+    },
+    ':disabled': {
+      backgroundColor: '#F0F0F0',
+      color: '#4B5563',
+      border: '1px solid #B5B5B5',
+    },
+  },
+  mmcWinReadonlyInput: {
+    width: '100%',
+    height: '24px',
+    padding: '2px 6px',
+    borderRadius: 0,
+    border: '1px solid #B5B5B5',
+    backgroundColor: '#F0F0F0',
+    color: '#111827',
+    fontSize: '12px',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    boxSizing: 'border-box',
+    outline: 'none',
+  },
+  mmcWinFooter: {
+    display: 'flex',
+    justifyContent: 'flex-end',
+    gap: '8px',
+    marginTop: '14px',
+  },
+  mmcWinBtn: {
+    minWidth: '88px',
+    height: '24px',
+    padding: '0 12px',
+    borderRadius: 0,
+    border: '1px solid #ADADAD',
+    backgroundColor: '#E1E1E1',
+    color: '#111827',
+    fontSize: '12px',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: '#E5F1FB',
+      border: '1px solid #0078D7',
+    },
+    ':disabled': {
+      color: '#838383',
+      backgroundColor: '#CCCCCC',
+      border: '1px solid #BFBFBF',
+      cursor: 'default',
+    },
+  },
 });
+
+function DraggableMmcWindow({
+  open,
+  width,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  width: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const [offset, setOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const windowRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setOffset({ x: 0, y: 0 });
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    }
+    function handleOutsidePointerDown(event: PointerEvent) {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (windowRef.current && windowRef.current.contains(target)) {
+        return;
+      }
+      if (
+        target.closest('[role="listbox"]') ||
+        target.closest('.fui-Listbox') ||
+        target.closest('.fui-PopoverSurface')
+      ) {
+        return;
+      }
+      onClose();
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('pointerdown', handleOutsidePointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('pointerdown', handleOutsidePointerDown, true);
+    };
+  }, [onClose, open]);
+
+  useEffect(() => {
+    function handlePointerMove(event: PointerEvent) {
+      const drag = dragRef.current;
+      if (!drag) return;
+      setOffset({
+        x: drag.origX + (event.clientX - drag.startX),
+        y: drag.origY + (event.clientY - drag.startY),
+      });
+    }
+    function handlePointerUp() {
+      dragRef.current = null;
+    }
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+    };
+  }, []);
+
+  if (!open) return null;
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        pointerEvents: 'none',
+        zIndex: 3000,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      <div
+        ref={windowRef}
+        role="dialog"
+        aria-modal="false"
+        onClick={(event) => event.stopPropagation()}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          const target = event.target as HTMLElement | null;
+          if (!target || target.closest('button')) return;
+          if (!target.closest('[data-mmc-titlebar="true"]')) return;
+          dragRef.current = {
+            startX: event.clientX,
+            startY: event.clientY,
+            origX: offset.x,
+            origY: offset.y,
+          };
+        }}
+        style={{
+          pointerEvents: 'auto',
+          width,
+          maxWidth: '94vw',
+          borderRadius: 0,
+          border: '1px solid #9CA3AF',
+          backgroundColor: '#F0F0F0',
+          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.24)',
+          overflow: 'hidden',
+          transform: `translate(${offset.x}px, ${offset.y}px)`,
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
 
 function DnsMmcRootIcon() {
   return (
@@ -437,7 +670,21 @@ export function DnsManagerView() {
     startWidth: number;
   } | null>(null);
 
+  const [recordColWidths, setRecordColWidths] = useState<[number, number, number, number, number]>([
+    240, 145, 250, 80, 140,
+  ]);
+  const [zoneColWidths, setZoneColWidths] = useState<[number, number, number]>([260, 290, 140]);
+  const [rootColWidths, setRootColWidths] = useState<[number, number, number]>([200, 240, 280]);
+  const [serverColWidths, setServerColWidths] = useState<[number, number]>([260, 260]);
+  const [resizingCol, setResizingCol] = useState<{
+    table: 'records' | 'zones' | 'root' | 'server';
+    index: number;
+    startX: number;
+    startWidth: number;
+  } | null>(null);
+
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Create / Edit Record Dialog state
   const [recordDialogOpen, setRecordDialogOpen] = useState(false);
@@ -544,16 +791,25 @@ export function DnsManagerView() {
     if (!contextMenu) {
       return;
     }
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (contextMenuRef.current && target && contextMenuRef.current.contains(target)) {
+        return;
+      }
+      setContextMenu(null);
+    };
     const close = () => setContextMenu(null);
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setContextMenu(null);
       }
     };
-    window.addEventListener('click', close);
+    window.addEventListener('pointerdown', handlePointerDown, true);
+    window.addEventListener('blur', close);
     window.addEventListener('keydown', onKey);
     return () => {
-      window.removeEventListener('click', close);
+      window.removeEventListener('pointerdown', handlePointerDown, true);
+      window.removeEventListener('blur', close);
       window.removeEventListener('keydown', onKey);
     };
   }, [contextMenu]);
@@ -577,6 +833,66 @@ export function DnsManagerView() {
       window.removeEventListener('pointerup', onUp);
     };
   }, [resizingTree]);
+
+  useEffect(() => {
+    if (!resizingCol) {
+      return;
+    }
+    const onMove = (event: PointerEvent) => {
+      const nextWidth = Math.min(
+        900,
+        Math.max(80, resizingCol.startWidth + (event.clientX - resizingCol.startX))
+      );
+      if (resizingCol.table === 'records') {
+        setRecordColWidths((prev) => {
+          const updated: [number, number, number, number, number] = [...prev];
+          updated[resizingCol.index] = nextWidth;
+          return updated;
+        });
+      } else if (resizingCol.table === 'zones') {
+        setZoneColWidths((prev) => {
+          const updated: [number, number, number] = [...prev];
+          updated[resizingCol.index] = nextWidth;
+          return updated;
+        });
+      } else if (resizingCol.table === 'root') {
+        setRootColWidths((prev) => {
+          const updated: [number, number, number] = [...prev];
+          updated[resizingCol.index] = nextWidth;
+          return updated;
+        });
+      } else {
+        setServerColWidths((prev) => {
+          const updated: [number, number] = [...prev];
+          updated[resizingCol.index] = nextWidth;
+          return updated;
+        });
+      }
+    };
+    const onUp = () => setResizingCol(null);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [resizingCol]);
+
+  const startColResize = (
+    table: 'records' | 'zones' | 'root' | 'server',
+    index: number,
+    startWidth: number,
+    event: React.PointerEvent<HTMLSpanElement>
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setResizingCol({
+      table,
+      index,
+      startX: event.clientX,
+      startWidth,
+    });
+  };
 
   const activeZone = selection.kind === 'zone' ? selection.zone : null;
   const serverLabel =
@@ -1359,10 +1675,41 @@ export function DnsManagerView() {
               <table className={styles.mmcTable} aria-label={t('DNS Records', 'Registros DNS')}>
                 <thead>
                   <tr>
-                    <th className={styles.mmcTh} style={{ width: '28%' }}>{t('Name', 'Nome')}</th>
-                    <th className={styles.mmcTh} style={{ width: '22%' }}>{t('Type', 'Tipo')}</th>
-                    <th className={styles.mmcTh} style={{ width: '28%' }}>{t('Data', 'Dados')}</th>
-                    <th className={styles.mmcTh} style={{ width: '22%' }}>{t('Timestamp', 'Carimbo de data/hora')}</th>
+                    <th className={styles.mmcTh} style={{ width: `${recordColWidths[0]}px` }}>
+                      {t('Name', 'Nome')}
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('records', 0, recordColWidths[0], e)}
+                      />
+                    </th>
+                    <th className={styles.mmcTh} style={{ width: `${recordColWidths[1]}px` }}>
+                      {t('Type', 'Tipo')}
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('records', 1, recordColWidths[1], e)}
+                      />
+                    </th>
+                    <th className={styles.mmcTh} style={{ width: `${recordColWidths[2]}px` }}>
+                      {t('Data', 'Dados')}
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('records', 2, recordColWidths[2], e)}
+                      />
+                    </th>
+                    <th className={styles.mmcTh} style={{ width: `${recordColWidths[3]}px` }}>
+                      TTL
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('records', 3, recordColWidths[3], e)}
+                      />
+                    </th>
+                    <th className={styles.mmcTh} style={{ width: `${recordColWidths[4]}px` }}>
+                      {t('Timestamp', 'Carimbo de data/hora')}
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('records', 4, recordColWidths[4], e)}
+                      />
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1403,12 +1750,13 @@ export function DnsManagerView() {
                       </td>
                       <td className={styles.mmcTd}>{RECORD_TYPE_DISPLAY[rec.type] ?? rec.type}</td>
                       <td className={styles.mmcTd}>{rec.data}</td>
+                      <td className={styles.mmcTd}>{rec.ttl != null ? `${rec.ttl}s` : '—'}</td>
                       <td className={styles.mmcTd}>{rec.timestamp}</td>
                     </tr>
                   ))}
                   {!loading && filteredRecords.length === 0 && (
                     <tr>
-                      <td colSpan={4} style={{ padding: '10px 12px', color: '#6B7280', fontSize: '12px' }}>
+                      <td colSpan={5} style={{ padding: '10px 12px', color: '#6B7280', fontSize: '12px' }}>
                         {t(
                           'No records displayed. Right-click this area to add a new record (A, CNAME, PTR, MX, or TXT).',
                           'Nenhum registro exibido. Clique com o botão direito nesta área para adicionar um novo registro (A, CNAME, PTR, MX ou TXT).'
@@ -1422,9 +1770,27 @@ export function DnsManagerView() {
               <table className={styles.mmcTable} aria-label={t('DNS Servers', 'Servidores DNS')}>
                 <thead>
                   <tr>
-                    <th className={styles.mmcTh} style={{ width: '40%' }}>{t('Name', 'Nome')}</th>
-                    <th className={styles.mmcTh} style={{ width: '35%' }}>{t('Domain', 'Domínio')}</th>
-                    <th className={styles.mmcTh} style={{ width: '25%' }}>Status</th>
+                    <th className={styles.mmcTh} style={{ width: `${rootColWidths[0]}px` }}>
+                      {t('Name', 'Nome')}
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('root', 0, rootColWidths[0], e)}
+                      />
+                    </th>
+                    <th className={styles.mmcTh} style={{ width: `${rootColWidths[1]}px` }}>
+                      {t('Domain', 'Domínio')}
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('root', 1, rootColWidths[1], e)}
+                      />
+                    </th>
+                    <th className={styles.mmcTh} style={{ width: `${rootColWidths[2]}px` }}>
+                      Status
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('root', 2, rootColWidths[2], e)}
+                      />
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1444,6 +1810,7 @@ export function DnsManagerView() {
                     <td className={styles.mmcTd}>{domainLabel}</td>
                     <td className={styles.mmcTd}>
                       {overview?.service_status ?? t('Waiting for backend', 'Aguardando backend')}
+                      {overview?.resolution_detail ? ` (${overview.resolution_detail})` : ''}
                     </td>
                   </tr>
                 </tbody>
@@ -1452,8 +1819,20 @@ export function DnsManagerView() {
               <table className={styles.mmcTable} aria-label={t('DNS Categories', 'Categorias DNS')}>
                 <thead>
                   <tr>
-                    <th className={styles.mmcTh} style={{ width: '45%' }}>{t('Name', 'Nome')}</th>
-                    <th className={styles.mmcTh} style={{ width: '55%' }}>{t('Summary', 'Resumo')}</th>
+                    <th className={styles.mmcTh} style={{ width: `${serverColWidths[0]}px` }}>
+                      {t('Name', 'Nome')}
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('server', 0, serverColWidths[0], e)}
+                      />
+                    </th>
+                    <th className={styles.mmcTh} style={{ width: `${serverColWidths[1]}px` }}>
+                      {t('Summary', 'Resumo')}
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('server', 1, serverColWidths[1], e)}
+                      />
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1497,9 +1876,27 @@ export function DnsManagerView() {
               <table className={styles.mmcTable} aria-label={t('DNS Zones', 'Zonas DNS')}>
                 <thead>
                   <tr>
-                    <th className={styles.mmcTh} style={{ width: '36%' }}>{t('Name', 'Nome')}</th>
-                    <th className={styles.mmcTh} style={{ width: '40%' }}>{t('Type', 'Tipo')}</th>
-                    <th className={styles.mmcTh} style={{ width: '24%' }}>Status</th>
+                    <th className={styles.mmcTh} style={{ width: `${zoneColWidths[0]}px` }}>
+                      {t('Name', 'Nome')}
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('zones', 0, zoneColWidths[0], e)}
+                      />
+                    </th>
+                    <th className={styles.mmcTh} style={{ width: `${zoneColWidths[1]}px` }}>
+                      {t('Type', 'Tipo')}
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('zones', 1, zoneColWidths[1], e)}
+                      />
+                    </th>
+                    <th className={styles.mmcTh} style={{ width: `${zoneColWidths[2]}px` }}>
+                      Status
+                      <span
+                        className={styles.colResizer}
+                        onPointerDown={(e) => startColResize('zones', 2, zoneColWidths[2], e)}
+                      />
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1571,15 +1968,21 @@ export function DnsManagerView() {
                 `${forwardZones.length} zona(s) direta(s) • ${reverseZones.length} zona(s) reversa(s)`
               )}
         </Text>
-        <Text size={100}>
+        <Text size={100} title={overview?.resolution_detail ?? ''}>
           Samba Internal DNS {overview?.server_ip ? `(${overview.server_ip})` : ''} •{' '}
           {overview?.service_status ?? t('Waiting for backend', 'Aguardando backend')}
+          {overview?.resolution_ok !== undefined
+            ? overview.resolution_ok
+              ? ` • ${t('Domain resolution OK', 'Resolução do domínio OK')}`
+              : ` • ${t('Domain resolution failed', 'Falha na resolução')}`
+            : ''}
         </Text>
       </div>
 
       {/* Menu de Contexto (Botão Direito) estilo DNS Manager Windows */}
       {contextMenu && (
         <div
+          ref={contextMenuRef}
           className={styles.contextMenu}
           style={{
             left: `${Math.min(contextMenu.x, window.innerWidth - 260)}px`,
@@ -1734,366 +2137,469 @@ export function DnsManagerView() {
         </div>
       )}
 
-      {/* Diálogo: Novo / Editar Registro DNS (Samba Internal DNS) */}
-      <Dialog
+      {/* Janela MMC: Novo / Editar Registro DNS (estilo Windows Server sem escurecer o fundo) */}
+      <DraggableMmcWindow
         open={recordDialogOpen}
-        onOpenChange={(_, data) => setRecordDialogOpen(data.open)}
+        width="390px"
+        onClose={() => setRecordDialogOpen(false)}
       >
-        <DialogSurface>
-          <DialogBody>
-            <DialogTitle>
-              {editingRecord
-                ? t('Edit DNS Record', 'Editar Registro DNS')
-                : t('New DNS Record', 'Novo Registro DNS')}{' '}
-              {activeZone ? `${t('in', 'em')} ${activeZone.name}` : ''}
-            </DialogTitle>
-            <DialogContent>
-              {actionError && (
-                <MessageBar intent="error" style={{ marginBottom: '10px' }}>
-                  <MessageBarBody>{actionError}</MessageBarBody>
-                </MessageBar>
-              )}
+        <div className={styles.mmcWinTitleBar} data-mmc-titlebar="true">
+          <span className={styles.mmcWinTitleText}>
+            {editingRecord
+              ? t(`Properties: ${editingRecord.name}`, `Propriedades: ${editingRecord.name}`)
+              : recordType === 'A'
+                ? t('New Host', 'Novo host')
+                : recordType === 'CNAME'
+                  ? t('New Alias (CNAME)', 'Novo alias (CNAME)')
+                  : recordType === 'PTR'
+                    ? t('New Pointer (PTR)', 'Novo ponteiro (PTR)')
+                    : recordType === 'MX'
+                      ? t('New Mail Exchanger (MX)', 'Novo trocador de correio (MX)')
+                      : t('New Text Record (TXT)', 'Novo registro de texto (TXT)')}
+          </span>
+          <button
+            type="button"
+            className={styles.mmcWinCloseBtn}
+            aria-label={t('Close', 'Fechar')}
+            onClick={() => setRecordDialogOpen(false)}
+          >
+            ×
+          </button>
+        </div>
+        <div className={styles.mmcWinBody}>
+          {actionError && (
+            <MessageBar intent="error" style={{ marginBottom: '10px' }}>
+              <MessageBarBody>{actionError}</MessageBarBody>
+            </MessageBar>
+          )}
 
-              <div className={styles.dialogField}>
-                <Label htmlFor="dns-rec-type">
-                  {t('Record type (Samba DNS)', 'Tipo de registro (Samba DNS)')}
-                </Label>
-                <Dropdown
-                  id="dns-rec-type"
-                  disabled={Boolean(editingRecord)}
-                  value={
-                    SAMBA_RECORD_TYPES.find((item) => item.type === recordType)
-                      ?.label ?? recordType
-                  }
-                  selectedOptions={[recordType]}
-                  onOptionSelect={(_, data) => {
-                    if (data.optionValue) {
-                      setRecordType(data.optionValue as DnsMutableRecordType);
-                    }
-                  }}
-                >
-                  {SAMBA_RECORD_TYPES.map((item) => (
-                    <Option
-                      key={item.type}
-                      value={item.type}
-                      text={item.label}
-                    >
-                      {item.label} — {item.description}
-                    </Option>
-                  ))}
-                </Dropdown>
-              </div>
-
-              <div className={styles.dialogField}>
-                <Label htmlFor="dns-rec-name">
-                  {t(
-                    'Name (leave blank to use parent domain @)',
-                    'Nome (deixe em branco para usar a própria zona @)'
+          <div className={styles.dialogField}>
+            <label className={styles.mmcWinLabel} htmlFor="dns-rec-name">
+              {recordType === 'PTR'
+                ? t('Host IP octet (e.g. 50):', 'Octeto IP do host (ex.: 50):')
+                : t(
+                    'Name (uses parent domain name if blank):',
+                    'Nome (usa domínio pai se deixado em branco):'
                   )}
-                </Label>
-                <Input
-                  id="dns-rec-name"
-                  disabled={Boolean(editingRecord)}
-                  placeholder={t('e.g. www, mail, srv01 or @', 'Ex.: www, mail, srv01 ou @')}
-                  value={recordName}
-                  onChange={(_, data) => setRecordName(data.value)}
-                />
-              </div>
+            </label>
+            <input
+              id="dns-rec-name"
+              type="text"
+              className={styles.mmcWinInput}
+              disabled={Boolean(editingRecord)}
+              value={recordName}
+              onChange={(e) => setRecordName(e.target.value)}
+            />
+          </div>
 
-              <div className={styles.dialogField}>
-                <Label htmlFor="dns-rec-data">
-                  {t('Data / Target', 'Dados / Destino')}
-                </Label>
-                <Input
-                  id="dns-rec-data"
-                  placeholder={renderDataPlaceholder()}
-                  value={recordData}
-                  onChange={(_, data) => setRecordData(data.value)}
-                />
-              </div>
-
-              {recordType === 'MX' && (
-                <div className={styles.dialogField}>
-                  <Label htmlFor="dns-rec-prio">{t('Priority', 'Prioridade')}</Label>
-                  <Input
-                    id="dns-rec-prio"
-                    type="number"
-                    value={recordPriority}
-                    onChange={(_, data) => setRecordPriority(data.value)}
-                  />
-                </div>
+          <div className={styles.dialogField}>
+            <label className={styles.mmcWinLabel} htmlFor="dns-rec-fqdn">
+              {t(
+                'Fully qualified domain name (FQDN):',
+                'Nome de domínio totalmente qualificado (FQDN):'
               )}
+            </label>
+            <input
+              id="dns-rec-fqdn"
+              type="text"
+              readOnly
+              className={styles.mmcWinReadonlyInput}
+              value={
+                activeZone
+                  ? recordName.trim() && recordName.trim() !== '@'
+                    ? `${recordName.trim()}.${activeZone.name}.`
+                    : `${activeZone.name}.`
+                  : ''
+              }
+            />
+          </div>
 
-              {!editingRecord && recordType === 'A' && (
-                <Checkbox
-                  checked={createPtr}
-                  onChange={(_, data) => setCreatePtr(Boolean(data.checked))}
-                  label={t(
-                    'Create associated pointer (PTR) record (if reverse zone exists)',
-                    'Criar registro de ponteiro (PTR) associado (se houver zona reversa)'
-                  )}
-                />
-              )}
-            </DialogContent>
-            <DialogActions>
-              <Button
-                appearance="secondary"
-                onClick={() => setRecordDialogOpen(false)}
-              >
-                {t('Cancel', 'Cancelar')}
-              </Button>
-              <Button
-                appearance="primary"
-                disabled={submitting}
-                onClick={() => void handleSubmitRecord()}
-              >
-                {submitting
-                  ? t('Saving...', 'Salvando...')
-                  : editingRecord
-                    ? t('Save Changes', 'Salvar Alterações')
-                    : t('Add Record', 'Adicionar Registro')}
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+          <div className={styles.dialogField}>
+            <label className={styles.mmcWinLabel} htmlFor="dns-rec-data">
+              {recordType === 'A'
+                ? t('IP address:', 'Endereço IP:')
+                : recordType === 'CNAME'
+                  ? t(
+                      'Fully qualified domain name (FQDN) for target host:',
+                      'Nome FQDN do host de destino:'
+                    )
+                  : recordType === 'PTR'
+                    ? t('Host name:', 'Nome do host:')
+                    : recordType === 'MX'
+                      ? t('Mail server (FQDN):', 'Servidor de correio (FQDN):')
+                      : t('Text:', 'Texto:')}
+            </label>
+            <input
+              id="dns-rec-data"
+              type="text"
+              className={styles.mmcWinInput}
+              placeholder={renderDataPlaceholder()}
+              value={recordData}
+              onChange={(e) => setRecordData(e.target.value)}
+            />
+          </div>
 
-      {/* Diálogo: Nova Zona DNS */}
-      <Dialog
+          {recordType === 'MX' && (
+            <div className={styles.dialogField}>
+              <label className={styles.mmcWinLabel} htmlFor="dns-rec-prio">
+                {t('Mail server priority:', 'Prioridade do servidor de correio:')}
+              </label>
+              <input
+                id="dns-rec-prio"
+                type="number"
+                className={styles.mmcWinInput}
+                style={{ width: '110px' }}
+                value={recordPriority}
+                onChange={(e) => setRecordPriority(e.target.value)}
+              />
+            </div>
+          )}
+
+          {!editingRecord && recordType === 'A' && (
+            <div style={{ marginTop: '8px' }}>
+              <Checkbox
+                checked={createPtr}
+                onChange={(_, data) => setCreatePtr(Boolean(data.checked))}
+                label={t(
+                  'Create associated pointer (PTR) record',
+                  'Criar registro de ponteiro associado (PTR)'
+                )}
+              />
+            </div>
+          )}
+
+          <div className={styles.mmcWinFooter}>
+            <button
+              type="button"
+              className={styles.mmcWinBtn}
+              disabled={submitting || !recordData.trim()}
+              onClick={() => void handleSubmitRecord()}
+            >
+              {submitting
+                ? t('Saving...', 'Salvando...')
+                : editingRecord
+                  ? t('OK', 'OK')
+                  : recordType === 'A'
+                    ? t('Add Host', 'Adicionar host')
+                    : t('OK', 'OK')}
+            </button>
+            <button
+              type="button"
+              className={styles.mmcWinBtn}
+              onClick={() => setRecordDialogOpen(false)}
+            >
+              {t('Cancel', 'Cancelar')}
+            </button>
+          </div>
+        </div>
+      </DraggableMmcWindow>
+
+      {/* Janela MMC: Nova Zona DNS */}
+      <DraggableMmcWindow
         open={zoneDialogOpen}
-        onOpenChange={(_, data) => setZoneDialogOpen(data.open)}
+        width="380px"
+        onClose={() => setZoneDialogOpen(false)}
       >
-        <DialogSurface>
-          <DialogBody>
-            <DialogTitle>
-              {newZoneKind === 'reverse'
-                ? t('New Reverse Lookup Zone', 'Nova Zona de Pesquisa Reversa')
-                : t('New Forward Lookup Zone', 'Nova Zona de Pesquisa Direta')}
-            </DialogTitle>
-            <DialogContent>
-              {actionError && (
-                <MessageBar intent="error" style={{ marginBottom: '10px' }}>
-                  <MessageBarBody>{actionError}</MessageBarBody>
-                </MessageBar>
-              )}
-              <div className={styles.dialogField}>
-                <Label htmlFor="dns-zone-name">{t('Zone name', 'Nome da zona')}</Label>
-                <Input
-                  id="dns-zone-name"
-                  placeholder={
-                    newZoneKind === 'reverse'
-                      ? t('e.g. 1.168.192.in-addr.arpa', 'Ex.: 1.168.192.in-addr.arpa')
-                      : t('e.g. company.local', 'Ex.: empresa.local')
-                  }
-                  value={newZoneName}
-                  onChange={(_, data) => setNewZoneName(data.value)}
-                />
-              </div>
-            </DialogContent>
-            <DialogActions>
-              <Button
-                appearance="secondary"
-                onClick={() => setZoneDialogOpen(false)}
-              >
-                {t('Cancel', 'Cancelar')}
-              </Button>
-              <Button
-                appearance="primary"
-                disabled={submitting}
-                onClick={() => void handleSubmitZone()}
-              >
-                {submitting
-                  ? t('Creating...', 'Criando...')
-                  : t('Create Zone', 'Criar Zona')}
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+        <div className={styles.mmcWinTitleBar} data-mmc-titlebar="true">
+          <span className={styles.mmcWinTitleText}>
+            {newZoneKind === 'reverse'
+              ? t('New Reverse Lookup Zone', 'Nova Zona de Pesquisa Reversa')
+              : t('New Forward Lookup Zone', 'Nova Zona de Pesquisa Direta')}
+          </span>
+          <button
+            type="button"
+            className={styles.mmcWinCloseBtn}
+            aria-label={t('Close', 'Fechar')}
+            onClick={() => setZoneDialogOpen(false)}
+          >
+            ×
+          </button>
+        </div>
+        <div className={styles.mmcWinBody}>
+          {actionError && (
+            <MessageBar intent="error" style={{ marginBottom: '10px' }}>
+              <MessageBarBody>{actionError}</MessageBarBody>
+            </MessageBar>
+          )}
+          <div className={styles.dialogField}>
+            <label className={styles.mmcWinLabel} htmlFor="dns-zone-name">
+              {t('Zone name:', 'Nome da zona:')}
+            </label>
+            <input
+              id="dns-zone-name"
+              type="text"
+              className={styles.mmcWinInput}
+              placeholder={
+                newZoneKind === 'reverse'
+                  ? t('e.g. 1.168.192.in-addr.arpa', 'Ex.: 1.168.192.in-addr.arpa')
+                  : t('e.g. company.local', 'Ex.: empresa.local')
+              }
+              value={newZoneName}
+              onChange={(e) => setNewZoneName(e.target.value)}
+            />
+          </div>
+          <div className={styles.mmcWinFooter}>
+            <button
+              type="button"
+              className={styles.mmcWinBtn}
+              disabled={submitting || !newZoneName.trim()}
+              onClick={() => void handleSubmitZone()}
+            >
+              {submitting ? t('Creating...', 'Criando...') : t('Create Zone', 'Criar Zona')}
+            </button>
+            <button
+              type="button"
+              className={styles.mmcWinBtn}
+              onClick={() => setZoneDialogOpen(false)}
+            >
+              {t('Cancel', 'Cancelar')}
+            </button>
+          </div>
+        </div>
+      </DraggableMmcWindow>
 
-      {/* Diálogo: Confirmar Remoção */}
-      <Dialog
+      {/* Janela MMC: Confirmar Remoção de Registro */}
+      <DraggableMmcWindow
         open={deleteDialogOpen}
-        onOpenChange={(_, data) => setDeleteDialogOpen(data.open)}
+        width="380px"
+        onClose={() => setDeleteDialogOpen(false)}
       >
-        <DialogSurface>
-          <DialogBody>
-            <DialogTitle>{t('Delete DNS record', 'Excluir registro DNS')}</DialogTitle>
-            <DialogContent>
-              {actionError && (
-                <MessageBar intent="error" style={{ marginBottom: '10px' }}>
-                  <MessageBarBody>{actionError}</MessageBarBody>
-                </MessageBar>
-              )}
-              <Text>
-                {t('Do you want to remove the record', 'Deseja remover o registro')}{' '}
-                <strong>
-                  {selectedRecord?.name} ({selectedRecord?.type})
-                </strong>{' '}
-                {t('from zone', 'da zona')} <strong>{activeZone?.name}</strong>?
-              </Text>
-            </DialogContent>
-            <DialogActions>
-              <Button
-                appearance="secondary"
-                onClick={() => setDeleteDialogOpen(false)}
-              >
-                {t('Cancel', 'Cancelar')}
-              </Button>
-              <Button
-                appearance="primary"
-                disabled={submitting}
-                onClick={() => void handleDeleteRecord()}
-              >
-                {submitting
-                  ? t('Deleting...', 'Excluindo...')
-                  : t('Delete', 'Excluir')}
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+        <div className={styles.mmcWinTitleBar} data-mmc-titlebar="true">
+          <span className={styles.mmcWinTitleText}>{t('DNS', 'DNS')}</span>
+          <button
+            type="button"
+            className={styles.mmcWinCloseBtn}
+            aria-label={t('Close', 'Fechar')}
+            onClick={() => setDeleteDialogOpen(false)}
+          >
+            ×
+          </button>
+        </div>
+        <div className={styles.mmcWinBody}>
+          {actionError && (
+            <MessageBar intent="error" style={{ marginBottom: '10px' }}>
+              <MessageBarBody>{actionError}</MessageBarBody>
+            </MessageBar>
+          )}
+          <Text size={200}>
+            {t('Do you want to remove the record', 'Deseja remover o registro')}{' '}
+            <strong>
+              {selectedRecord?.name} ({selectedRecord?.type})
+            </strong>{' '}
+            {t('from zone', 'da zona')} <strong>{activeZone?.name}</strong>?
+          </Text>
+          <div className={styles.mmcWinFooter}>
+            <button
+              type="button"
+              className={styles.mmcWinBtn}
+              disabled={submitting}
+              onClick={() => void handleDeleteRecord()}
+            >
+              {submitting ? t('Deleting...', 'Excluindo...') : t('Yes', 'Sim')}
+            </button>
+            <button
+              type="button"
+              className={styles.mmcWinBtn}
+              onClick={() => setDeleteDialogOpen(false)}
+            >
+              {t('No', 'Não')}
+            </button>
+          </div>
+        </div>
+      </DraggableMmcWindow>
 
-      {/* Diálogo: Confirmar Remoção de Zona */}
-      <Dialog
+      {/* Janela MMC: Confirmar Remoção de Zona */}
+      <DraggableMmcWindow
         open={Boolean(deleteZoneTarget)}
-        onOpenChange={(_, data) => {
-          if (!data.open) setDeleteZoneTarget(null);
-        }}
+        width="380px"
+        onClose={() => setDeleteZoneTarget(null)}
       >
-        <DialogSurface>
-          <DialogBody>
-            <DialogTitle>{t('Delete DNS zone', 'Excluir zona DNS')}</DialogTitle>
-            <DialogContent>
-              {actionError && (
-                <MessageBar intent="error" style={{ marginBottom: '10px' }}>
-                  <MessageBarBody>{actionError}</MessageBarBody>
-                </MessageBar>
-              )}
-              <Text>
-                {t('Do you want to permanently remove the zone', 'Deseja remover permanentemente a zona')}{' '}
-                <strong>{deleteZoneTarget?.name}</strong>?
-              </Text>
-            </DialogContent>
-            <DialogActions>
-              <Button appearance="secondary" onClick={() => setDeleteZoneTarget(null)}>
-                {t('Cancel', 'Cancelar')}
-              </Button>
-              <Button appearance="primary" disabled={submitting} onClick={() => void handleDeleteZone()}>
-                {submitting ? t('Deleting...', 'Excluindo...') : t('Delete Zone', 'Excluir Zona')}
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+        <div className={styles.mmcWinTitleBar} data-mmc-titlebar="true">
+          <span className={styles.mmcWinTitleText}>{t('Delete DNS zone', 'Excluir zona DNS')}</span>
+          <button
+            type="button"
+            className={styles.mmcWinCloseBtn}
+            aria-label={t('Close', 'Fechar')}
+            onClick={() => setDeleteZoneTarget(null)}
+          >
+            ×
+          </button>
+        </div>
+        <div className={styles.mmcWinBody}>
+          {actionError && (
+            <MessageBar intent="error" style={{ marginBottom: '10px' }}>
+              <MessageBarBody>{actionError}</MessageBarBody>
+            </MessageBar>
+          )}
+          <Text size={200}>
+            {t('Do you want to permanently remove the zone', 'Deseja remover permanentemente a zona')}{' '}
+            <strong>{deleteZoneTarget?.name}</strong>?
+          </Text>
+          <div className={styles.mmcWinFooter}>
+            <button
+              type="button"
+              className={styles.mmcWinBtn}
+              disabled={submitting}
+              onClick={() => void handleDeleteZone()}
+            >
+              {submitting ? t('Deleting...', 'Excluindo...') : t('Yes', 'Sim')}
+            </button>
+            <button
+              type="button"
+              className={styles.mmcWinBtn}
+              onClick={() => setDeleteZoneTarget(null)}
+            >
+              {t('No', 'Não')}
+            </button>
+          </div>
+        </div>
+      </DraggableMmcWindow>
 
-      {/* Diálogo: Encaminhadores DNS (Forwarders) */}
-      <Dialog
+      {/* Janela MMC: Encaminhadores DNS (Forwarders) */}
+      <DraggableMmcWindow
         open={forwardersDialogOpen}
-        onOpenChange={(_, data) => setForwardersDialogOpen(data.open)}
+        width="400px"
+        onClose={() => setForwardersDialogOpen(false)}
       >
-        <DialogSurface>
-          <DialogBody>
-            <DialogTitle>{t('DNS Forwarders (smb.conf)', 'Encaminhadores DNS (smb.conf)')}</DialogTitle>
-            <DialogContent>
-              {actionError && (
-                <MessageBar intent="error" style={{ marginBottom: '10px' }}>
-                  <MessageBarBody>{actionError}</MessageBarBody>
-                </MessageBar>
+        <div className={styles.mmcWinTitleBar} data-mmc-titlebar="true">
+          <span className={styles.mmcWinTitleText}>
+            {t('DNS Forwarders (smb.conf)', 'Encaminhadores DNS (smb.conf)')}
+          </span>
+          <button
+            type="button"
+            className={styles.mmcWinCloseBtn}
+            aria-label={t('Close', 'Fechar')}
+            onClick={() => setForwardersDialogOpen(false)}
+          >
+            ×
+          </button>
+        </div>
+        <div className={styles.mmcWinBody}>
+          {actionError && (
+            <MessageBar intent="error" style={{ marginBottom: '10px' }}>
+              <MessageBarBody>{actionError}</MessageBarBody>
+            </MessageBar>
+          )}
+          <div className={styles.dialogField}>
+            <Label htmlFor="dns-forwarders-input">
+              {t(
+                'External DNS servers (one IP per line or separated by space):',
+                'Servidores DNS externos (um IP por linha ou separados por espaço):'
               )}
-              <div className={styles.dialogField}>
-                <Label htmlFor="dns-forwarders-input">
-                  {t(
-                    'External DNS servers (one IP per line or separated by space):',
-                    'Servidores DNS externos (um IP por linha ou separados por espaço):'
-                  )}
-                </Label>
-                <Textarea
-                  id="dns-forwarders-input"
-                  rows={4}
-                  placeholder={'1.1.1.1\n8.8.8.8'}
-                  value={forwardersText}
-                  onChange={(_, data) => setForwardersText(data.value)}
-                />
-              </div>
-            </DialogContent>
-            <DialogActions>
-              <Button appearance="secondary" onClick={() => setForwardersDialogOpen(false)}>
-                {t('Cancel', 'Cancelar')}
-              </Button>
-              <Button appearance="primary" disabled={submitting} onClick={() => void handleSaveForwarders()}>
-                {submitting ? t('Validating...', 'Validando...') : t('Save Forwarders', 'Salvar Encaminhadores')}
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+            </Label>
+            <Textarea
+              id="dns-forwarders-input"
+              rows={4}
+              placeholder={'1.1.1.1\n8.8.8.8'}
+              value={forwardersText}
+              onChange={(_, data) => setForwardersText(data.value)}
+            />
+          </div>
+          <div className={styles.mmcWinFooter}>
+            <button
+              type="button"
+              className={styles.mmcWinBtn}
+              disabled={submitting}
+              onClick={() => void handleSaveForwarders()}
+            >
+              {submitting ? t('Validating...', 'Validando...') : t('OK', 'OK')}
+            </button>
+            <button
+              type="button"
+              className={styles.mmcWinBtn}
+              onClick={() => setForwardersDialogOpen(false)}
+            >
+              {t('Cancel', 'Cancelar')}
+            </button>
+          </div>
+        </div>
+      </DraggableMmcWindow>
 
-      {/* Diálogo: Teste de Resolução DNS */}
-      <Dialog
+      {/* Janela MMC: Teste de Resolução DNS */}
+      <DraggableMmcWindow
         open={lookupDialogOpen}
-        onOpenChange={(_, data) => setLookupDialogOpen(data.open)}
+        width="400px"
+        onClose={() => setLookupDialogOpen(false)}
       >
-        <DialogSurface>
-          <DialogBody>
-            <DialogTitle>{t('Test Name Resolution', 'Testar Resolução de Nomes')}</DialogTitle>
-            <DialogContent>
-              {actionError && (
-                <MessageBar intent="error" style={{ marginBottom: '10px' }}>
-                  <MessageBarBody>{actionError}</MessageBarBody>
-                </MessageBar>
-              )}
-              <div className={styles.dialogField}>
-                <Label htmlFor="dns-lookup-query">
-                  {t('Hostname, FQDN or IPv4', 'Hostname, FQDN ou IPv4')}
-                </Label>
-                <Input
-                  id="dns-lookup-query"
-                  placeholder="Ex.: dc01.empresa.local ou 192.168.1.10"
-                  value={lookupQuery}
-                  onChange={(_, data) => setLookupQuery(data.value)}
-                />
-              </div>
-              <div className={styles.dialogField}>
-                <Label htmlFor="dns-lookup-type">{t('Query type', 'Tipo de consulta')}</Label>
-                <Dropdown
-                  id="dns-lookup-type"
-                  value={lookupType}
-                  selectedOptions={[lookupType]}
-                  onOptionSelect={(_, data) => {
-                    if (data.optionValue) {
-                      setLookupType(data.optionValue as typeof lookupType);
-                    }
-                  }}
-                >
-                  {(['A', 'CNAME', 'PTR', 'MX', 'TXT', 'NS', 'SRV'] as const).map((qt) => (
-                    <Option key={qt} value={qt}>
-                      {qt}
-                    </Option>
-                  ))}
-                </Dropdown>
-              </div>
-              {lookupAnswers !== null && (
-                <MessageBar intent={lookupAnswers.length > 0 ? 'success' : 'warning'}>
-                  <MessageBarBody>
-                    {lookupAnswers.length > 0
-                      ? lookupAnswers.join(' | ')
-                      : t('No records returned.', 'Nenhum registro retornado.')}
-                  </MessageBarBody>
-                </MessageBar>
-              )}
-            </DialogContent>
-            <DialogActions>
-              <Button appearance="secondary" onClick={() => setLookupDialogOpen(false)}>
-                {t('Close', 'Fechar')}
-              </Button>
-              <Button appearance="primary" disabled={submitting} onClick={() => void handleRunLookup()}>
-                {submitting ? t('Querying...', 'Consultando...') : t('Run Test', 'Executar Teste')}
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+        <div className={styles.mmcWinTitleBar} data-mmc-titlebar="true">
+          <span className={styles.mmcWinTitleText}>
+            {t('Test Name Resolution', 'Testar Resolução de Nomes')}
+          </span>
+          <button
+            type="button"
+            className={styles.mmcWinCloseBtn}
+            aria-label={t('Close', 'Fechar')}
+            onClick={() => setLookupDialogOpen(false)}
+          >
+            ×
+          </button>
+        </div>
+        <div className={styles.mmcWinBody}>
+          {actionError && (
+            <MessageBar intent="error" style={{ marginBottom: '10px' }}>
+              <MessageBarBody>{actionError}</MessageBarBody>
+            </MessageBar>
+          )}
+          <div className={styles.dialogField}>
+            <label className={styles.mmcWinLabel} htmlFor="dns-lookup-query">
+              {t('Hostname, FQDN or IPv4:', 'Hostname, FQDN ou IPv4:')}
+            </label>
+            <input
+              id="dns-lookup-query"
+              type="text"
+              className={styles.mmcWinInput}
+              placeholder="Ex.: dc01.empresa.local ou 192.168.1.10"
+              value={lookupQuery}
+              onChange={(e) => setLookupQuery(e.target.value)}
+            />
+          </div>
+          <div className={styles.dialogField}>
+            <Label htmlFor="dns-lookup-type">{t('Query type', 'Tipo de consulta')}</Label>
+            <Dropdown
+              id="dns-lookup-type"
+              value={lookupType}
+              selectedOptions={[lookupType]}
+              onOptionSelect={(_, data) => {
+                if (data.optionValue) {
+                  setLookupType(data.optionValue as typeof lookupType);
+                }
+              }}
+            >
+              {(['A', 'CNAME', 'PTR', 'MX', 'TXT', 'NS', 'SRV'] as const).map((qt) => (
+                <Option key={qt} value={qt}>
+                  {qt}
+                </Option>
+              ))}
+            </Dropdown>
+          </div>
+          {lookupAnswers !== null && (
+            <MessageBar intent={lookupAnswers.length > 0 ? 'success' : 'warning'}>
+              <MessageBarBody>
+                {lookupAnswers.length > 0
+                  ? lookupAnswers.join(' | ')
+                  : t('No records returned.', 'Nenhum registro retornado.')}
+              </MessageBarBody>
+            </MessageBar>
+          )}
+          <div className={styles.mmcWinFooter}>
+            <button
+              type="button"
+              className={styles.mmcWinBtn}
+              disabled={submitting}
+              onClick={() => void handleRunLookup()}
+            >
+              {submitting ? t('Querying...', 'Consultando...') : t('Run Test', 'Executar Teste')}
+            </button>
+            <button
+              type="button"
+              className={styles.mmcWinBtn}
+              onClick={() => setLookupDialogOpen(false)}
+            >
+              {t('Close', 'Fechar')}
+            </button>
+          </div>
+        </div>
+      </DraggableMmcWindow>
     </div>
   );
 }

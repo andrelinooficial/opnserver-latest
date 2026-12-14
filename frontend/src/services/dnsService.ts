@@ -39,6 +39,8 @@ export interface DnsOverviewResponse {
   domain: string;
   service_status: string;
   dns_healthy?: boolean;
+  resolution_ok?: boolean;
+  resolution_detail?: string;
   forward_zones: DnsZone[];
   reverse_zones: DnsZone[];
 }

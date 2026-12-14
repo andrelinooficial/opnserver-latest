@@ -6,11 +6,11 @@ Este documento acompanha o estado atual e as próximas etapas do projeto **OPNSe
 
 ## Resumo do Estágio Atual
 
-- **Último marco concluído:** **Active Directory — Users and Computers** (100% do [checklist](docs/checklist/Active%20Directory%20-%20Users%20and%20Computers.md) concluído e validado em produção com Samba 4 AD DC + Ubuntu Server 26.04 LTS), incluindo **duas customizações essenciais** documentadas em `docs/Customizações/`:
+- **Último marco concluído:** **DNS Manager (Samba Internal DNS)** (100% do [checklist](docs/checklist/dns.md) concluído com daemon privilegiado, API FastAPI, proteção ao AD, build em `app/` e documentação em [Implementação DNS.md](docs/dev-implementações/DNS/Implementação%20DNS.md)), após a conclusão anterior de **Active Directory — Users and Computers** ([checklist](docs/checklist/Active%20Directory%20-%20Users%20and%20Computers.md)) com suas **duas customizações essenciais** documentadas em `docs/Customizações/`:
   1. **Desabilitar e Reabilitar Computador no Samba 4 AD DC** ([Desabilitar computador.md](docs/Customizações/Desabilitar%20Computador/Desabilitar%20computador.md)): backup prévio da chave de confiança (`unicodePwd`, `supplementalCredentials`, `pwdLastSet` e SPNs) no SQLite, rotação temporária + bloqueio `UAC 4098` ao desativar e restauração byte-a-byte via OID bypass (`1.3.6.1.4.1.7165.4.3.12:0`) ao reativar — bloqueando logons de domínio imediatamente sem exigir reingresso da estação Windows.
   2. **Controle de Horário de Logon (`logonHours`)** ([Horario de logon.md](docs/Customizações/Horario%20de%20logon/Horario%20de%20logon.md)): gravação dos 21 bytes UTC padrão ADUC no `sam.ldb` combinada com reconciliador em background a cada 60s (`_lifespan` em `backend/app/main.py`) + reconciliação imediata ao salvar, utilizando `ad_logon_hours_auto_disabled` no SQLite para diferenciar bloqueio automático por horário (`(Fora de horário)`) de bloqueio administrativo manual.
 - **Autenticação do Painel Revisada:** acesso à interface administrativa do OPNServer restrito a usuários locais pertencentes ao grupo `opnadmin` via PAM + `opnserver-authd`.
-- **Próximo módulo na fila:** **DNS Manager (Samba Internal DNS)**, cujo [checklist](docs/checklist/dns.md) já está estruturado para início da implementação no daemon e backend.
+- **Próximo módulo na fila:** **DHCP Server (Kea DHCP)** (preencher [docs/checklist/dhcp.md](docs/checklist/dhcp.md)) ou **File Server (Samba SMB/CIFS)** / **Group Policy (GPO)**.
 
 ---
 
@@ -33,6 +33,9 @@ Este documento acompanha o estado atual e as próximas etapas do projeto **OPNSe
   - [x] CRUD completo de Usuários (assistente de criação, cópia de usuário modelo, abas **Geral**, **Conta**, **Perfil** e **Membro de**, redefinição de senha, ativar/desativar, vencimento da conta, mover via menu ou *Drag and Drop* e grade 7×24 de **Horário de logon** com status `(Fora de horário)`)
   - [x] CRUD completo de Grupos (Tipo `Security`/`Distribution`, Escopo `Global`/`Domain local`/`Universal`, gerenciamento de membros e exclusão protegida)
   - [x] Gerenciamento de Computadores (propriedades, grupos, mover via *Drag and Drop*, redefinir conta, excluir com bloqueio para DCs e **Desativar/Ativar Conta** com customização de preservação de chave de confiança)
+- [x] **Módulo DNS Manager (`DnsManagerView.tsx` + `dnsService.ts`) concluído (100% do checklist):**
+  - [x] Árvore estilo Windows Server (`DNS` → `<HOSTNAME>` → `Zonas de Pesquisa Direta` / `Zonas de Pesquisa Inversa`) e colunas redimensionáveis por arraste (`Nome`, `Tipo`, `Dados`, `TTL`, `Carimbo de data/hora`)
+  - [x] Janelas `DraggableMmcWindow` consistentes com o AD (sem escurecer fundo, fechamento ao clicar fora) para *Novo host*, registros (`A`, `CNAME`, `PTR`, `MX`, `TXT`), zonas, encaminhadores e teste de resolução
 - [x] Views implementadas/integradas para:
   - [x] Gerenciador do Servidor / Dashboard e Assistente de Funções / Promoção AD (`ServerManagerView.tsx`, `AddRolesWizardWindow.tsx`, `AdPromotionWizardWindow.tsx`)
   - [x] Rede IPv4 (`NetworkView.tsx`)
@@ -41,13 +44,11 @@ Este documento acompanha o estado atual e as próximas etapas do projeto **OPNSe
   - [x] Bloco de Notas (`NotepadView.tsx` + `notepadService.ts`) e Calculadora (`CalculatorView.tsx`)
   - [x] Gerenciador de Tarefas / Monitoramento (`TaskManagerView.tsx`)
 - [x] Views iniciais (aguardando integração completa com backend/daemon):
-  - [x] DNS (`DnsManagerView.tsx` + `dnsService.ts`)
   - [x] Política de Grupo / GPO (`GroupPolicyView.tsx`)
   - [x] Serviços systemd (`ServicesView.tsx` + `systemdService.ts`)
   - [x] Terminal (`TerminalView.tsx` + `terminalService.ts`)
 
 ### Pendente para concluir o Frontend
-- [ ] Conectar **DNS Manager** (`DnsManagerView.tsx` / `dnsService.ts`) aos novos endpoints reais do backend seguindo [docs/checklist/dns.md](docs/checklist/dns.md) (edição de registros, exclusão/criação de zonas, encaminhadores e diagnóstico)
 - [ ] Implementar módulo **DHCP Server (Kea DHCP)** (`modules/dhcp/` + `services/dhcpService.ts`: escopos, reservas MAC, concessões e ativação manual controlada)
 - [ ] Implementar módulo **File Server (Samba SMB/CIFS)** (`modules/file-server/` + `services/fileServerService.ts`: compartilhamentos, permissões integradas ao AD e confirmação de remoção)
 - [ ] Implementar módulo **Segurança e Auditoria** (`modules/security/` + `services/securityService.ts`: consulta de `audit_logs` e políticas)
@@ -117,9 +118,9 @@ Este documento acompanha o estado atual e as próximas etapas do projeto **OPNSe
 
 ## Etapa 5 — Serviços de Rede (Samba Internal DNS & Kea DHCP)
 
-> **Status:** Não iniciado no backend/daemon (checklist de DNS pronto para execução).
+> **Status:** **Samba Internal DNS Concluído**; Kea DHCP pendente.
 
-- [ ] **Samba Internal DNS** (`/api/dns` + ações no `opnserver-authd.py`): implementar todas as entregas de [docs/checklist/dns.md](docs/checklist/dns.md) (estado funcional, diagnóstico de resolução, listagem/criação/exclusão de zonas diretas e reversas, CRUD de registros `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `NS`, `SRV`, `PTR` com proteção obrigatória aos registros críticos do AD, encaminhadores, RBAC e auditoria)
+- [x] **Samba Internal DNS** (`/api/dns` em `backend/app/api/dns.py` + ações `*_dns_*` em `opnserver-authd.py`): todas as entregas de [docs/checklist/dns.md](docs/checklist/dns.md) concluídas (estado funcional + resolução UDP local, diagnóstico `lookup`, zonas diretas/reversas, CRUD de `A`, `CNAME`, `PTR`, `MX`, `TXT`, proteção de `SOA`/`NS`/`SRV`/registros AD, encaminhadores com `testparm -s` + rollback e auditoria).
 - [ ] **Kea DHCP** (`/api/dhcp`): preencher [docs/checklist/dhcp.md](docs/checklist/dhcp.md) e implementar serviço **desabilitado por padrão**, escopos, reservas MAC, concessões e ativação manual controlada
 
 ---

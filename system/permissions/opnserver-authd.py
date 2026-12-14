@@ -6289,7 +6289,44 @@ def _detect_primary_ipv4() -> str:
     return "127.0.0.1"
 
 
-def _check_samba_dns_status() -> tuple[str, bool]:
+def _probe_local_dns_domain(domain_name: str) -> tuple[bool, str]:
+    """Executa consulta DNS UDP real em 127.0.0.1:53 para validar resolução do domínio AD."""
+    clean_domain = domain_name.strip().rstrip(".")
+    if not clean_domain:
+        return False, "Domínio AD não identificado."
+
+    try:
+        tx_id = secrets.randbits(16)
+        header = struct.pack("!HHHHHH", tx_id, 0x0100, 1, 0, 0, 0)
+        qname = b"".join(
+            bytes([len(label)]) + label.encode("ascii")
+            for label in clean_domain.split(".")
+            if label
+        ) + b"\x00"
+        question = qname + struct.pack("!HH", 1, 1)  # QTYPE=A, QCLASS=IN
+        packet = header + question
+
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_sock:
+            udp_sock.settimeout(2.0)
+            udp_sock.sendto(packet, ("127.0.0.1", 53))
+            resp, _ = udp_sock.recvfrom(512)
+
+        if len(resp) < 12:
+            return False, "Resposta DNS local incompleta."
+        resp_id, flags, _qdcount, ancount, _nscount, _arcount = struct.unpack("!HHHHHH", resp[:12])
+        rcode = flags & 0x000F
+        if resp_id != tx_id:
+            return False, "ID de transação DNS divergente."
+        if rcode != 0:
+            return False, f"Samba Internal DNS retornou RCODE={rcode} para {clean_domain}."
+        if ancount < 1:
+            return False, f"Domínio {clean_domain} sem registros A na resposta local."
+        return True, f"Resolução funcional de {clean_domain} OK ({ancount} registro(s))."
+    except Exception as exc:
+        return False, f"Falha na resolução DNS local de {clean_domain}: {exc}"
+
+
+def _check_samba_dns_status(domain_name: str = "") -> tuple[str, bool, bool, str]:
     service_active = False
     try:
         res = subprocess.run(
@@ -6304,20 +6341,28 @@ def _check_samba_dns_status() -> tuple[str, bool]:
         service_active = False
 
     if not service_active:
-        return "Parado", False
+        return "Parado", False, False, "Serviço samba-ad-dc parado."
 
     # Confirma se a porta 53 TCP local está respondendo no Samba Internal DNS
     try:
         with socket.create_connection(("127.0.0.1", 53), timeout=2.0):
-            return "Ativo", True
+            pass
     except OSError:
-        return "Falha", False
+        return "Falha", False, False, "Porta 53 (DNS) não está respondendo em 127.0.0.1."
+
+    if domain_name:
+        res_ok, res_detail = _probe_local_dns_domain(domain_name)
+        if not res_ok:
+            return "Falha", False, False, res_detail
+        return "Ativo", True, True, res_detail
+
+    return "Ativo", True, True, "Porta 53 ativa em 127.0.0.1."
 
 
 def _get_dns_overview() -> dict[str, object]:
     try:
         domain_name, _, _ = _get_ad_domain_info()
-        status_label, dns_ok = _check_samba_dns_status()
+        status_label, dns_ok, res_ok, res_detail = _check_samba_dns_status(domain_name)
         server_name = socket.gethostname().split(".", 1)[0].strip().upper() or "OPNSERVER"
         server_ip = _detect_primary_ipv4()
 
@@ -6330,6 +6375,8 @@ def _get_dns_overview() -> dict[str, object]:
             "domain": domain_name,
             "service_status": status_label,
             "dns_healthy": dns_ok,
+            "resolution_ok": res_ok,
+            "resolution_detail": res_detail,
             "forward_zones": forward_zones,
             "reverse_zones": reverse_zones,
         }
@@ -6694,7 +6741,7 @@ def _update_dns_forwarders(raw_forwarders: list[object]) -> dict[str, object]:
                 check=False,
             )
 
-        _, dns_ok = _check_samba_dns_status()
+        _, dns_ok, _, _ = _check_samba_dns_status()
         if not dns_ok:
             raise RuntimeError("O serviço DNS do Samba não respondeu na porta 53 após o recarregamento.")
 
