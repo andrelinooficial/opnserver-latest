@@ -670,6 +670,10 @@ export function EntryPropertiesWindow({
         return;
       }
 
+      const parsedMax = Number.parseInt(shareUserLimit, 10);
+      const maxConnections =
+        Number.isFinite(parsedMax) && parsedMax > 0 && parsedMax < 99999 ? parsedMax : undefined;
+
       if (matchedShare) {
         await updateFileServerShare({
           name: matchedShare.name,
@@ -677,6 +681,7 @@ export function EntryPropertiesWindow({
           browseable: !matchedShare.name.endsWith('$'),
           readOnly: shareReadOnly,
           abe: shareAbe,
+          maxConnections,
         });
       } else {
         await createFileServerShare({
@@ -686,6 +691,7 @@ export function EntryPropertiesWindow({
           browseable: !finalName.endsWith('$'),
           readOnly: shareReadOnly,
           abe: shareAbe,
+          maxConnections,
         });
       }
 

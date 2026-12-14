@@ -60,6 +60,7 @@ class CreateSharePayload(BaseModel):
     browseable: bool = True
     readOnly: bool = False
     abe: bool = True
+    maxConnections: int | None = Field(default=None, ge=1, le=16777216)
 
 
 class UpdateSharePayload(BaseModel):
@@ -68,6 +69,7 @@ class UpdateSharePayload(BaseModel):
     browseable: bool = True
     readOnly: bool = False
     abe: bool = True
+    maxConnections: int | None = Field(default=None, ge=1, le=16777216)
 
 
 class DeleteSharePayload(BaseModel):
@@ -274,6 +276,7 @@ def create_share(
             "browseable": payload.browseable,
             "readOnly": payload.readOnly,
             "abe": payload.abe,
+            "maxConnections": payload.maxConnections,
         }
     )
     if not res.get("ok"):
@@ -302,6 +305,7 @@ def _execute_update_share(
             "browseable": payload.browseable,
             "readOnly": payload.readOnly,
             "abe": payload.abe,
+            "maxConnections": payload.maxConnections,
         }
     )
     if not res.get("ok"):

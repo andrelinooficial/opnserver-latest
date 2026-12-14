@@ -7048,12 +7048,62 @@ def _format_smb_principal(principal: str, is_group: bool = False) -> str:
     return f'"{token}"' if " " in token else token
 
 
+def _resolve_acl_entity(principal: str, is_group: bool) -> str:
+    """Resolve nome local ou AD (via wbinfo) para entidade/ID numérico aceito pelo setfacl."""
+    clean = principal.strip()
+    if clean.lower() in {"todos", "everyone"}:
+        clean = "Domain Users"
+        is_group = True
+
+    if is_group:
+        try:
+            grp.getgrnam(clean)
+            return clean
+        except KeyError:
+            pass
+    else:
+        try:
+            pwd.getpwnam(clean)
+            return clean
+        except KeyError:
+            pass
+
+    wbinfo_bin = shutil.which("wbinfo") or "/usr/bin/wbinfo"
+    if Path(wbinfo_bin).is_file():
+        try:
+            sid_res = subprocess.run(
+                [wbinfo_bin, "--name-to-sid", clean],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            sid_line = (sid_res.stdout or "").strip()
+            if sid_res.returncode == 0 and sid_line:
+                sid = sid_line.split()[0].strip()
+                flag = "--sid-to-gid" if is_group else "--sid-to-uid"
+                id_res = subprocess.run(
+                    [wbinfo_bin, flag, sid],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                id_val = (id_res.stdout or "").strip()
+                if id_res.returncode == 0 and id_val.isdigit():
+                    return id_val
+        except Exception:
+            pass
+    return clean
+
+
 def _build_share_stanza_lines(
     path_str: str,
     comment: str,
     browseable: bool,
     read_only: bool,
     abe: bool,
+    max_connections: int | None = None,
     valid_users: list[str] | None = None,
     read_list: list[str] | None = None,
     write_list: list[str] | None = None,
@@ -7073,6 +7123,8 @@ def _build_share_stanza_lines(
         "\tcreate mask = 0660",
         "\tdirectory mask = 0770",
     ]
+    if max_connections is not None and 0 < max_connections < 99999:
+        lines.append(f"\tmax connections = {max_connections}")
     if valid_users:
         lines.append(f"\tvalid users = {' '.join(valid_users)}")
     if read_list:
@@ -7254,6 +7306,8 @@ def _create_smb_share(req: dict) -> dict[str, object]:
         browseable = bool(req.get("browseable", True)) and not name.endswith("$")
         read_only = bool(req.get("readOnly", False))
         abe = bool(req.get("abe", True))
+        raw_max_conn = req.get("maxConnections")
+        max_conn = int(raw_max_conn) if raw_max_conn is not None and str(raw_max_conn).isdigit() else None
 
         _ensure_srv_shares_permissions(target_path)
 
@@ -7268,6 +7322,7 @@ def _create_smb_share(req: dict) -> dict[str, object]:
                 browseable=browseable,
                 read_only=read_only,
                 abe=abe,
+                max_connections=max_conn,
             )
             block = "\n".join([f"[{name}]", *stanza_lines])
             return original_text.rstrip() + "\n\n" + block + "\n"
@@ -7290,6 +7345,8 @@ def _update_smb_share(req: dict) -> dict[str, object]:
         browseable = bool(req.get("browseable", True)) and not name.endswith("$")
         read_only = bool(req.get("readOnly", False))
         abe = bool(req.get("abe", True))
+        raw_max_conn = req.get("maxConnections")
+        max_conn = int(raw_max_conn) if raw_max_conn is not None and str(raw_max_conn).isdigit() else None
 
         def _mutate(original_text: str) -> str:
             sections = _parse_smb_conf_sections(original_text)
@@ -7312,7 +7369,8 @@ def _update_smb_share(req: dict) -> dict[str, object]:
                         if line.strip() and not line.strip().lower().startswith((
                             "path =", "comment =", "browseable =", "read only =",
                             "access based share enum =", "map acl inherit =",
-                            "store dos attributes =", "create mask =", "directory mask ="
+                            "store dos attributes =", "create mask =", "directory mask =",
+                            "max connections ="
                         ))
                     ]
                     new_lines = _build_share_stanza_lines(
@@ -7321,6 +7379,7 @@ def _update_smb_share(req: dict) -> dict[str, object]:
                         browseable=browseable,
                         read_only=read_only,
                         abe=abe,
+                        max_connections=max_conn,
                     )
                     out_chunks.append(f"[{sec_name}]")
                     out_chunks.extend(new_lines)
@@ -7563,9 +7622,10 @@ def _set_smb_share_permissions(req: dict) -> dict[str, object]:
                         is_group = True
                     if perms not in {"rwx", "r-x", "r--", "---", "-wx"}:
                         raise ValueError(f"Permissão ACL inválida: {perms}")
+                    resolved_entity = _resolve_acl_entity(principal, is_group)
                     prefix = "g" if is_group else "u"
-                    acl_specs.append(f"{prefix}:{principal}:{perms}")
-                    acl_specs.append(f"d:{prefix}:{principal}:{perms}")
+                    acl_specs.append(f"{prefix}:{resolved_entity}:{perms}")
+                    acl_specs.append(f"d:{prefix}:{resolved_entity}:{perms}")
                 if acl_specs:
                     # Preserva permissão total administrativa do grupo local opnadmin
                     acl_specs.extend([f"g:{ALLOWED_LOCAL_GROUP}:rwx", f"d:g:{ALLOWED_LOCAL_GROUP}:rwx"])
@@ -7760,10 +7820,11 @@ def _set_path_acls(req: dict) -> dict[str, object]:
                     is_group = True
                 if perms not in {"rwx", "r-x", "r--", "---", "-wx"}:
                     raise ValueError(f"Permissão ACL inválida: {perms}")
+                resolved_entity = _resolve_acl_entity(principal, is_group)
                 prefix = "g" if is_group else "u"
-                acl_specs.append(f"{prefix}:{principal}:{perms}")
+                acl_specs.append(f"{prefix}:{resolved_entity}:{perms}")
                 if target.is_dir():
-                    acl_specs.append(f"d:{prefix}:{principal}:{perms}")
+                    acl_specs.append(f"d:{prefix}:{resolved_entity}:{perms}")
 
         # Sempre preserva acesso administrativo local de opnadmin e apiopnserver
         acl_specs.append(f"g:{ALLOWED_LOCAL_GROUP}:rwx")

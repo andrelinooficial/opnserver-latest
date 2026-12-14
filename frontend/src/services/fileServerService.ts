@@ -96,6 +96,7 @@ export function createFileServerShare(payload: {
   browseable: boolean;
   readOnly: boolean;
   abe: boolean;
+  maxConnections?: number;
 }): Promise<{ ok: boolean; name: string; path: string }> {
   return apiRequest<{ ok: boolean; name: string; path: string }>('/fileserver/shares', {
     method: 'POST',
@@ -109,6 +110,7 @@ export function updateFileServerShare(payload: {
   browseable: boolean;
   readOnly: boolean;
   abe: boolean;
+  maxConnections?: number;
 }): Promise<{ ok: boolean; name: string }> {
   return apiRequest<{ ok: boolean; name: string }>('/fileserver/shares/update', {
     method: 'POST',
