@@ -520,6 +520,7 @@ export function EntryPropertiesWindow({
   const [shareSaving, setShareSaving] = useState(false);
   const [shareMsg, setShareMsg] = useState<string | null>(null);
   const [pathAcls, setPathAcls] = useState<FilesystemAclEntry[]>([]);
+  const [pathInheritanceDisabled, setPathInheritanceDisabled] = useState(false);
   const [aclEditable, setAclEditable] = useState(false);
   const [selectedAclKey, setSelectedAclKey] = useState<string>('owner');
   const [aclEditModalOpen, setAclEditModalOpen] = useState(false);
@@ -562,6 +563,10 @@ export function EntryPropertiesWindow({
     setShareMsg(null);
     setAclEditModalOpen(false);
     setAclMsg(null);
+    setAdvancedSecurityModalOpen(false);
+    setAdvInheritanceDisabled(false);
+    setAdvInheritancePromptOpen(false);
+    setPathInheritanceDisabled(false);
     setSelectedAclKey('owner');
     void Promise.allSettled([
       fetchExplorerEntryProperties(targetPath),
@@ -584,8 +589,10 @@ export function EntryPropertiesWindow({
           if (aclsRes.status === 'fulfilled') {
             setPathAcls(aclsRes.value.acls);
             setAclEditable(aclsRes.value.editable);
+            setPathInheritanceDisabled(Boolean(aclsRes.value.inheritanceDisabled));
           } else {
             setPathAcls([]);
+            setPathInheritanceDisabled(false);
             setAclEditable(
               res.path.startsWith('/srv/shares/') || res.path.startsWith('/var/lib/samba/sysvol/')
             );
@@ -689,7 +696,13 @@ export function EntryPropertiesWindow({
       setAdPrincipals(principalsRes.value.filter((p) => p.type !== 'Computador'));
     }
     if (permsRes.status === 'fulfilled' && permsRes.value && permsRes.value.sharePermissions.length > 0) {
-      setSharePerms(permsRes.value.sharePermissions);
+      setSharePerms(
+        permsRes.value.sharePermissions.map((item) =>
+          item.principal.toLowerCase() === 'domain users' || item.principal.toLowerCase() === 'everyone'
+            ? { ...item, principal: 'Todos', isGroup: true }
+            : item
+        )
+      );
       setSelectedSharePermIdx(0);
     } else {
       setSharePerms([{ principal: 'Todos', isGroup: true, access: 'read' }]);
@@ -998,7 +1011,7 @@ export function EntryPropertiesWindow({
             isGroup: p.isGroup,
             perms: p.access === 'read' ? 'r-x' : 'rwx',
           })),
-        recursive: true,
+        recursive: false,
       });
 
       const refreshed = await fetchFileServerShares();
@@ -1064,6 +1077,8 @@ export function EntryPropertiesWindow({
     setAdvMsg(null);
     setAdvAcls(pathAcls.length > 0 ? [...pathAcls] : []);
     setSelectedAdvAclIdx(pathAcls.length > 0 ? 0 : null);
+    setAdvInheritanceDisabled(pathInheritanceDisabled);
+    setAdvInheritancePromptOpen(false);
     setAdvReplaceChildren(false);
     setAdvancedSecurityModalOpen(true);
     try {
@@ -1083,9 +1098,13 @@ export function EntryPropertiesWindow({
         path: propsData.path,
         acls: advAcls,
         recursive: advReplaceChildren,
+        inheritanceDisabled: advInheritanceDisabled,
       });
       const updated = await fetchPathAcls(propsData.path);
       setPathAcls(updated.acls);
+      const nextDisabled = Boolean(updated.inheritanceDisabled ?? advInheritanceDisabled);
+      setPathInheritanceDisabled(nextDisabled);
+      setAdvInheritanceDisabled(nextDisabled);
       if (closeAfter) {
         setAdvancedSecurityModalOpen(false);
       }
@@ -2016,7 +2035,7 @@ export function EntryPropertiesWindow({
                           isGroup: p.isGroup,
                           perms: p.access === 'read' ? 'r-x' : 'rwx',
                         })),
-                      recursive: true,
+                      recursive: false,
                     })
                       .then(() => {
                         setPermissionsModalOpen(false);

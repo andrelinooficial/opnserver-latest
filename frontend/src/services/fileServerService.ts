@@ -151,6 +151,7 @@ export interface PathAclsResponse {
   ok: boolean;
   path: string;
   editable: boolean;
+  inheritanceDisabled?: boolean;
   acls: FilesystemAclEntry[];
 }
 
@@ -164,8 +165,9 @@ export function savePathAcls(payload: {
   path: string;
   acls: FilesystemAclEntry[];
   recursive: boolean;
-}): Promise<{ ok: boolean; path: string }> {
-  return apiRequest<{ ok: boolean; path: string }>('/fileserver/path-acls', {
+  inheritanceDisabled?: boolean;
+}): Promise<{ ok: boolean; path: string; inheritanceDisabled?: boolean }> {
+  return apiRequest<{ ok: boolean; path: string; inheritanceDisabled?: boolean }>('/fileserver/path-acls', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

@@ -104,6 +104,7 @@ class SetPathAclsPayload(BaseModel):
     path: str = Field(..., min_length=1, max_length=512)
     acls: list[FilesystemAclEntry] = Field(default_factory=list, max_length=100)
     recursive: bool = False
+    inheritanceDisabled: bool = False
 
 
 def _call_authd(payload: dict[str, Any], timeout_sec: float = 25.0) -> dict[str, Any]:
@@ -531,6 +532,7 @@ def set_path_acls(
             "path": str(resolved_target),
             "acls": [e.model_dump() for e in payload.acls],
             "recursive": payload.recursive,
+            "inheritanceDisabled": payload.inheritanceDisabled,
         },
         timeout_sec=35.0,
     )

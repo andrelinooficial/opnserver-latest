@@ -7504,9 +7504,13 @@ def _get_smb_share_permissions(raw_name: str) -> dict[str, object]:
 
         for p, lvl in seen_principals.items():
             is_grp = p.startswith("@")
+            clean_p = p.lstrip("@")
+            if clean_p.lower() in {"domain users", "everyone"}:
+                clean_p = "Todos"
+                is_grp = True
             share_perms.append(
                 {
-                    "principal": p.lstrip("@"),
+                    "principal": clean_p,
                     "isGroup": is_grp,
                     "access": lvl,
                 }
@@ -7820,7 +7824,18 @@ def _get_path_acls(raw_path: str) -> dict[str, object]:
                                         "perms": effective_perms,
                                     }
                                 )
-        return {"ok": True, "path": str(target), "editable": editable, "acls": acls}
+        inheritance_disabled = False
+        try:
+            inheritance_disabled = os.getxattr(str(target), "user.opnserver.noinherit") == b"1"
+        except OSError:
+            inheritance_disabled = False
+        return {
+            "ok": True,
+            "path": str(target),
+            "editable": editable,
+            "inheritanceDisabled": inheritance_disabled,
+            "acls": acls,
+        }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -7997,9 +8012,23 @@ def _set_path_acls(req: dict) -> dict[str, object]:
 
         entries = req.get("acls")
         recursive = bool(req.get("recursive", False))
+        inheritance_disabled = bool(req.get("inheritanceDisabled", False))
         applied_count = _apply_acl_sync(target, entries if isinstance(entries, list) else None, recursive)
 
-        return {"ok": True, "path": str(target), "appliedCount": applied_count}
+        try:
+            if inheritance_disabled:
+                os.setxattr(str(target), "user.opnserver.noinherit", b"1")
+            else:
+                os.removexattr(str(target), "user.opnserver.noinherit")
+        except OSError:
+            pass
+
+        return {
+            "ok": True,
+            "path": str(target),
+            "appliedCount": applied_count,
+            "inheritanceDisabled": inheritance_disabled,
+        }
     except PermissionError as exc:
         return {"ok": False, "status_code": 403, "error": str(exc)}
     except Exception as exc:
