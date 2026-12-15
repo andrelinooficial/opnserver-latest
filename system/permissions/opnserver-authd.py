@@ -7810,12 +7810,14 @@ def _get_path_acls(raw_path: str) -> dict[str, object]:
                         if len(parts) >= 3:
                             kind, entity, perms = parts[0], parts[1], parts[2]
                             entity = entity.replace("\\134", "\\").replace("\\\\", "\\")
+                            eff_match = re.search(r"#effective:([rwx-]{3})", stripped)
+                            effective_perms = eff_match.group(1) if eff_match else perms[:3]
                             if entity:
                                 acls.append(
                                     {
                                         "principal": entity,
                                         "isGroup": kind == "group",
-                                        "perms": perms[:3],
+                                        "perms": effective_perms,
                                     }
                                 )
         return {"ok": True, "path": str(target), "editable": editable, "acls": acls}
@@ -7823,11 +7825,35 @@ def _get_path_acls(raw_path: str) -> dict[str, object]:
         return {"ok": False, "error": str(exc)}
 
 
+def _clear_stale_ntacl(target: Path, recursive: bool) -> None:
+    """Remove xattr security.NTACL obsoleto para que o vfs_acl_xattr do Samba avalie as ACLs POSIX atuais."""
+    def _drop(p: Path) -> None:
+        try:
+            os.removexattr(str(p), "security.NTACL")
+        except OSError:
+            pass
+
+    _drop(target)
+    if recursive and target.is_dir():
+        for root, dirs, files in os.walk(target):
+            root_p = Path(root)
+            for d in dirs:
+                _drop(root_p / d)
+            for f in files:
+                _drop(root_p / f)
+
+
 def _apply_acl_sync(target: Path, entries: list | None, recursive: bool) -> int:
     """Sincroniza ACLs POSIX nomeadas (adiciona/atualiza e remove excluídas), preservando opnadmin e apiopnserver."""
     setfacl_bin = shutil.which("setfacl") or "/usr/bin/setfacl"
     if not Path(setfacl_bin).is_file():
         raise RuntimeError("Utilitário 'setfacl' (pacote acl) não encontrado no servidor.")
+
+    if target.is_relative_to(_SMB_SHARES_ROOT) and _SMB_SHARES_ROOT.exists():
+        try:
+            os.chmod(_SMB_SHARES_ROOT, 0o2771)
+        except OSError:
+            pass
 
     acl_specs: list[str] = []
     desired_keys: set[tuple[str, str]] = {("g", _resolve_acl_entity(ALLOWED_LOCAL_GROUP, True))}
@@ -7957,6 +7983,7 @@ def _apply_acl_sync(target: Path, entries: list | None, recursive: bool) -> int:
                     )
             parent = parent.parent
 
+    _clear_stale_ntacl(target, recursive=recursive)
     return len(acl_specs)
 
 
