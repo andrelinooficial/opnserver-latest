@@ -7156,7 +7156,6 @@ _FASTSHARE_GLOBAL_DIRECTIVES: tuple[tuple[str, str], ...] = (
     ("kernel change notify", "yes"),
     ("smb2 leases", "no"),
     ("csc policy", "disable"),
-    ("directory name cache size", "0"),
     ("aio read size", "1"),
     ("aio write size", "1"),
     ("use sendfile", "yes"),
@@ -7199,7 +7198,7 @@ def _ensure_smb_global_fastshare_options() -> None:
         for k, v in _FASTSHARE_GLOBAL_DIRECTIVES
         if global_kv.get(k, "").strip().lower() != v.lower()
     ]
-    if missing:
+    if missing or "directory name cache size" in global_kv:
         def _mutate(original_text: str) -> str:
             parsed = _parse_smb_conf_sections(original_text)
             out_chunks: list[str] = []
@@ -7215,6 +7214,8 @@ def _ensure_smb_global_fastshare_options() -> None:
                         stripped = ln.strip()
                         if "=" in stripped and not stripped.startswith(("#", ";")):
                             k = stripped.split("=", 1)[0].strip().lower()
+                            if k == "directory name cache size":
+                                continue
                             if k in desired_map:
                                 updated_lines.append(f"\t{k} = {desired_map[k]}")
                                 continue
