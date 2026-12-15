@@ -134,8 +134,8 @@ export function fetchSharePermissions(name: string): Promise<SharePermissionsRes
 export function saveSharePermissions(payload: {
   name: string;
   sharePermissions: SharePermissionEntry[];
-  filesystemAcls: FilesystemAclEntry[];
-  recursive: boolean;
+  filesystemAcls?: FilesystemAclEntry[];
+  recursive?: boolean;
 }): Promise<{ ok: boolean; name: string }> {
   return apiRequest<{ ok: boolean; name: string }>('/fileserver/permissions', {
     method: 'POST',

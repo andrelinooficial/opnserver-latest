@@ -91,7 +91,7 @@ class FilesystemAclEntry(BaseModel):
 class SetSharePermissionsPayload(BaseModel):
     name: str = Field(..., min_length=1, max_length=64)
     sharePermissions: list[SharePermissionEntry] = Field(default_factory=list, max_length=100)
-    filesystemAcls: list[FilesystemAclEntry] = Field(default_factory=list, max_length=100)
+    filesystemAcls: list[FilesystemAclEntry] | None = Field(default=None, max_length=100)
     recursive: bool = False
 
 
@@ -405,16 +405,17 @@ def set_share_permissions(
     for entry in payload.sharePermissions:
         if not _PRINCIPAL_RE.match(entry.principal.strip()):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Principal inválido: {entry.principal}")
-    for entry in payload.filesystemAcls:
-        if not _PRINCIPAL_RE.match(entry.principal.strip()):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Principal ACL inválido: {entry.principal}")
+    if payload.filesystemAcls is not None:
+        for entry in payload.filesystemAcls:
+            if not _PRINCIPAL_RE.match(entry.principal.strip()):
+                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Principal ACL inválido: {entry.principal}")
 
     res = _call_authd(
         {
             "action": "set_smb_share_permissions",
             "name": clean_name,
             "sharePermissions": [e.model_dump() for e in payload.sharePermissions],
-            "filesystemAcls": [e.model_dump() for e in payload.filesystemAcls],
+            "filesystemAcls": [e.model_dump() for e in payload.filesystemAcls] if payload.filesystemAcls is not None else None,
             "recursive": payload.recursive,
         },
         timeout_sec=35.0,
@@ -430,7 +431,7 @@ def set_share_permissions(
         admin_user,
         "set_share_permissions",
         clean_name,
-        f"success (smb={len(payload.sharePermissions)}, acl={len(payload.filesystemAcls)}, recursive={payload.recursive})",
+        f"success (smb={len(payload.sharePermissions)}, acl={len(payload.filesystemAcls or [])}, recursive={payload.recursive})",
         request,
     )
     return res

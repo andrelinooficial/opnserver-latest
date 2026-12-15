@@ -1004,13 +1004,15 @@ export function EntryPropertiesWindow({
       await saveSharePermissions({
         name: finalName,
         sharePermissions: effectivePerms,
-        filesystemAcls: effectivePerms
-          .filter((p) => p.access !== 'deny')
-          .map((p) => ({
-            principal: p.principal,
-            isGroup: p.isGroup,
-            perms: p.access === 'read' ? 'r-x' : 'rwx',
-          })),
+        filesystemAcls: matchedShare
+          ? undefined
+          : effectivePerms
+              .filter((p) => p.access !== 'deny')
+              .map((p) => ({
+                principal: p.principal,
+                isGroup: p.isGroup,
+                perms: p.access === 'read' ? 'r-x' : 'rwx',
+              })),
         recursive: false,
       });
 
@@ -2028,14 +2030,6 @@ export function EntryPropertiesWindow({
                     void saveSharePermissions({
                       name: matchedShare.name,
                       sharePermissions: effectivePerms,
-                      filesystemAcls: effectivePerms
-                        .filter((p) => p.access !== 'deny')
-                        .map((p) => ({
-                          principal: p.principal,
-                          isGroup: p.isGroup,
-                          perms: p.access === 'read' ? 'r-x' : 'rwx',
-                        })),
-                      recursive: false,
                     })
                       .then(() => {
                         setPermissionsModalOpen(false);
