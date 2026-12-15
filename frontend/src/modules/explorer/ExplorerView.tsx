@@ -1337,13 +1337,15 @@ export function ExplorerView({
   }
 
   const loadSectionData = useCallback(
-    async (targetSection: ExplorerSection, targetPath = '') => {
+    async (targetSection: ExplorerSection, targetPath = '', silent = false) => {
       const reqId = ++loadSeqRef.current;
-      setLoading(true);
-      setSelectedItemNames([]);
-      setUserFolderNotice(null);
-      setEntries([]);
-      setResolvedDirectoryPath('');
+      if (!silent) {
+        setLoading(true);
+        setSelectedItemNames([]);
+        setUserFolderNotice(null);
+        setEntries([]);
+        setResolvedDirectoryPath('');
+      }
       try {
         if (targetSection === 'desktop') {
           const [, desktopRes] = await Promise.all([
@@ -1413,7 +1415,7 @@ export function ExplorerView({
           setError(null);
         }
       } catch (err) {
-        if (loadSeqRef.current !== reqId) return;
+        if (loadSeqRef.current !== reqId || silent) return;
         setError(
           err instanceof Error
             ? err.message
@@ -1423,7 +1425,7 @@ export function ExplorerView({
               )
         );
       } finally {
-        if (loadSeqRef.current === reqId) {
+        if (loadSeqRef.current === reqId && !silent) {
           setLoading(false);
         }
       }
@@ -1468,6 +1470,43 @@ export function ExplorerView({
   useEffect(() => {
     void loadSectionData(section, currentPath);
   }, [section, currentPath, loadSectionData]);
+
+  useEffect(() => {
+    const activeDir = (resolvedDirectoryPath || currentPath || '').replace(/\/+$/, '');
+    const isShareScope =
+      section === 'fileserver' ||
+      (section === 'directory' &&
+        (activeDir === '/srv/shares' || activeDir.startsWith('/srv/shares/')));
+    if (!isShareScope) return;
+
+    const triggerSilentRefresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (pendingNewFolderParent || entryPropertiesPath) return;
+      void loadSectionData(section, currentPath, true);
+    };
+
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        triggerSilentRefresh();
+      }
+    };
+
+    window.addEventListener('focus', triggerSilentRefresh);
+    document.addEventListener('visibilitychange', handleVisibility);
+    const timer = window.setInterval(triggerSilentRefresh, 6000);
+    return () => {
+      window.removeEventListener('focus', triggerSilentRefresh);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(timer);
+    };
+  }, [
+    currentPath,
+    entryPropertiesPath,
+    loadSectionData,
+    pendingNewFolderParent,
+    resolvedDirectoryPath,
+    section,
+  ]);
 
   const refreshTrashCount = useCallback(async () => {
     try {

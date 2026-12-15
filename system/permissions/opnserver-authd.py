@@ -7151,6 +7151,122 @@ def _build_share_stanza_lines(
     return lines
 
 
+_FASTSHARE_GLOBAL_DIRECTIVES: tuple[tuple[str, str], ...] = (
+    ("change notify", "yes"),
+    ("kernel change notify", "yes"),
+    ("aio read size", "1"),
+    ("aio write size", "1"),
+    ("use sendfile", "yes"),
+    ("min receivefile size", "16384"),
+)
+_FASTSHARE_INITIALIZED = False
+
+
+def _ensure_smb_global_fastshare_options() -> None:
+    """Garante diretivas FastShare no [global] do smb.conf e limite de inotify no kernel."""
+    global _FASTSHARE_INITIALIZED
+    if _FASTSHARE_INITIALIZED:
+        return
+
+    try:
+        watches_file = Path("/proc/sys/fs/inotify/max_user_watches")
+        if watches_file.exists():
+            cur_watches = int(watches_file.read_text(encoding="utf-8").strip())
+            if cur_watches < 524288:
+                watches_file.write_text("524288\n", encoding="utf-8")
+                sysctl_conf = Path("/etc/sysctl.d/99-opnserver-inotify.conf")
+                if not sysctl_conf.exists():
+                    sysctl_conf.write_text("fs.inotify.max_user_watches=524288\n", encoding="utf-8")
+    except Exception:
+        pass
+
+    smb_conf = Path("/etc/samba/smb.conf")
+    if not smb_conf.exists():
+        return
+
+    sections = _parse_smb_conf_sections(smb_conf.read_text(encoding="utf-8", errors="replace"))
+    global_kv: dict[str, str] = {}
+    for sec_name, sec_lines in sections:
+        if sec_name.lower() == "global":
+            global_kv = _parse_section_kv(sec_lines)
+            break
+
+    missing = [
+        (k, v)
+        for k, v in _FASTSHARE_GLOBAL_DIRECTIVES
+        if global_kv.get(k, "").strip().lower() != v.lower()
+    ]
+    if missing:
+        def _mutate(original_text: str) -> str:
+            parsed = _parse_smb_conf_sections(original_text)
+            out_chunks: list[str] = []
+            for sec_name, sec_lines in parsed:
+                if not sec_name:
+                    out_chunks.extend(sec_lines)
+                    continue
+                if sec_name.lower() == "global":
+                    existing_keys = {k.lower() for k in _parse_section_kv(sec_lines)}
+                    updated_lines: list[str] = []
+                    desired_map = dict(_FASTSHARE_GLOBAL_DIRECTIVES)
+                    for ln in sec_lines:
+                        stripped = ln.strip()
+                        if "=" in stripped and not stripped.startswith(("#", ";")):
+                            k = stripped.split("=", 1)[0].strip().lower()
+                            if k in desired_map:
+                                updated_lines.append(f"\t{k} = {desired_map[k]}")
+                                continue
+                        updated_lines.append(ln)
+                    for k, v in _FASTSHARE_GLOBAL_DIRECTIVES:
+                        if k.lower() not in existing_keys:
+                            updated_lines.append(f"\t{k} = {v}")
+                    out_chunks.append(f"[{sec_name}]")
+                    out_chunks.extend(updated_lines)
+                else:
+                    out_chunks.append(f"[{sec_name}]")
+                    out_chunks.extend(sec_lines)
+            return "\n".join(out_chunks).rstrip() + "\n"
+
+        _transactional_smb_conf_update(_mutate)
+
+    _FASTSHARE_INITIALIZED = True
+
+
+def _close_smb_shares_for_path(target: Path) -> None:
+    """Fecha conexões SMB ativas dos compartilhamentos que cobrem o diretório alterado para efeito imediato."""
+    smb_conf = Path("/etc/samba/smb.conf")
+    smbcontrol_bin = shutil.which("smbcontrol") or "/usr/bin/smbcontrol"
+    if not smb_conf.exists() or not Path(smbcontrol_bin).is_file():
+        return
+
+    resolved_target = target.resolve(strict=False)
+    sections = _parse_smb_conf_sections(smb_conf.read_text(encoding="utf-8", errors="replace"))
+    matched_shares: list[str] = []
+    for sec_name, sec_lines in sections:
+        if not sec_name or sec_name.lower() == "global":
+            continue
+        kv = _parse_section_kv(sec_lines)
+        raw_p = kv.get("path", "").strip()
+        if not raw_p:
+            continue
+        share_path = Path(raw_p).resolve(strict=False)
+        if (
+            resolved_target == share_path
+            or resolved_target.is_relative_to(share_path)
+            or share_path.is_relative_to(resolved_target)
+        ):
+            matched_shares.append(sec_name)
+
+    for share_name in matched_shares:
+        for proc in ("smbd", "all"):
+            subprocess.run(
+                [smbcontrol_bin, proc, "close-share", share_name],
+                capture_output=True,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+
+
 def _ensure_srv_shares_permissions(target_dir: Path | None = None) -> None:
     """Garante /srv/shares e subpastas com permissão total para o grupo local opnadmin (e apiopnserver)."""
     _SMB_SHARES_ROOT.mkdir(parents=True, exist_ok=True)
@@ -7322,6 +7438,7 @@ def _create_smb_share(req: dict) -> dict[str, object]:
         raw_max_conn = req.get("maxConnections")
         max_conn = int(raw_max_conn) if raw_max_conn is not None and str(raw_max_conn).isdigit() else None
 
+        _ensure_smb_global_fastshare_options()
         _ensure_srv_shares_permissions(target_path)
 
         def _mutate(original_text: str) -> str:
@@ -7340,6 +7457,7 @@ def _create_smb_share(req: dict) -> dict[str, object]:
             block = "\n".join([f"[{name}]", *stanza_lines])
             return original_text.rstrip() + "\n\n" + block + "\n"
 
+        _ensure_smb_global_fastshare_options()
         _transactional_smb_conf_update(_mutate)
         return {"ok": True, "name": name, "path": str(target_path)}
     except PermissionError as exc:
@@ -7404,6 +7522,7 @@ def _update_smb_share(req: dict) -> dict[str, object]:
                 raise ValueError(f"Compartilhamento '{name}' não encontrado no smb.conf.")
             return "\n".join(out_chunks).rstrip() + "\n"
 
+        _ensure_smb_global_fastshare_options()
         _transactional_smb_conf_update(_mutate)
         smbcontrol_bin = shutil.which("smbcontrol") or "/usr/bin/smbcontrol"
         if Path(smbcontrol_bin).is_file():
@@ -7445,6 +7564,7 @@ def _delete_smb_share(raw_name: str) -> dict[str, object]:
                 raise ValueError(f"Compartilhamento '{name}' não encontrado.")
             return "\n".join(out_chunks).rstrip() + "\n"
 
+        _ensure_smb_global_fastshare_options()
         _transactional_smb_conf_update(_mutate)
         smbcontrol_bin = shutil.which("smbcontrol") or "/usr/bin/smbcontrol"
         if Path(smbcontrol_bin).is_file():
@@ -7648,6 +7768,7 @@ def _set_smb_share_permissions(req: dict) -> dict[str, object]:
                 raise ValueError(f"Compartilhamento '{name}' não encontrado.")
             return "\n".join(out_chunks).rstrip() + "\n"
 
+        _ensure_smb_global_fastshare_options()
         _transactional_smb_conf_update(_mutate)
         smbcontrol_bin = shutil.which("smbcontrol") or "/usr/bin/smbcontrol"
         if Path(smbcontrol_bin).is_file():
@@ -8014,6 +8135,8 @@ def _set_path_acls(req: dict) -> dict[str, object]:
         recursive = bool(req.get("recursive", False))
         inheritance_disabled = bool(req.get("inheritanceDisabled", False))
         applied_count = _apply_acl_sync(target, entries if isinstance(entries, list) else None, recursive)
+        _ensure_smb_global_fastshare_options()
+        _close_smb_shares_for_path(target)
 
         try:
             if inheritance_disabled:
