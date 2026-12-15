@@ -1092,6 +1092,7 @@ export function ExplorerView({
   );
   const [userFoldersDialogOpen, setUserFoldersDialogOpen] = useState(false);
   const [draftShowMediaFolders, setDraftShowMediaFolders] = useState(false);
+  const [deleteWarningMsg, setDeleteWarningMsg] = useState<string | null>(null);
   const [search, setSearch] = useState('');
 
   useEffect(() => {
@@ -1696,8 +1697,7 @@ export function ExplorerView({
                 'Could not move to Recycle Bin.',
                 'Não foi possível mover para a Lixeira.'
               );
-        setError(msg);
-        setClipboardFeedback(msg);
+        setDeleteWarningMsg(msg);
       }
     },
     [currentPath, loadSectionData, refreshTrashCount, section, t]
@@ -5572,6 +5572,36 @@ export function ExplorerView({
                 }}
               >
                 {t('Save', 'Salvar')}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(deleteWarningMsg)}
+        onOpenChange={(_, data) => {
+          if (!data.open) {
+            setDeleteWarningMsg(null);
+          }
+        }}
+      >
+        <DialogSurface style={{ maxWidth: '420px' }}>
+          <DialogBody>
+            <DialogTitle>
+              {t('Cannot delete folder', 'Não é possível excluir a pasta')}
+            </DialogTitle>
+            <DialogContent>
+              <Text size={300} style={{ color: '#111827' }}>
+                {deleteWarningMsg}
+              </Text>
+            </DialogContent>
+            <DialogActions>
+              <Button
+                appearance="primary"
+                onClick={() => setDeleteWarningMsg(null)}
+              >
+                OK
               </Button>
             </DialogActions>
           </DialogBody>

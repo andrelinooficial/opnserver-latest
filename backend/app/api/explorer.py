@@ -1124,6 +1124,14 @@ def rename_entry(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Item não encontrado: {target}",
         )
+    if target.is_dir():
+        active_share = _find_active_smb_share_for_path(target)
+        if active_share:
+            _record_explorer_audit(db, session, request, "rename_blocked_shared", f"{target} ({active_share})")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Esta pasta está sendo compartilhada no momento, remova o compartilhamento antes de renomear.",
+            )
 
     destination = (target.parent / new_name).resolve()
     if destination.parent != target.parent:
@@ -1369,6 +1377,34 @@ def delete_or_empty_trash(
     return {"emptied": removed_count}
 
 
+def _find_active_smb_share_for_path(target: Path) -> str | None:
+    """Retorna o nome do compartilhamento SMB se o diretório ou alguma subpasta estiver compartilhada no smb.conf."""
+    smb_conf = Path("/etc/samba/smb.conf")
+    if not smb_conf.exists():
+        return None
+    try:
+        resolved_target = target.resolve(strict=False)
+        current_section = ""
+        for raw_line in smb_conf.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith(("#", ";")):
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                current_section = line[1:-1].strip()
+                continue
+            if not current_section or current_section.lower() == "global":
+                continue
+            if "=" in line:
+                key, val = line.split("=", 1)
+                if key.strip().lower() == "path":
+                    share_path = Path(val.strip()).resolve(strict=False)
+                    if share_path == resolved_target or share_path.is_relative_to(resolved_target):
+                        return current_section
+    except OSError:
+        return None
+    return None
+
+
 @router.delete("/entry")
 def delete_entry(
     request: Request,
@@ -1389,6 +1425,14 @@ def delete_entry(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Item não encontrado: {target}",
         )
+    if target.is_dir():
+        active_share = _find_active_smb_share_for_path(target)
+        if active_share:
+            _record_explorer_audit(db, session, request, "delete_blocked_shared", f"{target} ({active_share})")
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Esta pasta está sendo compartilhada no momento, remova o compartilhamento antes de excluir.",
+            )
 
     if permanent:
         try:
