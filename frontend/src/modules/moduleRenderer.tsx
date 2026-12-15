@@ -26,6 +26,7 @@ export interface ModuleRenderContext {
     path?: string;
     nonce: number;
   } | null;
+  onExplorerLocationChange?: (label: string) => void;
 }
 
 /**
@@ -40,6 +41,7 @@ export function renderModuleContent({
   onOpenModule,
   notepadLaunchFile,
   explorerLaunchSection,
+  onExplorerLocationChange,
 }: ModuleRenderContext): ReactNode | null {
   switch (module.id) {
     // Módulos principais V1
@@ -61,6 +63,7 @@ export function renderModuleContent({
           initialSection="this-pc"
           launchSection={explorerLaunchSection}
           onOpenModule={onOpenModule}
+          onLocationChange={onExplorerLocationChange}
         />
       );
     case 'notepad':

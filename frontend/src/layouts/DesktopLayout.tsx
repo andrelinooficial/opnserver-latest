@@ -26,6 +26,7 @@ import {
   ClipboardPaste20Regular,
   DataTrending20Regular,
   Desktop20Regular,
+  Dismiss20Regular,
   FolderAdd20Regular,
   FullScreenMaximize20Regular,
   FullScreenMinimize20Regular,
@@ -276,6 +277,104 @@ const useStyles = makeStyles({
     backgroundColor: 'rgba(255, 255, 255, 0.88)',
     boxShadow: `inset 0 -2px 0 ${tokens.colorBrandBackground}`,
   },
+  taskbarAppButtonStacked: {
+    marginRight: '6px',
+    boxShadow:
+      'inset 0 -2px 0 rgba(0, 0, 0, 0.28), 4px 0 0 -1px rgba(255, 255, 255, 0.72), 5px 0 0 -1px rgba(100, 116, 139, 0.45), 8px 0 0 -2px rgba(255, 255, 255, 0.5), 9px 0 0 -2px rgba(100, 116, 139, 0.3)',
+  },
+  taskbarAppButtonStackedActive: {
+    marginRight: '6px',
+    boxShadow: `inset 0 -2px 0 ${tokens.colorBrandBackground}, 4px 0 0 -1px rgba(255, 255, 255, 0.85), 5px 0 0 -1px rgba(100, 116, 139, 0.45), 8px 0 0 -2px rgba(255, 255, 255, 0.55), 9px 0 0 -2px rgba(100, 116, 139, 0.3)`,
+  },
+  taskbarPreviewWrapper: {
+    position: 'fixed',
+    bottom: '50px',
+    paddingBottom: '8px',
+    zIndex: 1300,
+  },
+  taskbarPreviewPopup: {
+    backgroundColor: 'rgba(243, 246, 250, 0.96)',
+    backdropFilter: 'blur(20px)',
+    border: '1px solid rgba(15, 23, 42, 0.14)',
+    borderRadius: '10px',
+    boxShadow: '0 14px 36px rgba(15, 23, 42, 0.22)',
+    padding: '8px',
+    display: 'flex',
+    gap: '8px',
+    maxWidth: 'calc(100vw - 24px)',
+    overflowX: 'auto',
+  },
+  taskbarPreviewCard: {
+    width: '172px',
+    borderRadius: '8px',
+    border: '1px solid rgba(148, 163, 184, 0.35)',
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+    padding: '8px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '8px',
+    cursor: 'pointer',
+    textAlign: 'left',
+    transitionProperty: 'background-color, border-color, box-shadow',
+    transitionDuration: '120ms',
+    ':hover': {
+      backgroundColor: '#ffffff',
+      border: '1px solid rgba(100, 116, 139, 0.4)',
+      boxShadow: '0 4px 12px rgba(15, 23, 42, 0.1)',
+    },
+  },
+  taskbarPreviewCardActive: {
+    backgroundColor: '#ffffff',
+    border: '1px solid rgba(100, 116, 139, 0.52)',
+    boxShadow: '0 4px 12px rgba(15, 23, 42, 0.12)',
+  },
+  taskbarPreviewCardHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '6px',
+  },
+  taskbarPreviewCardTitle: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    minWidth: 0,
+    flex: 1,
+    fontSize: '12px',
+    fontWeight: 600,
+    color: '#0f172a',
+  },
+  taskbarPreviewCloseBtn: {
+    width: '20px',
+    height: '20px',
+    borderRadius: '4px',
+    border: 'none',
+    backgroundColor: 'transparent',
+    color: '#64748b',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    cursor: 'pointer',
+    flexShrink: 0,
+    ':hover': {
+      backgroundColor: '#ef4444',
+      color: '#ffffff',
+    },
+  },
+  taskbarPreviewThumb: {
+    height: '62px',
+    borderRadius: '5px',
+    backgroundColor: '#f8fafc',
+    border: '1px solid #e2e8f0',
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '4px',
+    padding: '6px',
+    color: '#475569',
+    fontSize: '11px',
+  },
   taskbarPinHint: {
     marginLeft: '8px',
     color: tokens.colorBrandForeground1,
@@ -410,10 +509,10 @@ export function DesktopLayout() {
       return false;
     }
   });
-  const [openOrder, setOpenOrder] = useState<OpnModuleId[]>(() =>
+  const [openOrder, setOpenOrder] = useState<string[]>(() =>
     shouldOpenDashboardOnMount ? ['dashboard'] : []
   );
-  const [zOrder, setZOrder] = useState<OpnModuleId[]>(() =>
+  const [zOrder, setZOrder] = useState<string[]>(() =>
     shouldOpenDashboardOnMount ? ['dashboard'] : []
   );
 
@@ -426,7 +525,7 @@ export function DesktopLayout() {
       }
     }
   }, [shouldOpenDashboardOnMount]);
-  const [minimizedIds, setMinimizedIds] = useState<OpnModuleId[]>([]);
+  const [minimizedIds, setMinimizedIds] = useState<string[]>([]);
   const [dragState, setDragState] = useState<DragState | null>(null);
   const [selectionBox, setSelectionBox] = useState<SelectionBoxState | null>(
     null
@@ -663,9 +762,13 @@ export function DesktopLayout() {
 
   const taskbarModules = useMemo(() => {
     const ids = [...pinnedModules];
-    openOrder.forEach((id) => {
-      if (!ids.includes(id)) {
-        ids.push(id);
+    openOrder.forEach((winId) => {
+      const modId: OpnModuleId =
+        winId === 'explorer' || winId.startsWith('explorer-')
+          ? 'explorer'
+          : (winId as OpnModuleId);
+      if (!ids.includes(modId)) {
+        ids.push(modId);
       }
     });
     return ids
@@ -903,28 +1006,71 @@ export function DesktopLayout() {
 
   const { time, day } = formatSystemClock(now);
 
-  function focusWindow(moduleId: OpnModuleId) {
-    setMinimizedIds((prev) => prev.filter((id) => id !== moduleId));
-    setZOrder((prev) => [...prev.filter((id) => id !== moduleId), moduleId]);
+  function focusWindow(windowId: string) {
+    setMinimizedIds((prev) => prev.filter((id) => id !== windowId));
+    setZOrder((prev) => [...prev.filter((id) => id !== windowId), windowId]);
     setStartMenuOpen(false);
     setTaskbarMenuPos(null);
     setDesktopMenuPos(null);
+    setExplorerPreviewAnchor(null);
+  }
+
+  function openExplorerWindow(
+    section: ExplorerSection,
+    path?: string,
+    initialTitle?: string
+  ) {
+    if (section === 'trash') {
+      const existingTrashId = openOrder.find(
+        (id) =>
+          (id === 'explorer' || id.startsWith('explorer-')) &&
+          explorerInstances[id]?.launchSection.section === 'trash'
+      );
+      if (existingTrashId) {
+        focusWindow(existingTrashId);
+        setSelectedIcons(['trash']);
+        return;
+      }
+    }
+
+    explorerSeqRef.current += 1;
+    const windowId = `explorer-${Date.now()}-${explorerSeqRef.current}`;
+    const fallbackTitle =
+      section === 'trash'
+        ? t('Recycle Bin', 'Lixeira')
+        : section === 'fileserver'
+        ? 'File Server'
+        : section === 'directory' && path
+        ? path.split('/').filter(Boolean).pop() ?? path
+        : t('This PC', 'Este Computador');
+
+    setExplorerInstances((prev) => ({
+      ...prev,
+      [windowId]: {
+        windowId,
+        locationTitle: initialTitle || fallbackTitle,
+        launchSection: {
+          section,
+          path,
+          nonce: Date.now(),
+        },
+      },
+    }));
+    setOpenOrder((prev) => [...prev, windowId]);
+    focusWindow(windowId);
+    setSelectedIcons([section === 'trash' ? 'trash' : 'explorer']);
   }
 
   function handleOpenModule(
     moduleId: OpnModuleId,
-    launchParams?: { filePath?: string }
+    launchParams?: { filePath?: string; preserveExplorerSection?: boolean }
   ) {
     if (moduleId === 'trash') {
-      setExplorerLaunchSection({ section: 'trash', nonce: Date.now() });
-      setOpenOrder((prev) =>
-        prev.includes('explorer') ? prev : [...prev, 'explorer']
-      );
-      focusWindow('explorer');
-      setSelectedIcons(['trash']);
-      setStartMenuOpen(false);
-      setTaskbarMenuPos(null);
-      setDesktopMenuPos(null);
+      openExplorerWindow('trash', undefined, t('Recycle Bin', 'Lixeira'));
+      return;
+    }
+    if (moduleId === 'explorer') {
+      openExplorerWindow('this-pc', undefined, t('This PC', 'Este Computador'));
       return;
     }
     if (moduleId === 'notepad') {
@@ -949,11 +1095,25 @@ export function DesktopLayout() {
     path: string;
     nonce: number;
   } | null>(null);
-  const [explorerLaunchSection, setExplorerLaunchSection] = useState<{
-    section: ExplorerSection;
-    path?: string;
-    nonce: number;
+  const explorerSeqRef = useRef(0);
+  const [explorerInstances, setExplorerInstances] = useState<
+    Record<
+      string,
+      {
+        windowId: string;
+        locationTitle: string;
+        launchSection: {
+          section: ExplorerSection;
+          path?: string;
+          nonce: number;
+        };
+      }
+    >
+  >({});
+  const [explorerPreviewAnchor, setExplorerPreviewAnchor] = useState<{
+    left: number;
   } | null>(null);
+  const explorerPreviewTimerRef = useRef<number | null>(null);
   const [trashHasItems, setTrashHasItems] = useState(false);
   const [confirmEmptyTrashOpen, setConfirmEmptyTrashOpen] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
@@ -1501,22 +1661,102 @@ export function DesktopLayout() {
     setTaskbarMenuPos(null);
   }
 
-  function handleMinimizeWindow(moduleId: OpnModuleId) {
-    setMinimizedIds((prev) =>
-      prev.includes(moduleId) ? prev : [...prev, moduleId]
-    );
-  }
+  const openExplorerIds = useMemo(
+    () => openOrder.filter((id) => id === 'explorer' || id.startsWith('explorer-')),
+    [openOrder]
+  );
 
-  function handleCloseWindow(moduleId: OpnModuleId) {
-    setOpenOrder((prev) => prev.filter((id) => id !== moduleId));
-    setZOrder((prev) => prev.filter((id) => id !== moduleId));
-    setMinimizedIds((prev) => prev.filter((id) => id !== moduleId));
-    if (moduleId === 'notepad') {
-      setNotepadLaunchFile(null);
+  function cancelExplorerPreviewClose() {
+    if (explorerPreviewTimerRef.current !== null) {
+      window.clearTimeout(explorerPreviewTimerRef.current);
+      explorerPreviewTimerRef.current = null;
     }
   }
 
-  function handleTaskbarButtonClick(moduleId: OpnModuleId) {
+  function scheduleExplorerPreviewClose() {
+    cancelExplorerPreviewClose();
+    explorerPreviewTimerRef.current = window.setTimeout(() => {
+      setExplorerPreviewAnchor(null);
+    }, 180);
+  }
+
+  function handleMinimizeWindow(windowId: string) {
+    setMinimizedIds((prev) =>
+      prev.includes(windowId) ? prev : [...prev, windowId]
+    );
+  }
+
+  function handleCloseWindow(windowId: string) {
+    setOpenOrder((prev) => prev.filter((id) => id !== windowId));
+    setZOrder((prev) => prev.filter((id) => id !== windowId));
+    setMinimizedIds((prev) => prev.filter((id) => id !== windowId));
+    if (windowId === 'notepad') {
+      setNotepadLaunchFile(null);
+    }
+    if (windowId === 'explorer' || windowId.startsWith('explorer-')) {
+      setExplorerInstances((prev) => {
+        const next = { ...prev };
+        delete next[windowId];
+        return next;
+      });
+    }
+  }
+
+  function handleCloseAllExplorerWindows() {
+    setOpenOrder((prev) =>
+      prev.filter((id) => id !== 'explorer' && !id.startsWith('explorer-'))
+    );
+    setZOrder((prev) =>
+      prev.filter((id) => id !== 'explorer' && !id.startsWith('explorer-'))
+    );
+    setMinimizedIds((prev) =>
+      prev.filter((id) => id !== 'explorer' && !id.startsWith('explorer-'))
+    );
+    setExplorerInstances({});
+    setExplorerPreviewAnchor(null);
+  }
+
+  function handleTaskbarButtonClick(
+    moduleId: OpnModuleId,
+    buttonEl?: HTMLButtonElement | null
+  ) {
+    if (moduleId === 'explorer') {
+      if (openExplorerIds.length === 0) {
+        openExplorerWindow('this-pc', undefined, t('This PC', 'Este Computador'));
+        return;
+      }
+      if (openExplorerIds.length === 1) {
+        const onlyId = openExplorerIds[0];
+        if (focusedWindowId === onlyId) {
+          handleMinimizeWindow(onlyId);
+        } else {
+          focusWindow(onlyId);
+        }
+        return;
+      }
+      if (buttonEl) {
+        const rect = buttonEl.getBoundingClientRect();
+        const estWidth = Math.min(
+          window.innerWidth - 24,
+          openExplorerIds.length * 180 + 16
+        );
+        const idealLeft = rect.left + rect.width / 2 - estWidth / 2;
+        const clampedLeft = Math.max(
+          12,
+          Math.min(window.innerWidth - estWidth - 12, idealLeft)
+        );
+        setExplorerPreviewAnchor((prev) => (prev ? null : { left: clampedLeft }));
+        return;
+      }
+      const topExplorer =
+        [...zOrder]
+          .reverse()
+          .find((id) => id === 'explorer' || id.startsWith('explorer-')) ??
+        openExplorerIds[openExplorerIds.length - 1];
+      focusWindow(topExplorer);
+      return;
+    }
+
     const isOpen = openOrder.includes(moduleId);
     if (!isOpen) {
       handleOpenModule(moduleId);
@@ -1784,12 +2024,7 @@ export function DesktopLayout() {
 
           const openEntry = () => {
             if (entry.isDirectory) {
-              setExplorerLaunchSection({
-                section: 'directory',
-                path: entry.path,
-                nonce: Date.now(),
-              });
-              handleOpenModule('explorer');
+              openExplorerWindow('directory', entry.path, entry.name);
             } else {
               handleOpenModule('notepad', { filePath: entry.path });
             }
@@ -2020,32 +2255,59 @@ export function DesktopLayout() {
           />
         )}
 
-        {openOrder.map((moduleId, cascadeIndex) => {
-          const mod = OPN_MODULES.find((item) => item.id === moduleId);
+        {openOrder.map((windowId, cascadeIndex) => {
+          const isExplorerWin =
+            windowId === 'explorer' || windowId.startsWith('explorer-');
+          const resolvedModuleId: OpnModuleId = isExplorerWin
+            ? 'explorer'
+            : (windowId as OpnModuleId);
+          const mod = OPN_MODULES.find((item) => item.id === resolvedModuleId);
           if (!mod) {
             return null;
           }
-          const stackPosition = zOrder.indexOf(moduleId);
+          const stackPosition = zOrder.indexOf(windowId);
           const zIndex = 200 + (stackPosition >= 0 ? stackPosition : 0);
+          const explorerInst = isExplorerWin
+            ? explorerInstances[windowId]
+            : undefined;
 
           return (
             <ModuleWindow
-              key={mod.id}
+              key={windowId}
               module={mod}
               zIndex={zIndex}
               cascadeIndex={cascadeIndex}
-              isFocused={focusedWindowId === mod.id}
-              isMinimized={minimizedIds.includes(moduleId)}
+              isFocused={focusedWindowId === windowId}
+              isMinimized={minimizedIds.includes(windowId)}
               workspaceRef={workspaceRef}
-              onFocus={() => focusWindow(mod.id)}
-              onMinimize={() => handleMinimizeWindow(mod.id)}
-              onClose={() => handleCloseWindow(mod.id)}
+              onFocus={() => focusWindow(windowId)}
+              onMinimize={() => handleMinimizeWindow(windowId)}
+              onClose={() => handleCloseWindow(windowId)}
               onOpenModule={handleOpenModule}
               notepadLaunchFile={
                 mod.id === 'notepad' ? notepadLaunchFile : undefined
               }
               explorerLaunchSection={
-                mod.id === 'explorer' ? explorerLaunchSection : undefined
+                isExplorerWin ? explorerInst?.launchSection ?? null : undefined
+              }
+              titleOverride={
+                isExplorerWin && explorerInst?.locationTitle
+                  ? `${explorerInst.locationTitle} — ${getModuleTitle(mod, language)}`
+                  : undefined
+              }
+              onExplorerLocationChange={
+                isExplorerWin
+                  ? (label) => {
+                      setExplorerInstances((prev) => {
+                        const cur = prev[windowId];
+                        if (!cur || cur.locationTitle === label) return prev;
+                        return {
+                          ...prev,
+                          [windowId]: { ...cur, locationTitle: label },
+                        };
+                      });
+                    }
+                  : undefined
               }
             />
           );
@@ -2384,6 +2646,86 @@ export function DesktopLayout() {
         onClose={() => setEntryPropertiesPath(null)}
       />
 
+      {explorerPreviewAnchor && openExplorerIds.length > 0 && (
+        <div
+          className={styles.taskbarPreviewWrapper}
+          style={{ left: `${explorerPreviewAnchor.left}px` }}
+          onMouseEnter={cancelExplorerPreviewClose}
+          onMouseLeave={scheduleExplorerPreviewClose}
+          onClick={(event) => event.stopPropagation()}
+        >
+          <div className={styles.taskbarPreviewPopup}>
+            {openExplorerIds.map((winId) => {
+              const inst = explorerInstances[winId];
+              const label =
+                inst?.locationTitle || t('This PC', 'Este Computador');
+              const isCardFocused = focusedWindowId === winId;
+              const isCardMinimized = minimizedIds.includes(winId);
+              return (
+                <div
+                  key={winId}
+                  role="button"
+                  tabIndex={0}
+                  className={`${styles.taskbarPreviewCard} ${
+                    isCardFocused ? styles.taskbarPreviewCardActive : ''
+                  }`}
+                  onClick={() => focusWindow(winId)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      focusWindow(winId);
+                    }
+                  }}
+                >
+                  <div className={styles.taskbarPreviewCardHeader}>
+                    <div className={styles.taskbarPreviewCardTitle}>
+                      <Win11FolderIcon size={16} />
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={label}
+                      >
+                        {label}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.taskbarPreviewCloseBtn}
+                      aria-label={t(`Close ${label}`, `Fechar ${label}`)}
+                      title={t('Close', 'Fechar')}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleCloseWindow(winId);
+                      }}
+                    >
+                      <Dismiss20Regular style={{ width: '14px', height: '14px' }} />
+                    </button>
+                  </div>
+                  <div className={styles.taskbarPreviewThumb}>
+                    <Win11FolderIcon size={26} />
+                    <span
+                      style={{
+                        maxWidth: '100%',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {isCardMinimized
+                        ? `${label} (${t('Minimized', 'Minimizado')})`
+                        : label}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <footer
         ref={taskbarRef}
         className={`${styles.taskbar} ${
@@ -2422,24 +2764,64 @@ export function DesktopLayout() {
 
           {taskbarModules.map((mod) => {
             const isPinned = pinnedModules.includes(mod.id);
-            const isOpen = openOrder.includes(mod.id);
-            const isFocused = focusedWindowId === mod.id;
+            const isExplorerGroup = mod.id === 'explorer';
+            const isOpen = isExplorerGroup
+              ? openExplorerIds.length > 0
+              : openOrder.includes(mod.id);
+            const isStacked = isExplorerGroup && openExplorerIds.length > 1;
+            const isFocused = isExplorerGroup
+              ? Boolean(
+                  focusedWindowId &&
+                    (focusedWindowId === 'explorer' ||
+                      focusedWindowId.startsWith('explorer-'))
+                )
+              : focusedWindowId === mod.id;
             const modTitle = getModuleTitle(mod, language);
 
             const button = (
               <button
                 key={mod.id}
                 type="button"
-                title={modTitle}
+                title={isOpen && isExplorerGroup ? undefined : modTitle}
                 aria-pressed={isFocused}
                 className={`${styles.taskbarAppButton} ${
                   isOpen ? styles.taskbarAppButtonOpen : ''
-                } ${isFocused ? styles.taskbarAppButtonActive : ''}`}
-                onClick={() => handleTaskbarButtonClick(mod.id)}
+                } ${isFocused ? styles.taskbarAppButtonActive : ''} ${
+                  isStacked
+                    ? isFocused
+                      ? styles.taskbarAppButtonStackedActive
+                      : styles.taskbarAppButtonStacked
+                    : ''
+                }`}
+                onClick={(event) =>
+                  handleTaskbarButtonClick(mod.id, event.currentTarget)
+                }
+                onMouseEnter={(event) => {
+                  if (isExplorerGroup && openExplorerIds.length > 0) {
+                    cancelExplorerPreviewClose();
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    const estWidth = Math.min(
+                      window.innerWidth - 24,
+                      openExplorerIds.length * 180 + 16
+                    );
+                    const idealLeft = rect.left + rect.width / 2 - estWidth / 2;
+                    const clampedLeft = Math.max(
+                      12,
+                      Math.min(window.innerWidth - estWidth - 12, idealLeft)
+                    );
+                    setExplorerPreviewAnchor({ left: clampedLeft });
+                  }
+                }}
+                onMouseLeave={() => {
+                  if (isExplorerGroup) {
+                    scheduleExplorerPreviewClose();
+                  }
+                }}
                 onContextMenu={(event) => {
                   event.stopPropagation();
                   setTaskbarMenuPos(null);
                   setDesktopMenuPos(null);
+                  setExplorerPreviewAnchor(null);
                 }}
               >
                 <ModuleIcon
@@ -2449,13 +2831,13 @@ export function DesktopLayout() {
                 />
                 {isOpen && (
                   <Text size={200} weight={isFocused ? 'semibold' : 'regular'}>
-                    {modTitle}
+                    {isStacked ? `${modTitle} (${openExplorerIds.length})` : modTitle}
                   </Text>
                 )}
               </button>
             );
 
-            if (!isPinned) {
+            if (!isPinned && !isOpen) {
               return button;
             }
 
@@ -2464,12 +2846,44 @@ export function DesktopLayout() {
                 <MenuTrigger disableButtonEnhancement>{button}</MenuTrigger>
                 <MenuPopover>
                   <MenuList>
-                    <MenuItem
-                      icon={<PinOff20Regular />}
-                      onClick={() => unpinFromTaskbar(mod.id)}
-                    >
-                      {t('Unpin from taskbar', 'Desafixar da barra de tarefas')}
-                    </MenuItem>
+                    {isExplorerGroup && (
+                      <MenuItem
+                        icon={<FolderAdd20Regular />}
+                        onClick={() =>
+                          openExplorerWindow(
+                            'this-pc',
+                            undefined,
+                            t('This PC', 'Este Computador')
+                          )
+                        }
+                      >
+                        {t('New window', 'Nova janela')}
+                      </MenuItem>
+                    )}
+                    {isPinned && (
+                      <MenuItem
+                        icon={<PinOff20Regular />}
+                        onClick={() => unpinFromTaskbar(mod.id)}
+                      >
+                        {t('Unpin from taskbar', 'Desafixar da barra de tarefas')}
+                      </MenuItem>
+                    )}
+                    {isOpen && (
+                      <MenuItem
+                        icon={<Dismiss20Regular />}
+                        onClick={() =>
+                          isExplorerGroup
+                            ? openExplorerIds.length > 1
+                              ? handleCloseAllExplorerWindows()
+                              : handleCloseWindow(openExplorerIds[0])
+                            : handleCloseWindow(mod.id)
+                        }
+                      >
+                        {isExplorerGroup && openExplorerIds.length > 1
+                          ? t('Close all windows', 'Fechar todas as janelas')
+                          : t('Close window', 'Fechar')}
+                      </MenuItem>
+                    )}
                   </MenuList>
                 </MenuPopover>
               </Menu>

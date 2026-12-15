@@ -126,6 +126,7 @@ interface ExplorerViewProps {
     moduleId: OpnModuleId,
     launchParams?: { filePath?: string }
   ) => void;
+  onLocationChange?: (label: string) => void;
 }
 
 const TEXT_EDITABLE_EXTENSIONS = new Set([
@@ -1029,6 +1030,7 @@ export function ExplorerView({
   initialSection = 'this-pc',
   launchSection,
   onOpenModule,
+  onLocationChange,
 }: ExplorerViewProps) {
   const styles = useStyles();
   const { session } = useAuth();
@@ -1499,6 +1501,33 @@ export function ExplorerView({
         handleDesktopFsChanged
       );
   }, [currentPath, loadSectionData, section]);
+
+  useEffect(() => {
+    if (!onLocationChange) return;
+    if (section === 'this-pc') {
+      onLocationChange(t('This PC', 'Este Computador'));
+      return;
+    }
+    if (section === 'trash') {
+      onLocationChange(t('Recycle Bin', 'Lixeira'));
+      return;
+    }
+    if (section === 'desktop') {
+      onLocationChange(t('Desktop', 'Área de Trabalho'));
+      return;
+    }
+    if (section === 'fileserver') {
+      onLocationChange('File Server');
+      return;
+    }
+    const raw = (resolvedDirectoryPath || currentPath || '').replace(/\/+$/, '');
+    if (!raw || raw === '/') {
+      onLocationChange('/');
+      return;
+    }
+    const base = raw.split('/').filter(Boolean).pop() ?? raw;
+    onLocationChange(base);
+  }, [currentPath, onLocationChange, resolvedDirectoryPath, section, t]);
 
   useEffect(() => {
     if (!pendingNewFolderParent) return;

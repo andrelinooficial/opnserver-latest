@@ -418,7 +418,7 @@ export function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await login(otherUserMode ? username : '.\\opnserver', password);
+      await login(otherUserMode ? username : 'opnserver', password);
     } catch (err) {
       if (err instanceof ApiError && (err.status === 429 || err.retryAfterSeconds)) {
         const seconds = err.retryAfterSeconds ?? 60;
@@ -498,7 +498,7 @@ export function LoginPage() {
             ? t('Change initial password', 'Alterar senha inicial')
             : otherUserMode
             ? t('Other user', 'Outro usuário')
-            : '.\\opnserver'}
+            : 'opnserver'}
         </Text>
 
         {isEnteringDesktop ? (
@@ -614,7 +614,7 @@ export function LoginPage() {
                 <input
                   type="text"
                   className={styles.inputField}
-                  placeholder={t('e.g. .\\opnserver or local_user', 'Ex.: .\\opnserver ou usuario_local')}
+                  placeholder={t('User', 'usuário')}
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   disabled={submitting || lockoutSeconds > 0}
@@ -682,7 +682,9 @@ export function LoginPage() {
             )}
 
             <Text size={100} className={styles.hintText}>
-              {t('Local account: .\\opnserver', 'Conta local: .\\opnserver')}
+              {otherUserMode
+                ? t('Local account (opnadmin group)', 'Conta local (grupo opnadmin)')
+                : t('Local account: opnserver', 'Conta local: opnserver')}
             </Text>
           </form>
         )}

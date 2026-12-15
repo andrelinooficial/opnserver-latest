@@ -37,6 +37,8 @@ interface ModuleWindowProps {
     path?: string;
     nonce: number;
   } | null;
+  onExplorerLocationChange?: (label: string) => void;
+  titleOverride?: string;
 }
 
 interface WindowDragState {
@@ -198,10 +200,12 @@ export function ModuleWindow({
   onOpenModule,
   notepadLaunchFile,
   explorerLaunchSection,
+  onExplorerLocationChange,
+  titleOverride,
 }: ModuleWindowProps) {
   const styles = useStyles();
   const { language, t } = useI18n();
-  const localizedTitle = getModuleTitle(module, language);
+  const localizedTitle = titleOverride || getModuleTitle(module, language);
   const [terminalStatus, setTerminalStatus] = useState<
     'connected' | 'warning' | 'disconnected'
   >('warning');
@@ -599,6 +603,7 @@ export function ModuleWindow({
           onOpenModule,
           notepadLaunchFile,
           explorerLaunchSection,
+          onExplorerLocationChange,
         });
 
         if (content) {
