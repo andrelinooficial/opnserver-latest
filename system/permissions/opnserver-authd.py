@@ -6854,7 +6854,7 @@ def _dns_lookup_test(raw_query: str, raw_type: str) -> dict[str, object]:
 _SMB_SHARES_ROOT = Path("/srv/shares")
 _SMB_ALLOWED_ROOTS = (Path("/srv/shares"), Path("/mnt"))
 _SMB_PROTECTED_SHARES = {"global", "sysvol", "netlogon", "ipc$", "print$", "homes", "printers"}
-_SMB_SHARE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,62}\$?$")
+_SMB_SHARE_NAME_RE = re.compile(r"^(?:[^\W_])[\w. -]{0,62}\$?$")
 _SMB_PRINCIPAL_RE = re.compile(r"^[\w.@\\ -]{1,128}$")
 _SMB_BLOCKED_PREFIXES = (
     "/etc",
@@ -6881,7 +6881,10 @@ def _validate_smb_share_name(raw_name: str) -> str:
     if not name or any(ch in name for ch in ("\r", "\n", "\0", "[", "]", "/", "\\", ";", "|", "&", "`")):
         raise ValueError("Nome de compartilhamento inválido.")
     if not _SMB_SHARE_NAME_RE.match(name):
-        raise ValueError("Nome de compartilhamento deve iniciar com letra/número e ter até 64 caracteres (opcional '$' no final).")
+        raise ValueError(
+            "Nome de compartilhamento deve iniciar com letra ou número, ter até 64 caracteres "
+            "e usar apenas letras, números, espaços, '.', '_' ou '-' (opcional '$' no final)."
+        )
     return name
 
 

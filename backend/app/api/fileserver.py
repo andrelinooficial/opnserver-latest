@@ -29,7 +29,7 @@ router = APIRouter(
 
 logger = logging.getLogger(__name__)
 
-_SHARE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._ -]{0,62}\$?$")
+_SHARE_NAME_RE = re.compile(r"^(?:[^\W_])[\w. -]{0,62}\$?$")
 _PRINCIPAL_RE = re.compile(r"^[\w.@\\ -]{1,128}$")
 _PROTECTED_SHARES = {"global", "sysvol", "netlogon", "ipc$", "print$", "homes", "printers"}
 _ALLOWED_ROOTS = ("/srv/shares", "/mnt")
@@ -175,7 +175,10 @@ def _validate_share_name(raw_name: str, check_protected: bool = True) -> str:
     if not _SHARE_NAME_RE.match(name):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Nome de compartilhamento deve iniciar com letra ou número e ter até 64 caracteres.",
+            detail=(
+                "Nome de compartilhamento deve iniciar com letra ou número, ter até 64 caracteres "
+                "e usar apenas letras, números, espaços, '.', '_' ou '-' (opcional '$' no final)."
+            ),
         )
     if check_protected and name.lower() in _PROTECTED_SHARES:
         raise HTTPException(
