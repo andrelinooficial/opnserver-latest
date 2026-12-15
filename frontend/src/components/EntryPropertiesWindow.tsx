@@ -7,8 +7,6 @@ import {
 } from '@fluentui/react-components';
 import {
   Dismiss16Regular,
-  Person16Regular,
-  People16Regular,
   Shield16Filled,
 } from '@fluentui/react-icons';
 import { fetchAdPrincipals, type AdPrincipalItem } from '../services/adService';
@@ -163,23 +161,24 @@ const useStyles = makeStyles({
     gap: '4px',
   },
   securityList: {
-    border: '1px solid #d1d5db',
-    borderRadius: '2px',
+    border: '1px solid #828790',
+    borderRadius: '0',
+    backgroundColor: '#ffffff',
     overflow: 'hidden',
   },
   securityRow: {
     display: 'flex',
     alignItems: 'center',
-    gap: '8px',
+    gap: '6px',
     width: '100%',
-    padding: '6px 8px',
+    padding: '3px 8px',
     border: 'none',
     backgroundColor: '#ffffff',
     textAlign: 'left',
     fontSize: '12px',
     cursor: 'pointer',
     ':hover': {
-      backgroundColor: '#eff6ff',
+      backgroundColor: '#e5f3ff',
     },
   },
   securityRowActive: {
@@ -334,6 +333,13 @@ function formatSizeDetailed(
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB (${exact} bytes)`;
 }
 
+const PROTECTED_SYSTEM_ACL_PRINCIPALS = new Set(['opnadmin', 'apiopnserver', 'root']);
+
+function isProtectedSystemAclPrincipal(principal?: string | null): boolean {
+  if (!principal) return false;
+  return PROTECTED_SYSTEM_ACL_PRINCIPALS.has(principal.trim().toLowerCase());
+}
+
 function parseRwxTriple(permString: string, role: PrincipalRole) {
   const offset = role === 'owner' ? 1 : role === 'group' ? 4 : 7;
   const slice = permString.slice(offset, offset + 3);
@@ -342,6 +348,26 @@ function parseRwxTriple(permString: string, role: PrincipalRole) {
     write: slice[1] === 'w',
     execute: slice[2] !== '-' && Boolean(slice[2]),
   };
+}
+
+function MmcUserIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <circle cx="8" cy="5.2" r="2.7" fill="#93C5FD" stroke="#1D4ED8" strokeWidth="1" />
+      <path d="M3 13.5c.4-2.8 2.4-4.2 5-4.2s4.6 1.4 5 4.2z" fill="#60A5FA" stroke="#1D4ED8" strokeWidth="1" />
+    </svg>
+  );
+}
+
+function MmcGroupIcon({ size = 16 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+      <circle cx="6" cy="5.5" r="2.2" fill="#86EFAC" stroke="#15803D" strokeWidth="0.9" />
+      <path d="M2 13c.3-2.2 1.8-3.4 4-3.4s3.7 1.2 4 3.4z" fill="#4ADE80" stroke="#15803D" strokeWidth="0.9" />
+      <circle cx="10.8" cy="6.2" r="1.9" fill="#93C5FD" stroke="#1D4ED8" strokeWidth="0.9" />
+      <path d="M8.5 13c.3-1.8 1.3-2.8 2.8-2.8 1.6 0 2.5 1 2.7 2.8z" fill="#60A5FA" stroke="#1D4ED8" strokeWidth="0.9" />
+    </svg>
+  );
 }
 
 function DraggableSubWindow({
@@ -476,7 +502,7 @@ export function EntryPropertiesWindow({
   const [permissionsModalOpen, setPermissionsModalOpen] = useState(false);
   const [principalPickerOpen, setPrincipalPickerOpen] = useState(false);
   const [adPrincipals, setAdPrincipals] = useState<AdPrincipalItem[]>([]);
-  const [pickerContext, setPickerContext] = useState<'share' | 'acl'>('share');
+  const [pickerContext, setPickerContext] = useState<'share' | 'acl' | 'adv'>('share');
   const [pickerObjectTypes, setPickerObjectTypes] = useState({
     users: true,
     groups: true,
@@ -502,6 +528,14 @@ export function EntryPropertiesWindow({
   const [aclRecursive, setAclRecursive] = useState(false);
   const [aclSaving, setAclSaving] = useState(false);
   const [aclMsg, setAclMsg] = useState<string | null>(null);
+  const [advancedSecurityModalOpen, setAdvancedSecurityModalOpen] = useState(false);
+  const [advAcls, setAdvAcls] = useState<FilesystemAclEntry[]>([]);
+  const [selectedAdvAclIdx, setSelectedAdvAclIdx] = useState<number | null>(null);
+  const [advInheritanceDisabled, setAdvInheritanceDisabled] = useState(false);
+  const [advInheritancePromptOpen, setAdvInheritancePromptOpen] = useState(false);
+  const [advReplaceChildren, setAdvReplaceChildren] = useState(false);
+  const [advSaving, setAdvSaving] = useState(false);
+  const [advMsg, setAdvMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pos, setPos] = useState({ x: 200, y: 90 });
@@ -732,7 +766,7 @@ export function EntryPropertiesWindow({
     return list;
   };
 
-  const openPrincipalPicker = (context: 'share' | 'acl') => {
+  const openPrincipalPicker = (context: 'share' | 'acl' | 'adv') => {
     setPickerContext(context);
     setPickerQuery('');
     setPickerMatches([]);
@@ -871,6 +905,22 @@ export function EntryPropertiesWindow({
           setSelectedDraftAclIdx(next.length - 1);
           return next;
         });
+      } else if (pickerContext === 'adv') {
+        setAdvAcls((prev) => {
+          if (prev.some((x) => x.principal.toLowerCase() === principalName.toLowerCase())) {
+            return prev;
+          }
+          const next: FilesystemAclEntry[] = [
+            ...prev,
+            {
+              principal: principalName,
+              isGroup,
+              perms: 'r-x',
+            },
+          ];
+          setSelectedAdvAclIdx(next.length - 1);
+          return next;
+        });
       } else {
         setSharePerms((prev) => {
           if (prev.some((x) => x.principal.toLowerCase() === principalName.toLowerCase())) {
@@ -1006,6 +1056,47 @@ export function EntryPropertiesWindow({
       );
     } finally {
       setAclSaving(false);
+    }
+  };
+
+  const openAdvancedSecurityModal = async () => {
+    if (!propsData) return;
+    setAdvMsg(null);
+    setAdvAcls(pathAcls.length > 0 ? [...pathAcls] : []);
+    setSelectedAdvAclIdx(pathAcls.length > 0 ? 0 : null);
+    setAdvReplaceChildren(false);
+    setAdvancedSecurityModalOpen(true);
+    try {
+      const list = await fetchAdPrincipals();
+      setAdPrincipals(list.filter((p) => p.type !== 'Computador'));
+    } catch {
+      // mantém lista atual
+    }
+  };
+
+  const handleSaveAdvancedSecurity = async (closeAfter: boolean) => {
+    if (!propsData) return;
+    setAdvSaving(true);
+    setAdvMsg(null);
+    try {
+      await savePathAcls({
+        path: propsData.path,
+        acls: advAcls,
+        recursive: advReplaceChildren,
+      });
+      const updated = await fetchPathAcls(propsData.path);
+      setPathAcls(updated.acls);
+      if (closeAfter) {
+        setAdvancedSecurityModalOpen(false);
+      }
+    } catch (err) {
+      setAdvMsg(
+        err instanceof Error
+          ? err.message
+          : t('Could not save advanced security settings.', 'Não foi possível salvar as configurações avançadas.')
+      );
+    } finally {
+      setAdvSaving(false);
     }
   };
 
@@ -1282,19 +1373,38 @@ export function EntryPropertiesWindow({
               const fullAllow = activeSecItem.read && activeSecItem.write && activeSecItem.exec;
 
               return (
-                <>
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                    <span style={{ whiteSpace: 'nowrap' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                    height: '100%',
+                    minHeight: 0,
+                  }}
+                >
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
+                    <span style={{ whiteSpace: 'nowrap', color: '#111827' }}>
                       {t('Object name:', 'Nome do objeto:')}
                     </span>
-                    <span style={{ wordBreak: 'break-all' }}>{propsData.path}</span>
+                    <span
+                      style={{
+                        wordBreak: 'break-all',
+                        color: '#111827',
+                        lineHeight: '1.3',
+                      }}
+                    >
+                      {propsData.path}
+                    </span>
                   </div>
 
-                  <div>
-                    <div style={{ marginBottom: '4px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <span style={{ color: '#111827' }}>
                       {t('Group or user names:', 'Nomes de grupo ou de usuário:')}
-                    </div>
-                    <div className={styles.securityList} style={{ maxHeight: '108px', overflowY: 'auto' }}>
+                    </span>
+                    <div
+                      className={styles.securityList}
+                      style={{ height: '94px', overflowY: 'auto' }}
+                    >
                       {baseItems.map((item) => (
                         <button
                           key={item.key}
@@ -1304,8 +1414,16 @@ export function EntryPropertiesWindow({
                           }`}
                           onClick={() => setSelectedAclKey(item.key)}
                         >
-                          {item.isGroup ? <People16Regular /> : <Person16Regular />}
-                          <span>{item.label}</span>
+                          {item.isGroup ? <MmcGroupIcon /> : <MmcUserIcon />}
+                          <span
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {item.label}
+                          </span>
                         </button>
                       ))}
                     </div>
@@ -1319,7 +1437,7 @@ export function EntryPropertiesWindow({
                       gap: '8px',
                     }}
                   >
-                    <span style={{ fontSize: '11.5px' }}>
+                    <span style={{ fontSize: '11.5px', color: '#111827' }}>
                       {t('To change permissions, click Edit.', 'Para alterar permissões, clique em Editar.')}
                     </span>
                     <button
@@ -1332,51 +1450,78 @@ export function EntryPropertiesWindow({
                     </button>
                   </div>
 
-                  <div>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      flex: 1,
+                      minHeight: 0,
+                      gap: '3px',
+                    }}
+                  >
                     <div
                       style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        marginBottom: '4px',
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 56px 56px',
+                        alignItems: 'center',
+                        paddingRight: '14px',
+                        fontSize: '12px',
+                        color: '#111827',
                       }}
                     >
-                      <span>
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
                         {t('Permissions for', 'Permissões para')} {activeSecItem.label.split(' ')[0]}
                       </span>
+                      <span style={{ textAlign: 'center' }}>{t('Allow', 'Permitir')}</span>
+                      <span style={{ textAlign: 'center' }}>{t('Deny', 'Negar')}</span>
                     </div>
-                    <table className={styles.permTable}>
-                      <thead>
-                        <tr>
-                          <th className={styles.permTh} />
-                          <th className={styles.permTh} style={{ width: '58px', textAlign: 'center' }}>
-                            {t('Allow', 'Permitir')}
-                          </th>
-                          <th className={styles.permTh} style={{ width: '58px', textAlign: 'center' }}>
-                            {t('Deny', 'Negar')}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {[
-                          { label: t('Full control', 'Controle total'), allow: fullAllow, deny: activeSecItem.deny },
-                          { label: t('Modify', 'Modificar'), allow: fullAllow, deny: activeSecItem.deny },
-                          { label: t('Read & execute', 'Ler & executar'), allow: activeSecItem.read && activeSecItem.exec, deny: activeSecItem.deny },
-                          { label: t('List folder contents', 'Listar conteúdo da pasta'), allow: activeSecItem.read && activeSecItem.exec, deny: activeSecItem.deny },
-                          { label: t('Read', 'Leitura'), allow: activeSecItem.read, deny: activeSecItem.deny },
-                          { label: t('Write', 'Gravar'), allow: activeSecItem.write, deny: activeSecItem.deny },
-                        ].map((row) => (
-                          <tr key={row.label}>
-                            <td className={styles.permTd}>{row.label}</td>
-                            <td className={styles.permTd} style={{ textAlign: 'center', color: '#6b7280' }}>
-                              {row.allow ? '✓' : ''}
-                            </td>
-                            <td className={styles.permTd} style={{ textAlign: 'center', color: '#6b7280' }}>
-                              {row.deny ? '✓' : ''}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                    <div
+                      style={{
+                        flex: 1,
+                        minHeight: '104px',
+                        maxHeight: '132px',
+                        overflowY: 'auto',
+                        border: '1px solid #828790',
+                        backgroundColor: '#ffffff',
+                        padding: '2px 0',
+                      }}
+                    >
+                      {[
+                        { label: t('Full control', 'Controle total'), allow: fullAllow, deny: activeSecItem.deny },
+                        { label: t('Modify', 'Modificar'), allow: fullAllow, deny: activeSecItem.deny },
+                        { label: t('Read & execute', 'Ler & executar'), allow: activeSecItem.read && activeSecItem.exec, deny: activeSecItem.deny },
+                        { label: t('List folder contents', 'Listar conteúdo da pasta'), allow: activeSecItem.read && activeSecItem.exec, deny: activeSecItem.deny },
+                        { label: t('Read', 'Leitura'), allow: activeSecItem.read, deny: activeSecItem.deny },
+                        { label: t('Write', 'Gravar'), allow: activeSecItem.write, deny: activeSecItem.deny },
+                        { label: t('Special permissions', 'Permissões especiais'), allow: false, deny: false },
+                      ].map((row) => (
+                        <div
+                          key={row.label}
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: '1fr 56px 56px',
+                            alignItems: 'center',
+                            padding: '3px 8px',
+                            fontSize: '12px',
+                            color: '#111827',
+                          }}
+                        >
+                          <span>{row.label}</span>
+                          <span style={{ textAlign: 'center', color: '#9ca3af', fontWeight: 700 }}>
+                            {row.allow ? '✓' : ''}
+                          </span>
+                          <span style={{ textAlign: 'center', color: '#9ca3af', fontWeight: 700 }}>
+                            {row.deny ? '✓' : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
 
                   <div
@@ -1385,9 +1530,11 @@ export function EntryPropertiesWindow({
                       justifyContent: 'space-between',
                       alignItems: 'center',
                       gap: '8px',
+                      marginTop: 'auto',
+                      paddingTop: '2px',
                     }}
                   >
-                    <span style={{ fontSize: '11.5px', color: '#374151' }}>
+                    <span style={{ fontSize: '11.5px', color: '#111827', lineHeight: '1.25' }}>
                       {t(
                         'For special permissions or advanced settings, click Advanced.',
                         'Para permissões especiais ou configurações avançadas, clique em Avançadas.'
@@ -1397,12 +1544,12 @@ export function EntryPropertiesWindow({
                       type="button"
                       className={styles.winBtn}
                       disabled={!aclEditable}
-                      onClick={() => void openAclEditModal()}
+                      onClick={() => void openAdvancedSecurityModal()}
                     >
                       {t('Advanced', 'Avançadas')}
                     </button>
                   </div>
-                </>
+                </div>
               );
             })()}
 
@@ -1705,7 +1852,7 @@ export function EntryPropertiesWindow({
                     }`}
                     onClick={() => setSelectedSharePermIdx(idx)}
                   >
-                    {entry.isGroup ? <People16Regular /> : <Person16Regular />}
+                    {entry.isGroup ? <MmcGroupIcon /> : <MmcUserIcon />}
                     <span>{entry.principal}</span>
                   </button>
                 ))}
@@ -2168,7 +2315,7 @@ export function EntryPropertiesWindow({
                               checked={isChecked}
                               style={{ margin: 0, pointerEvents: 'none' }}
                             />
-                            {item.isGroup ? <People16Regular /> : <Person16Regular />}
+                            {item.isGroup ? <MmcGroupIcon /> : <MmcUserIcon />}
                             <span style={{ flex: 1, textAlign: 'left' }}>{item.displayLabel}</span>
                             <span style={{ fontSize: '11px', color: '#6b7280' }}>
                               {item.typeLabel}
@@ -2273,7 +2420,7 @@ export function EntryPropertiesWindow({
                     checked={isChecked}
                     style={{ margin: 0, pointerEvents: 'none' }}
                   />
-                  {item.isGroup ? <People16Regular /> : <Person16Regular />}
+                  {item.isGroup ? <MmcGroupIcon /> : <MmcUserIcon />}
                   <span style={{ flex: 1, textAlign: 'left' }}>{item.displayLabel}</span>
                   <span style={{ fontSize: '11px', color: '#6b7280' }}>{item.typeLabel}</span>
                 </button>
@@ -2314,7 +2461,7 @@ export function EntryPropertiesWindow({
 
       <DraggableSubWindow
         open={Boolean(aclEditModalOpen && propsData)}
-        width="min(400px, calc(100vw - 24px))"
+        width="min(386px, calc(100vw - 24px))"
         zIndex={1000}
         onClose={() => setAclEditModalOpen(false)}
       >
@@ -2344,47 +2491,68 @@ export function EntryPropertiesWindow({
           style={{
             margin: '0 10px',
             padding: '12px',
+            height: '385px',
             backgroundColor: '#ffffff',
             border: '1px solid #d9d9d9',
             display: 'flex',
             flexDirection: 'column',
             gap: '8px',
+            boxSizing: 'border-box',
+            overflow: 'hidden',
           }}
         >
           {aclMsg && (
-            <div style={{ color: '#b91c1c', backgroundColor: '#fee2e2', padding: '6px 8px' }}>
+            <div style={{ color: '#b91c1c', backgroundColor: '#fee2e2', padding: '6px 8px', flexShrink: 0 }}>
               {aclMsg}
             </div>
           )}
 
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', flexShrink: 0 }}>
             <span style={{ whiteSpace: 'nowrap' }}>{t('Object name:', 'Nome do objeto:')}</span>
-            <span style={{ wordBreak: 'break-all' }}>{propsData?.path}</span>
+            <span style={{ wordBreak: 'break-all', lineHeight: '1.3' }}>{propsData?.path}</span>
           </div>
 
-          <span>{t('Group or user names:', 'Nomes de grupo ou de usuário:')}</span>
-          <div className={styles.permBox} style={{ minHeight: '105px' }}>
-            {draftAcls.map((entry, idx) => (
-              <button
-                key={`${entry.principal}-${idx}`}
-                type="button"
-                className={`${styles.securityRow} ${
-                  selectedDraftAclIdx === idx ? styles.securityRowActive : ''
-                }`}
-                onClick={() => setSelectedDraftAclIdx(idx)}
-              >
-                {entry.isGroup ? <People16Regular /> : <Person16Regular />}
-                <span>{entry.principal}</span>
-              </button>
-            ))}
-            {draftAcls.length === 0 && (
-              <div style={{ padding: '8px', color: '#6b7280' }}>
-                {t('Click Add... to assign AD users or groups.', 'Clique em Adicionar... para incluir usuários ou grupos do AD.')}
-              </div>
-            )}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', flexShrink: 0 }}>
+            <span>{t('Group or user names:', 'Nomes de grupo ou de usuário:')}</span>
+            <div
+              className={styles.securityList}
+              style={{ height: '94px', overflowY: 'auto' }}
+            >
+              {draftAcls.map((entry, idx) => (
+                <button
+                  key={`${entry.principal}-${idx}`}
+                  type="button"
+                  className={`${styles.securityRow} ${
+                    selectedDraftAclIdx === idx ? styles.securityRowActive : ''
+                  }`}
+                  onClick={() => setSelectedDraftAclIdx(idx)}
+                >
+                  {entry.isGroup ? <MmcGroupIcon /> : <MmcUserIcon />}
+                  <span
+                    style={{
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {entry.principal}
+                    {isProtectedSystemAclPrincipal(entry.principal) && (
+                      <span style={{ marginLeft: '6px', fontSize: '10.5px', color: '#6b7280' }}>
+                        ({t('System', 'Sistema')})
+                      </span>
+                    )}
+                  </span>
+                </button>
+              ))}
+              {draftAcls.length === 0 && (
+                <div style={{ padding: '8px', color: '#6b7280' }}>
+                  {t('Click Add... to assign AD users or groups.', 'Clique em Adicionar... para incluir usuários ou grupos do AD.')}
+                </div>
+              )}
+            </div>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', flexShrink: 0 }}>
             <button
               type="button"
               className={styles.winBtn}
@@ -2395,9 +2563,22 @@ export function EntryPropertiesWindow({
             <button
               type="button"
               className={styles.winBtn}
-              disabled={selectedDraftAclIdx === null}
+              disabled={
+                selectedDraftAclIdx === null ||
+                isProtectedSystemAclPrincipal(draftAcls[selectedDraftAclIdx]?.principal)
+              }
+              title={
+                selectedDraftAclIdx !== null &&
+                isProtectedSystemAclPrincipal(draftAcls[selectedDraftAclIdx]?.principal)
+                  ? t(
+                      'Required system administrative permission cannot be removed.',
+                      'Permissão administrativa obrigatória do sistema não pode ser removida.'
+                    )
+                  : undefined
+              }
               onClick={() => {
                 if (selectedDraftAclIdx === null) return;
+                if (isProtectedSystemAclPrincipal(draftAcls[selectedDraftAclIdx]?.principal)) return;
                 setDraftAcls((prev) => {
                   const next = prev.filter((_, i) => i !== selectedDraftAclIdx);
                   setSelectedDraftAclIdx(next.length > 0 ? 0 : null);
@@ -2412,92 +2593,127 @@ export function EntryPropertiesWindow({
           {(() => {
             const activeAcl =
               selectedDraftAclIdx !== null ? draftAcls[selectedDraftAclIdx] ?? null : null;
-            const perms = activeAcl?.perms ?? 'r-x';
+            const isLockedSystemAcl = isProtectedSystemAclPrincipal(activeAcl?.principal);
+            const perms = isLockedSystemAcl ? 'rwx' : (activeAcl?.perms ?? 'r-x');
             const setPerms = (nextPerms: FilesystemAclPerms) => {
-              if (selectedDraftAclIdx === null) return;
+              if (selectedDraftAclIdx === null || isLockedSystemAcl) return;
               setDraftAcls((prev) =>
                 prev.map((item, i) => (i === selectedDraftAclIdx ? { ...item, perms: nextPerms } : item))
               );
             };
             return (
-              <div>
-                <div style={{ marginBottom: '4px' }}>
-                  {t('Permissions for', 'Permissões para')}{' '}
-                  <strong>{activeAcl?.principal ?? '—'}</strong>
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  flex: 1,
+                  minHeight: 0,
+                  gap: '3px',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 56px 56px',
+                    alignItems: 'center',
+                    paddingRight: '14px',
+                    fontSize: '12px',
+                    color: '#111827',
+                    flexShrink: 0,
+                  }}
+                >
+                  <span
+                    style={{
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {t('Permissions for', 'Permissões para')}{' '}
+                    <strong>{activeAcl?.principal ?? '—'}</strong>
+                  </span>
+                  <span style={{ textAlign: 'center' }}>{t('Allow', 'Permitir')}</span>
+                  <span style={{ textAlign: 'center' }}>{t('Deny', 'Negar')}</span>
                 </div>
-                <table className={styles.permTable}>
-                  <thead>
-                    <tr>
-                      <th className={styles.permTh} />
-                      <th className={styles.permTh} style={{ width: '64px', textAlign: 'center' }}>
-                        {t('Allow', 'Permitir')}
-                      </th>
-                      <th className={styles.permTh} style={{ width: '64px', textAlign: 'center' }}>
-                        {t('Deny', 'Negar')}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {[
-                      {
-                        label: t('Full control', 'Controle total'),
-                        allow: perms === 'rwx',
-                        deny: perms === '---',
-                        onAllow: () => setPerms('rwx'),
-                      },
-                      {
-                        label: t('Modify', 'Modificar'),
-                        allow: perms === 'rwx',
-                        deny: perms === '---',
-                        onAllow: () => setPerms('rwx'),
-                      },
-                      {
-                        label: t('Read & execute', 'Ler & executar'),
-                        allow: perms === 'rwx' || perms === 'r-x',
-                        deny: perms === '---',
-                        onAllow: () => setPerms('r-x'),
-                      },
-                      {
-                        label: t('List folder contents', 'Listar conteúdo da pasta'),
-                        allow: perms === 'rwx' || perms === 'r-x',
-                        deny: perms === '---',
-                        onAllow: () => setPerms('r-x'),
-                      },
-                      {
-                        label: t('Read', 'Leitura'),
-                        allow: perms === 'rwx' || perms === 'r-x' || perms === 'r--',
-                        deny: perms === '---',
-                        onAllow: () => setPerms('r--'),
-                      },
-                      {
-                        label: t('Write', 'Gravar'),
-                        allow: perms === 'rwx' || perms === '-wx',
-                        deny: perms === '---',
-                        onAllow: () => setPerms(perms.includes('r') ? 'rwx' : '-wx'),
-                      },
-                    ].map((row) => (
-                      <tr key={row.label}>
-                        <td className={styles.permTd}>{row.label}</td>
-                        <td className={styles.permTd} style={{ textAlign: 'center' }}>
-                          <input
-                            type="checkbox"
-                            disabled={!activeAcl}
-                            checked={Boolean(activeAcl && row.allow)}
-                            onChange={row.onAllow}
-                          />
-                        </td>
-                        <td className={styles.permTd} style={{ textAlign: 'center' }}>
-                          <input
-                            type="checkbox"
-                            disabled={!activeAcl}
-                            checked={Boolean(activeAcl && row.deny)}
-                            onChange={() => setPerms('---')}
-                          />
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div
+                  style={{
+                    flex: 1,
+                    minHeight: '88px',
+                    overflowY: 'auto',
+                    border: '1px solid #828790',
+                    backgroundColor: '#ffffff',
+                    padding: '2px 0',
+                  }}
+                >
+                  {[
+                    {
+                      label: t('Full control', 'Controle total'),
+                      allow: perms === 'rwx',
+                      deny: perms === '---',
+                      onAllow: () => setPerms('rwx'),
+                    },
+                    {
+                      label: t('Modify', 'Modificar'),
+                      allow: perms === 'rwx',
+                      deny: perms === '---',
+                      onAllow: () => setPerms('rwx'),
+                    },
+                    {
+                      label: t('Read & execute', 'Ler & executar'),
+                      allow: perms === 'rwx' || perms === 'r-x',
+                      deny: perms === '---',
+                      onAllow: () => setPerms('r-x'),
+                    },
+                    {
+                      label: t('List folder contents', 'Listar conteúdo da pasta'),
+                      allow: perms === 'rwx' || perms === 'r-x',
+                      deny: perms === '---',
+                      onAllow: () => setPerms('r-x'),
+                    },
+                    {
+                      label: t('Read', 'Leitura'),
+                      allow: perms === 'rwx' || perms === 'r-x' || perms === 'r--',
+                      deny: perms === '---',
+                      onAllow: () => setPerms('r--'),
+                    },
+                    {
+                      label: t('Write', 'Gravar'),
+                      allow: perms === 'rwx' || perms === '-wx',
+                      deny: perms === '---',
+                      onAllow: () => setPerms(perms.includes('r') ? 'rwx' : '-wx'),
+                    },
+                  ].map((row) => (
+                    <div
+                      key={row.label}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 56px 56px',
+                        alignItems: 'center',
+                        padding: '3px 8px',
+                        fontSize: '12px',
+                        color: '#111827',
+                      }}
+                    >
+                      <span>{row.label}</span>
+                      <span style={{ textAlign: 'center' }}>
+                        <input
+                          type="checkbox"
+                          disabled={!activeAcl || isLockedSystemAcl}
+                          checked={Boolean(activeAcl && row.allow)}
+                          onChange={row.onAllow}
+                        />
+                      </span>
+                      <span style={{ textAlign: 'center' }}>
+                        <input
+                          type="checkbox"
+                          disabled={!activeAcl || isLockedSystemAcl}
+                          checked={Boolean(activeAcl && row.deny)}
+                          onChange={() => setPerms('---')}
+                        />
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             );
           })()}
@@ -2535,6 +2751,427 @@ export function EntryPropertiesWindow({
           >
             {t('Apply', 'Aplicar')}
           </button>
+        </div>
+      </DraggableSubWindow>
+
+      <DraggableSubWindow
+        open={Boolean(advancedSecurityModalOpen && propsData)}
+        width="min(620px, calc(100vw - 24px))"
+        zIndex={1005}
+        onClose={() => setAdvancedSecurityModalOpen(false)}
+      >
+        <div className={styles.titleBar} data-mmc-titlebar="true">
+          <div className={styles.titleLeft}>
+            <Win11FolderIcon size={16} />
+            <span className={styles.titleText}>
+              {t(
+                `Advanced Security Settings for ${displayName}`,
+                `Configurações de Segurança Avançadas de ${displayName}`
+              )}
+            </span>
+          </div>
+          <Button
+            appearance="subtle"
+            size="small"
+            icon={<Dismiss16Regular />}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => setAdvancedSecurityModalOpen(false)}
+          />
+        </div>
+
+        <div
+          style={{
+            padding: '10px 14px 6px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '4px',
+            backgroundColor: '#f0f0f0',
+            fontSize: '12px',
+          }}
+        >
+          <div style={{ display: 'grid', gridTemplateColumns: '92px 1fr', gap: '8px' }}>
+            <span style={{ color: '#4b5563' }}>{t('Name:', 'Nome:')}</span>
+            <span style={{ wordBreak: 'break-all', color: '#111827' }}>{propsData?.path}</span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '92px 1fr', gap: '8px' }}>
+            <span style={{ color: '#4b5563' }}>{t('Owner:', 'Proprietário:')}</span>
+            <span style={{ color: '#111827' }}>
+              {propsData?.owner} ({propsData?.group})
+            </span>
+          </div>
+        </div>
+
+        <div className={styles.tabsBar} style={{ paddingTop: '4px' }}>
+          <button type="button" className={`${styles.tabBtn} ${styles.tabBtnActive}`}>
+            {t('Permissions', 'Permissões')}
+          </button>
+        </div>
+
+        <div
+          style={{
+            margin: '0 10px',
+            padding: '12px',
+            backgroundColor: '#ffffff',
+            border: '1px solid #d9d9d9',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+          }}
+        >
+          {advMsg && (
+            <div style={{ color: '#b91c1c', backgroundColor: '#fee2e2', padding: '6px 8px' }}>
+              {advMsg}
+            </div>
+          )}
+
+          <div style={{ fontSize: '11.5px', color: '#374151' }}>
+            {t(
+              'Select an entry to modify permissions or manage inheritance for this object.',
+              'Selecione uma entrada para modificar permissões ou gerenciar a herança deste objeto.'
+            )}
+          </div>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+            <span style={{ fontSize: '12px', color: '#111827' }}>
+              {t('Permission entries:', 'Entradas de permissão:')}
+            </span>
+            <div
+              style={{
+                height: '168px',
+                overflowY: 'auto',
+                border: '1px solid #828790',
+                backgroundColor: '#ffffff',
+              }}
+            >
+              <table
+                style={{
+                  width: '100%',
+                  borderCollapse: 'collapse',
+                  fontSize: '12px',
+                  tableLayout: 'fixed',
+                }}
+              >
+                <thead>
+                  <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e5e7eb' }}>
+                    <th style={{ textAlign: 'left', padding: '5px 8px', width: '76px', fontWeight: 500, color: '#4b5563' }}>
+                      {t('Type', 'Tipo')}
+                    </th>
+                    <th style={{ textAlign: 'left', padding: '5px 8px', width: '165px', fontWeight: 500, color: '#4b5563' }}>
+                      {t('Principal', 'Entidade de segurança')}
+                    </th>
+                    <th style={{ textAlign: 'left', padding: '5px 8px', width: '112px', fontWeight: 500, color: '#4b5563' }}>
+                      {t('Access', 'Acesso')}
+                    </th>
+                    <th style={{ textAlign: 'left', padding: '5px 8px', width: '110px', fontWeight: 500, color: '#4b5563' }}>
+                      {t('Inherited from', 'Herdado de')}
+                    </th>
+                    <th style={{ textAlign: 'left', padding: '5px 8px', fontWeight: 500, color: '#4b5563' }}>
+                      {t('Applies to', 'Aplicável a')}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {advAcls.map((entry, idx) => {
+                    const isSelected = selectedAdvAclIdx === idx;
+                    const isDeny = entry.perms === '---';
+                    const accessLabel =
+                      entry.perms === 'rwx'
+                        ? t('Full control', 'Controle total')
+                        : entry.perms === 'r-x'
+                        ? t('Read & execute', 'Ler e executar')
+                        : entry.perms === 'r--'
+                        ? t('Read', 'Leitura')
+                        : entry.perms === '-wx'
+                        ? t('Write', 'Gravar')
+                        : t('Deny', 'Negar');
+                    return (
+                      <tr
+                        key={`${entry.principal}-${idx}`}
+                        onClick={() => setSelectedAdvAclIdx(idx)}
+                        style={{
+                          backgroundColor: isSelected ? '#cce8ff' : '#ffffff',
+                          cursor: 'pointer',
+                          borderBottom: '1px solid #f1f5f9',
+                        }}
+                      >
+                        <td style={{ padding: '4px 8px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {isDeny ? t('Deny', 'Negar') : t('Allow', 'Permitir')}
+                        </td>
+                        <td style={{ padding: '4px 8px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                            {entry.isGroup ? <MmcGroupIcon /> : <MmcUserIcon />}
+                            <span>{entry.principal}</span>
+                          </span>
+                        </td>
+                        <td style={{ padding: '4px 8px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {accessLabel}
+                        </td>
+                        <td style={{ padding: '4px 8px', color: '#4b5563', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {advInheritanceDisabled ? t('None', 'Nenhum') : t('Parent folder', 'Pasta pai')}
+                        </td>
+                        <td style={{ padding: '4px 8px', color: '#4b5563', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {propsData?.isDirectory
+                            ? t('This folder, subfolders and files', 'Esta pasta, subpastas e arquivos')
+                            : t('This file only', 'Somente este arquivo')}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {advAcls.length === 0 && (
+                    <tr>
+                      <td colSpan={5} style={{ padding: '14px', textAlign: 'center', color: '#6b7280' }}>
+                        {t('No explicit ACL entries. Click Add to include users or groups.', 'Nenhuma entrada ACL explícita. Clique em Adicionar para incluir usuários ou grupos.')}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={styles.winBtn}
+              onClick={() => openPrincipalPicker('adv')}
+            >
+              {t('Add', 'Adicionar')}
+            </button>
+            <button
+              type="button"
+              className={styles.winBtn}
+              disabled={
+                selectedAdvAclIdx === null ||
+                isProtectedSystemAclPrincipal(advAcls[selectedAdvAclIdx]?.principal)
+              }
+              title={
+                selectedAdvAclIdx !== null &&
+                isProtectedSystemAclPrincipal(advAcls[selectedAdvAclIdx]?.principal)
+                  ? t(
+                      'Required system administrative permission cannot be removed.',
+                      'Permissão administrativa obrigatória do sistema não pode ser removida.'
+                    )
+                  : undefined
+              }
+              onClick={() => {
+                if (selectedAdvAclIdx === null) return;
+                if (isProtectedSystemAclPrincipal(advAcls[selectedAdvAclIdx]?.principal)) return;
+                setAdvAcls((prev) => {
+                  const next = prev.filter((_, i) => i !== selectedAdvAclIdx);
+                  setSelectedAdvAclIdx(next.length > 0 ? 0 : null);
+                  return next;
+                });
+              }}
+            >
+              {t('Remove', 'Remover')}
+            </button>
+            <button
+              type="button"
+              className={styles.winBtn}
+              disabled={
+                selectedAdvAclIdx === null ||
+                isProtectedSystemAclPrincipal(advAcls[selectedAdvAclIdx]?.principal)
+              }
+              onClick={() => {
+                if (selectedAdvAclIdx === null) return;
+                if (isProtectedSystemAclPrincipal(advAcls[selectedAdvAclIdx]?.principal)) return;
+                const order: FilesystemAclPerms[] = ['r-x', 'rwx', 'r--', '-wx', '---'];
+                setAdvAcls((prev) =>
+                  prev.map((item, idx) => {
+                    if (idx !== selectedAdvAclIdx) return item;
+                    const nextIdx = (order.indexOf(item.perms) + 1) % order.length;
+                    return { ...item, perms: order[nextIdx] };
+                  })
+                );
+              }}
+            >
+              {t('Cycle access', 'Alterar acesso')}
+            </button>
+          </div>
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              paddingTop: '2px',
+            }}
+          >
+            <button
+              type="button"
+              className={styles.winBtn}
+              onClick={() => {
+                if (advInheritanceDisabled) {
+                  setAdvInheritanceDisabled(false);
+                } else {
+                  setAdvInheritancePromptOpen(true);
+                }
+              }}
+            >
+              {advInheritanceDisabled
+                ? t('Enable inheritance', 'Habilitar herança')
+                : t('Disable inheritance', 'Desabilitar herança')}
+            </button>
+            <span style={{ fontSize: '11.5px', color: '#4b5563' }}>
+              {advInheritanceDisabled
+                ? t('Inheritance disabled (local)', 'Herança desabilitada (local)')
+                : t('Inheritance active', 'Herança ativa')}
+            </span>
+          </div>
+
+          {propsData?.isDirectory && (
+            <Checkbox
+              checked={advReplaceChildren}
+              onChange={(_, d) => setAdvReplaceChildren(Boolean(d.checked))}
+              label={t(
+                'Replace all child object permission entries with inheritable permission entries from this object',
+                'Substituir todas as entradas de permissão de objetos filho por entradas de permissão herdáveis desse objeto'
+              )}
+            />
+          )}
+        </div>
+
+        <div className={styles.footer}>
+          <button
+            type="button"
+            className={styles.winBtn}
+            disabled={advSaving}
+            onClick={() => void handleSaveAdvancedSecurity(true)}
+          >
+            {advSaving ? t('Saving...', 'Salvando...') : 'OK'}
+          </button>
+          <button
+            type="button"
+            className={styles.winBtn}
+            onClick={() => setAdvancedSecurityModalOpen(false)}
+          >
+            {t('Cancel', 'Cancelar')}
+          </button>
+          <button
+            type="button"
+            className={styles.winBtn}
+            disabled={advSaving}
+            onClick={() => void handleSaveAdvancedSecurity(false)}
+          >
+            {t('Apply', 'Aplicar')}
+          </button>
+        </div>
+      </DraggableSubWindow>
+
+      <DraggableSubWindow
+        open={Boolean(advancedSecurityModalOpen && advInheritancePromptOpen)}
+        width="min(450px, calc(100vw - 24px))"
+        zIndex={1015}
+        onClose={() => setAdvInheritancePromptOpen(false)}
+      >
+        <div className={styles.titleBar} data-mmc-titlebar="true">
+          <div className={styles.titleLeft}>
+            <Shield16Filled style={{ color: '#0078D4' }} />
+            <span className={styles.titleText}>
+              {t('Block Inheritance', 'Bloquear Herança')}
+            </span>
+          </div>
+          <Button
+            appearance="subtle"
+            size="small"
+            icon={<Dismiss16Regular />}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => setAdvInheritancePromptOpen(false)}
+          />
+        </div>
+
+        <div style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px', backgroundColor: '#ffffff' }}>
+          <div style={{ fontWeight: 600, fontSize: '12.5px', color: '#111827' }}>
+            {t(
+              'What would you like to do with the current inherited permissions?',
+              'O que você deseja fazer com as permissões herdadas atuais?'
+            )}
+          </div>
+          <div style={{ fontSize: '11.5px', color: '#4b5563', lineHeight: '1.35' }}>
+            {t(
+              'You can convert inherited permissions into explicit permissions on this folder, or remove all inherited permissions (preserving required OPNServer system admin access).',
+              'Você pode converter as permissões herdadas em permissões explícitas nesta pasta ou remover todas as permissões herdadas (preservando o acesso administrativo obrigatório do OPNServer).'
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setAdvInheritanceDisabled(true);
+              setAdvInheritancePromptOpen(false);
+            }}
+            style={{
+              textAlign: 'left',
+              padding: '9px 10px',
+              border: '1px solid #cbd5e1',
+              borderRadius: '3px',
+              backgroundColor: '#f8fafc',
+              cursor: 'pointer',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '2px',
+            }}
+          >
+            <span style={{ fontWeight: 600, fontSize: '12px', color: '#0f172a' }}>
+              {t(
+                'Convert inherited permissions into explicit permissions on this object.',
+                'Converter permissões herdadas em permissões explícitas neste objeto.'
+              )}
+            </span>
+            <span style={{ fontSize: '11px', color: '#475569' }}>
+              {t(
+                'Keeps current user and group entries so you can edit or remove only specific ones.',
+                'Mantém os usuários e grupos atuais na lista para você editar ou remover apenas os desejados.'
+              )}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setAdvAcls((prev) => {
+                const kept = prev.filter((item) => isProtectedSystemAclPrincipal(item.principal));
+                setSelectedAdvAclIdx(kept.length > 0 ? 0 : null);
+                return kept;
+              });
+              setAdvInheritanceDisabled(true);
+              setAdvInheritancePromptOpen(false);
+            }}
+            style={{
+              textAlign: 'left',
+              padding: '9px 10px',
+              border: '1px solid #fecaca',
+              borderRadius: '3px',
+              backgroundColor: '#fef2f2',
+              cursor: 'pointer',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '2px',
+            }}
+          >
+            <span style={{ fontWeight: 600, fontSize: '12px', color: '#991b1b' }}>
+              {t(
+                'Remove all inherited permissions from this object.',
+                'Remover todas as permissões herdadas deste objeto.'
+              )}
+            </span>
+            <span style={{ fontSize: '11px', color: '#7f1d1d' }}>
+              {t(
+                'Clears inherited user/group entries, keeping only mandatory OPNServer system administrators.',
+                'Limpa as entradas herdadas de usuários e grupos, mantendo apenas os administradores obrigatórios do sistema.'
+              )}
+            </span>
+          </button>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '2px' }}>
+            <button
+              type="button"
+              className={styles.winBtn}
+              onClick={() => setAdvInheritancePromptOpen(false)}
+            >
+              {t('Cancel', 'Cancelar')}
+            </button>
+          </div>
         </div>
       </DraggableSubWindow>
     </div>

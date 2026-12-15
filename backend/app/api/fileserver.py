@@ -514,9 +514,16 @@ def set_path_acls(
             detail="Edição de ACLs permitida apenas em subpastas/arquivos dentro de /srv/shares/ ou /var/lib/samba/sysvol/.",
         )
     for entry in payload.acls:
-        if not _PRINCIPAL_RE.match(entry.principal.strip()):
+        clean_p = entry.principal.strip()
+        if not _PRINCIPAL_RE.match(clean_p):
             _record_fileserver_audit(db, admin_user, "set_path_acls", clean, f"blocked: invalid principal {entry.principal}", request)
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Principal ACL inválido: {entry.principal}")
+        if clean_p.lower() in {"opnadmin", "apiopnserver", "root"} and entry.perms != "rwx":
+            _record_fileserver_audit(db, admin_user, "set_path_acls", clean, f"blocked: protected system principal {clean_p} ({entry.perms})", request)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Não é permitido reduzir ou negar permissões do grupo/usuário administrativo do sistema '{clean_p}'.",
+            )
 
     res = _call_authd(
         {

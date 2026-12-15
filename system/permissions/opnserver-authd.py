@@ -7056,51 +7056,57 @@ def _format_smb_principal(principal: str, is_group: bool = False) -> str:
 
 
 def _resolve_acl_entity(principal: str, is_group: bool) -> str:
-    """Resolve nome local ou AD (via wbinfo) para entidade/ID numérico aceito pelo setfacl."""
-    clean = principal.strip()
+    """Resolve nome local ou AD (via NSS/wbinfo) para UID/GID numérico aceito pelo setfacl."""
+    clean = principal.strip().replace("\\134", "\\").replace("\\\\", "\\")
     if clean.lower() in {"todos", "everyone"}:
         clean = "Domain Users"
         is_group = True
 
-    if is_group:
-        try:
-            grp.getgrnam(clean)
-            return clean
-        except KeyError:
-            pass
-    else:
-        try:
-            pwd.getpwnam(clean)
-            return clean
-        except KeyError:
-            pass
+    candidates = [clean]
+    if "\\" in clean:
+        bare = clean.split("\\", 1)[1].strip()
+        if bare and bare not in candidates:
+            candidates.append(bare)
+
+    for cand in candidates:
+        if is_group:
+            try:
+                return str(grp.getgrnam(cand).gr_gid)
+            except KeyError:
+                pass
+        else:
+            try:
+                return str(pwd.getpwnam(cand).pw_uid)
+            except KeyError:
+                pass
 
     wbinfo_bin = shutil.which("wbinfo") or "/usr/bin/wbinfo"
     if Path(wbinfo_bin).is_file():
-        try:
-            sid_res = subprocess.run(
-                [wbinfo_bin, "--name-to-sid", clean],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            sid_line = (sid_res.stdout or "").strip()
-            if sid_res.returncode == 0 and sid_line:
-                sid = sid_line.split()[0].strip()
-                flag = "--sid-to-gid" if is_group else "--sid-to-uid"
-                id_res = subprocess.run(
-                    [wbinfo_bin, flag, sid],
+        for cand in candidates:
+            try:
+                sid_res = subprocess.run(
+                    [wbinfo_bin, "--name-to-sid", cand],
                     capture_output=True,
                     text=True,
                     timeout=5,
                     check=False,
                 )
-                id_val = (id_res.stdout or "").strip()
-                if id_res.returncode == 0 and id_val.isdigit():
-                    return id_val
-        except Exception:
-            pass
+                sid_line = (sid_res.stdout or "").strip()
+                if sid_res.returncode == 0 and sid_line:
+                    sid = sid_line.split()[0].strip()
+                    flag = "--sid-to-gid" if is_group else "--sid-to-uid"
+                    id_res = subprocess.run(
+                        [wbinfo_bin, flag, sid],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                        check=False,
+                    )
+                    id_val = (id_res.stdout or "").strip()
+                    if id_res.returncode == 0 and id_val.isdigit():
+                        return id_val
+            except Exception:
+                pass
     return clean
 
 
@@ -7803,6 +7809,7 @@ def _get_path_acls(raw_path: str) -> dict[str, object]:
                         parts = stripped.split(":")
                         if len(parts) >= 3:
                             kind, entity, perms = parts[0], parts[1], parts[2]
+                            entity = entity.replace("\\134", "\\").replace("\\\\", "\\")
                             if entity:
                                 acls.append(
                                     {
@@ -7823,12 +7830,13 @@ def _apply_acl_sync(target: Path, entries: list | None, recursive: bool) -> int:
         raise RuntimeError("Utilitário 'setfacl' (pacote acl) não encontrado no servidor.")
 
     acl_specs: list[str] = []
-    desired_keys: set[tuple[str, str]] = {("g", ALLOWED_LOCAL_GROUP)}
+    desired_keys: set[tuple[str, str]] = {("g", _resolve_acl_entity(ALLOWED_LOCAL_GROUP, True))}
     try:
-        pwd.getpwnam("apiopnserver")
-        desired_keys.add(("u", "apiopnserver"))
+        desired_keys.add(("u", str(pwd.getpwnam("apiopnserver").pw_uid)))
     except KeyError:
         pass
+
+    traverse_entities: list[tuple[str, str]] = []
 
     if isinstance(entries, list):
         for entry in entries:
@@ -7838,6 +7846,10 @@ def _apply_acl_sync(target: Path, entries: list | None, recursive: bool) -> int:
             is_group = bool(entry.get("isGroup", False))
             perms = str(entry.get("perms", "r-x")).strip().lower()
             if not principal or not _SMB_PRINCIPAL_RE.match(principal):
+                continue
+            bare_lower = (principal.split("\\", 1)[1] if "\\" in principal else principal).strip().lower()
+            if bare_lower in {ALLOWED_LOCAL_GROUP, "apiopnserver", "root"}:
+                # Contas administrativas padrão do OPNServer são sempre preservadas com rwx abaixo
                 continue
             if principal.lower() in {"todos", "everyone"}:
                 principal = "Domain Users"
@@ -7850,11 +7862,15 @@ def _apply_acl_sync(target: Path, entries: list | None, recursive: bool) -> int:
             acl_specs.append(f"{prefix}:{resolved_entity}:{perms}")
             if target.is_dir():
                 acl_specs.append(f"d:{prefix}:{resolved_entity}:{perms}")
+            if perms != "---":
+                traverse_entities.append((prefix, resolved_entity))
 
-    # Sempre preserva acesso administrativo local de opnadmin e apiopnserver
+    # Sempre preserva acesso administrativo local de opnadmin e apiopnserver e máscara rwx
     acl_specs.append(f"g:{ALLOWED_LOCAL_GROUP}:rwx")
+    acl_specs.append("m::rwx")
     if target.is_dir():
         acl_specs.append(f"d:g:{ALLOWED_LOCAL_GROUP}:rwx")
+        acl_specs.append("d:m::rwx")
     try:
         pwd.getpwnam("apiopnserver")
         acl_specs.append("u:apiopnserver:rwx")
@@ -7866,7 +7882,7 @@ def _apply_acl_sync(target: Path, entries: list | None, recursive: bool) -> int:
     getfacl_bin = shutil.which("getfacl") or "/usr/bin/getfacl"
     if Path(getfacl_bin).is_file():
         cur_res = subprocess.run(
-            [getfacl_bin, "-p", "--absolute-names", str(target)],
+            [getfacl_bin, "-n", "-p", "--absolute-names", str(target)],
             capture_output=True,
             text=True,
             timeout=10,
@@ -7884,7 +7900,7 @@ def _apply_acl_sync(target: Path, entries: list | None, recursive: bool) -> int:
                     parts = body.split(":")
                     if len(parts) >= 3 and parts[1]:
                         kind_prefix = "g" if parts[0] == "group" else "u"
-                        entity = parts[1]
+                        entity = parts[1].replace("\\134", "\\").replace("\\\\", "\\")
                         if (kind_prefix, entity) not in desired_keys:
                             spec = f"d:{kind_prefix}:{entity}" if is_default else f"{kind_prefix}:{entity}"
                             if spec not in remove_specs:
@@ -7903,6 +7919,44 @@ def _apply_acl_sync(target: Path, entries: list | None, recursive: bool) -> int:
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=30, check=False)
     if res.returncode != 0:
         raise RuntimeError((res.stderr or res.stdout or "setfacl falhou.").strip())
+
+    # Garante permissão de travessia (--x) em diretórios pais dentro de /srv/shares para que usuários/grupos
+    # consigam acessar subpastas autorizadas mesmo sem permissão de listagem na pasta pai.
+    if traverse_entities and target.is_relative_to(_SMB_SHARES_ROOT) and Path(getfacl_bin).is_file():
+        parent = target.parent
+        while parent != _SMB_SHARES_ROOT and parent.is_relative_to(_SMB_SHARES_ROOT):
+            if parent.exists() and parent.is_dir():
+                p_res = subprocess.run(
+                    [getfacl_bin, "-n", "-p", "--absolute-names", str(parent)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                existing_parent_keys: set[tuple[str, str]] = set()
+                if p_res.returncode == 0:
+                    for line in (p_res.stdout or "").splitlines():
+                        stripped = line.strip()
+                        if stripped.startswith(("user:", "group:")) and not stripped.startswith(("user::", "group::")):
+                            parts = stripped.split(":")
+                            if len(parts) >= 3 and parts[1]:
+                                existing_parent_keys.add(("g" if parts[0] == "group" else "u", parts[1]))
+                missing_traverse = [
+                    f"{pfx}:{ent}:--x"
+                    for pfx, ent in traverse_entities
+                    if (pfx, ent) not in existing_parent_keys
+                ]
+                if missing_traverse:
+                    missing_traverse.append("m::rwx")
+                    subprocess.run(
+                        [setfacl_bin, "-m", ",".join(missing_traverse), str(parent)],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+            parent = parent.parent
+
     return len(acl_specs)
 
 
