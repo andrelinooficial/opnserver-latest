@@ -7154,6 +7154,9 @@ def _build_share_stanza_lines(
 _FASTSHARE_GLOBAL_DIRECTIVES: tuple[tuple[str, str], ...] = (
     ("change notify", "yes"),
     ("kernel change notify", "yes"),
+    ("smb2 leases", "no"),
+    ("csc policy", "disable"),
+    ("directory name cache size", "0"),
     ("aio read size", "1"),
     ("aio write size", "1"),
     ("use sendfile", "yes"),
@@ -8177,6 +8180,10 @@ def main() -> int:
     os.chmod(SOCKET_PATH.parent, 0o750)
     os.chmod(SOCKET_PATH, 0o660)
     srv.listen(16)
+    try:
+        _ensure_smb_global_fastshare_options()
+    except Exception:
+        pass
 
     while True:
         conn, _ = srv.accept()
