@@ -7891,11 +7891,13 @@ def _apply_acl_sync(target: Path, entries: list | None, recursive: bool) -> int:
             if perms != "---":
                 traverse_entities.append((prefix, resolved_entity))
 
-    # Sempre preserva acesso administrativo local de opnadmin e apiopnserver e máscara rwx
+    # Sempre preserva acesso administrativo local de opnadmin e apiopnserver, máscara rwx e bloqueia 'other' (o::---)
     acl_specs.append(f"g:{ALLOWED_LOCAL_GROUP}:rwx")
+    acl_specs.append("o::---")
     acl_specs.append("m::rwx")
     if target.is_dir():
         acl_specs.append(f"d:g:{ALLOWED_LOCAL_GROUP}:rwx")
+        acl_specs.append("d:o::---")
         acl_specs.append("d:m::rwx")
     try:
         pwd.getpwnam("apiopnserver")
