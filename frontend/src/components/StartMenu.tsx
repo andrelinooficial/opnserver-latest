@@ -24,6 +24,8 @@ import {
   ChevronLeft16Regular,
   ChevronRight16Regular,
   Desktop20Regular,
+  LockClosed20Regular,
+  Person20Filled,
   PersonSwap20Regular,
   Pin20Regular,
   Power20Regular,
@@ -56,6 +58,7 @@ interface StartMenuProps {
   onSelectModule: (moduleId: OpnModuleId) => void;
   onSendToDesktop: (moduleId: OpnModuleId) => void;
   onPinToTaskbar: (moduleId: OpnModuleId) => void;
+  onLockScreen?: () => void;
   onSwitchUser?: () => void;
   onPowerAction?: (action: 'restart' | 'shutdown') => void;
 }
@@ -299,6 +302,7 @@ export function StartMenu({
   onSelectModule,
   onSendToDesktop,
   onPinToTaskbar,
+  onLockScreen,
   onSwitchUser,
   onPowerAction,
 }: StartMenuProps) {
@@ -609,12 +613,31 @@ export function StartMenu({
               className={styles.profileButton}
               aria-label={t('User options', 'Opções do usuário')}
             >
-              <Avatar
-                name={displayUsername}
-                size={28}
-                color="brand"
-                image={avatarUrl ? { src: avatarUrl } : undefined}
-              />
+              {avatarUrl ? (
+                <Avatar
+                  name={displayUsername}
+                  size={28}
+                  image={{ src: avatarUrl }}
+                />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: '28px',
+                    height: '28px',
+                    borderRadius: '50%',
+                    backgroundColor: '#e2e8f0',
+                    border: '1px solid rgba(15, 23, 42, 0.12)',
+                    color: '#475569',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    flexShrink: 0,
+                  }}
+                >
+                  <Person20Filled style={{ width: '18px', height: '18px' }} />
+                </span>
+              )}
               <Text size={200} weight="semibold">
                 {displayUsername}
               </Text>
@@ -622,6 +645,12 @@ export function StartMenu({
           </MenuTrigger>
           <MenuPopover>
             <MenuList>
+              <MenuItem
+                icon={<LockClosed20Regular />}
+                onClick={() => onLockScreen?.()}
+              >
+                {t('Lock screen', 'Bloquear tela')}
+              </MenuItem>
               <MenuItem
                 icon={<PersonSwap20Regular />}
                 onClick={() => onSwitchUser?.()}

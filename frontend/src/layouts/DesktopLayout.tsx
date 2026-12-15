@@ -23,15 +23,19 @@ import {
 } from '@fluentui/react-components';
 import {
   ArrowClockwise20Regular,
+  ArrowRight20Regular,
   ClipboardPaste20Regular,
   DataTrending20Regular,
   Desktop20Regular,
   Dismiss20Regular,
+  Eye20Regular,
+  EyeOff20Regular,
   FolderAdd20Regular,
   FullScreenMaximize20Regular,
   FullScreenMinimize20Regular,
   Image20Regular,
   Key20Regular,
+  Person48Filled,
   PinOff20Regular,
   Settings20Regular,
   Warning20Filled,
@@ -60,7 +64,7 @@ import {
   type OpnModuleId,
 } from '../modules/registry';
 import { useI18n } from '../i18n/I18nContext';
-import { changeAdministratorPasswordApi } from '../services/authService';
+import { changeAdministratorPasswordApi, loginApi } from '../services/authService';
 import {
   fetchNetworkInterfaces,
   fetchPendingIpv4Rollback,
@@ -303,6 +307,20 @@ const useStyles = makeStyles({
     gap: '8px',
     maxWidth: 'calc(100vw - 24px)',
     overflowX: 'auto',
+    transformOrigin: 'bottom center',
+    animationName: {
+      from: {
+        opacity: 0,
+        transform: 'translateY(14px) scale(0.96)',
+      },
+      to: {
+        opacity: 1,
+        transform: 'translateY(0) scale(1)',
+      },
+    },
+    animationDuration: '180ms',
+    animationTimingFunction: 'cubic-bezier(0.16, 1, 0.3, 1)',
+    animationFillMode: 'both',
   },
   taskbarPreviewCard: {
     width: '172px',
@@ -635,6 +653,12 @@ export function DesktopLayout() {
   const { session, logout, refreshProvisioningStatus } = useAuth();
   const [passwordAlertVisible, setPasswordAlertVisible] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [screenLocked, setScreenLocked] = useState(false);
+  const [unlockPassword, setUnlockPassword] = useState('');
+  const [unlockShowPassword, setUnlockShowPassword] = useState(false);
+  const [unlockSubmitting, setUnlockSubmitting] = useState(false);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [lockWallpaperUrl, setLockWallpaperUrl] = useState('/images/wallpapers/bg01.jpg');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
@@ -1114,6 +1138,7 @@ export function DesktopLayout() {
     left: number;
   } | null>(null);
   const explorerPreviewTimerRef = useRef<number | null>(null);
+  const explorerPreviewOpenTimerRef = useRef<number | null>(null);
   const [trashHasItems, setTrashHasItems] = useState(false);
   const [confirmEmptyTrashOpen, setConfirmEmptyTrashOpen] = useState(false);
   const [emptyingTrash, setEmptyingTrash] = useState(false);
@@ -1666,6 +1691,17 @@ export function DesktopLayout() {
     [openOrder]
   );
 
+  function cancelExplorerPreviewTimers() {
+    if (explorerPreviewTimerRef.current !== null) {
+      window.clearTimeout(explorerPreviewTimerRef.current);
+      explorerPreviewTimerRef.current = null;
+    }
+    if (explorerPreviewOpenTimerRef.current !== null) {
+      window.clearTimeout(explorerPreviewOpenTimerRef.current);
+      explorerPreviewOpenTimerRef.current = null;
+    }
+  }
+
   function cancelExplorerPreviewClose() {
     if (explorerPreviewTimerRef.current !== null) {
       window.clearTimeout(explorerPreviewTimerRef.current);
@@ -1674,7 +1710,7 @@ export function DesktopLayout() {
   }
 
   function scheduleExplorerPreviewClose() {
-    cancelExplorerPreviewClose();
+    cancelExplorerPreviewTimers();
     explorerPreviewTimerRef.current = window.setTimeout(() => {
       setExplorerPreviewAnchor(null);
     }, 180);
@@ -2347,6 +2383,20 @@ export function DesktopLayout() {
           onSelectModule={handleOpenModule}
           onSendToDesktop={(moduleId) => addDesktopShortcut(moduleId)}
           onPinToTaskbar={(moduleId) => pinToTaskbar(moduleId)}
+          onLockScreen={() => {
+            setStartMenuOpen(false);
+            setUnlockPassword('');
+            setUnlockShowPassword(false);
+            setUnlockError(null);
+            setScreenLocked(true);
+            void fetchAppearanceSettings()
+              .then((res) => {
+                if (res.lockWallpaperUrl) {
+                  setLockWallpaperUrl(res.lockWallpaperUrl);
+                }
+              })
+              .catch(() => {});
+          }}
           onSwitchUser={() => {
             setStartMenuOpen(false);
             logout();
@@ -2793,12 +2843,13 @@ export function DesktopLayout() {
                       : styles.taskbarAppButtonStacked
                     : ''
                 }`}
-                onClick={(event) =>
-                  handleTaskbarButtonClick(mod.id, event.currentTarget)
-                }
+                onClick={(event) => {
+                  cancelExplorerPreviewTimers();
+                  handleTaskbarButtonClick(mod.id, event.currentTarget);
+                }}
                 onMouseEnter={(event) => {
                   if (isExplorerGroup && openExplorerIds.length > 0) {
-                    cancelExplorerPreviewClose();
+                    cancelExplorerPreviewTimers();
                     const rect = event.currentTarget.getBoundingClientRect();
                     const estWidth = Math.min(
                       window.innerWidth - 24,
@@ -2809,7 +2860,13 @@ export function DesktopLayout() {
                       12,
                       Math.min(window.innerWidth - estWidth - 12, idealLeft)
                     );
-                    setExplorerPreviewAnchor({ left: clampedLeft });
+                    if (explorerPreviewAnchor) {
+                      setExplorerPreviewAnchor({ left: clampedLeft });
+                    } else {
+                      explorerPreviewOpenTimerRef.current = window.setTimeout(() => {
+                        setExplorerPreviewAnchor({ left: clampedLeft });
+                      }, 1000);
+                    }
                   }
                 }}
                 onMouseLeave={() => {
@@ -2819,6 +2876,7 @@ export function DesktopLayout() {
                 }}
                 onContextMenu={(event) => {
                   event.stopPropagation();
+                  cancelExplorerPreviewTimers();
                   setTaskbarMenuPos(null);
                   setDesktopMenuPos(null);
                   setExplorerPreviewAnchor(null);
@@ -2970,6 +3028,204 @@ export function DesktopLayout() {
         onClose={() => setDesktopWallpaperDialogOpen(false)}
         onDesktopWallpaperChanged={(nextUrl) => updateWallpaper(nextUrl)}
       />
+
+      {screenLocked && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('Lock screen', 'Tela de bloqueio')}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 9999,
+            backgroundImage: `url("${lockWallpaperUrl || wallpaperUrl || '/images/wallpapers/bg01.jpg'}")`,
+            backgroundSize: 'cover',
+            backgroundPosition: 'center',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+          }}
+        >
+          <div
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: 'rgba(15, 23, 42, 0.52)',
+              backdropFilter: 'blur(22px)',
+            }}
+          />
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!unlockPassword || unlockSubmitting) return;
+              setUnlockError(null);
+              setUnlockSubmitting(true);
+              const userToUnlock = (session?.username ?? 'opnserver').replace(/^\.\\/, '');
+              void loginApi(userToUnlock, unlockPassword)
+                .then(() => {
+                  setScreenLocked(false);
+                  setUnlockPassword('');
+                  setUnlockError(null);
+                })
+                .catch((err) => {
+                  setUnlockError(
+                    err instanceof Error
+                      ? err.message
+                      : t('Incorrect password.', 'Senha incorreta.')
+                  );
+                })
+                .finally(() => {
+                  setUnlockSubmitting(false);
+                });
+            }}
+            style={{
+              position: 'relative',
+              zIndex: 1,
+              width: 'min(320px, calc(100vw - 32px))',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: '14px',
+            }}
+          >
+            <div
+              style={{
+                width: '104px',
+                height: '104px',
+                borderRadius: '50%',
+                backgroundColor: 'rgba(255, 255, 255, 0.18)',
+                border: '1px solid rgba(255, 255, 255, 0.35)',
+                color: '#ffffff',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Person48Filled style={{ width: '58px', height: '58px' }} />
+            </div>
+
+            <Text
+              size={500}
+              weight="semibold"
+              style={{ color: '#ffffff', textShadow: '0 2px 8px rgba(0,0,0,0.35)' }}
+            >
+              {(session?.username ?? 'opnserver').replace(/^\.\\/, '')}
+            </Text>
+
+            <div
+              style={{
+                width: '100%',
+                display: 'flex',
+                alignItems: 'center',
+                backgroundColor: 'rgba(15, 23, 42, 0.65)',
+                border: '1px solid rgba(255, 255, 255, 0.35)',
+                borderRadius: '6px',
+                padding: '4px 6px 4px 10px',
+                gap: '4px',
+              }}
+            >
+              <input
+                type={unlockShowPassword ? 'text' : 'password'}
+                autoFocus
+                placeholder={t('Password', 'Senha')}
+                value={unlockPassword}
+                disabled={unlockSubmitting}
+                onChange={(e) => {
+                  setUnlockPassword(e.target.value);
+                  if (unlockError) setUnlockError(null);
+                }}
+                style={{
+                  flex: 1,
+                  background: 'transparent',
+                  border: 'none',
+                  outline: 'none',
+                  color: '#ffffff',
+                  fontSize: '13px',
+                  padding: '6px 0',
+                }}
+              />
+              <button
+                type="button"
+                aria-label={
+                  unlockShowPassword
+                    ? t('Hide password', 'Ocultar senha')
+                    : t('Show password', 'Mostrar senha')
+                }
+                onClick={() => setUnlockShowPassword((prev) => !prev)}
+                style={{
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'rgba(255, 255, 255, 0.85)',
+                  cursor: 'pointer',
+                  padding: '4px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                }}
+              >
+                {unlockShowPassword ? <EyeOff20Regular /> : <Eye20Regular />}
+              </button>
+              <button
+                type="submit"
+                aria-label={t('Unlock', 'Desbloquear')}
+                disabled={unlockSubmitting || !unlockPassword}
+                style={{
+                  border: 'none',
+                  background: 'rgba(255, 255, 255, 0.16)',
+                  borderRadius: '4px',
+                  color: '#ffffff',
+                  cursor: unlockSubmitting || !unlockPassword ? 'default' : 'pointer',
+                  padding: '5px 7px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                }}
+              >
+                <ArrowRight20Regular />
+              </button>
+            </div>
+
+            {unlockError && (
+              <Text
+                size={200}
+                style={{
+                  color: '#fecaca',
+                  textAlign: 'center',
+                  backgroundColor: 'rgba(185, 28, 28, 0.55)',
+                  padding: '6px 10px',
+                  borderRadius: '4px',
+                  width: '100%',
+                }}
+              >
+                {unlockError}
+              </Text>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setScreenLocked(false);
+                logout();
+              }}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: 'rgba(255, 255, 255, 0.85)',
+                fontSize: '12px',
+                cursor: 'pointer',
+                textDecoration: 'underline',
+                marginTop: '4px',
+              }}
+            >
+              {t('Switch user', 'Trocar usuário')}
+            </button>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
+  Checkbox,
   Dialog,
   DialogActions,
   DialogBody,
@@ -9,6 +10,8 @@ import {
   DialogTitle,
   Divider,
   Menu,
+  MenuDivider,
+  MenuItem,
   MenuItemCheckbox,
   MenuItemRadio,
   MenuList,
@@ -105,6 +108,14 @@ export type ExplorerSection =
 export type ExplorerViewMode = 'details' | 'large-icons';
 
 const EXPLORER_VIEW_MODE_STORAGE_KEY = 'opnserver.explorer.viewMode.v1';
+const EXPLORER_MEDIA_FOLDERS_STORAGE_KEY = 'opnserver.explorer.showMediaUserFolders.v1';
+const HIDDEN_MEDIA_USER_FOLDER_NAMES = new Set([
+  'downloads',
+  'imagens',
+  'pictures',
+  'vídeos',
+  'videos',
+]);
 
 function loadStoredExplorerViewMode(): ExplorerViewMode {
   try {
@@ -112,6 +123,14 @@ function loadStoredExplorerViewMode(): ExplorerViewMode {
     return saved === 'large-icons' || saved === 'details' ? saved : 'details';
   } catch {
     return 'details';
+  }
+}
+
+function loadStoredShowMediaUserFolders(): boolean {
+  try {
+    return window.localStorage.getItem(EXPLORER_MEDIA_FOLDERS_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
   }
 }
 
@@ -1068,7 +1087,21 @@ export function ExplorerView({
     loadStoredExplorerViewMode
   );
   const [showHiddenFiles, setShowHiddenFiles] = useState(false);
+  const [showMediaUserFolders, setShowMediaUserFolders] = useState<boolean>(
+    loadStoredShowMediaUserFolders
+  );
+  const [userFoldersDialogOpen, setUserFoldersDialogOpen] = useState(false);
+  const [draftShowMediaFolders, setDraftShowMediaFolders] = useState(false);
   const [search, setSearch] = useState('');
+
+  useEffect(() => {
+    const syncMediaFolders = () => {
+      setShowMediaUserFolders(loadStoredShowMediaUserFolders());
+    };
+    window.addEventListener('opnserver:explorer-user-folders-changed', syncMediaFolders);
+    return () =>
+      window.removeEventListener('opnserver:explorer-user-folders-changed', syncMediaFolders);
+  }, []);
 
   useEffect(() => {
     try {
@@ -1816,14 +1849,27 @@ export function ExplorerView({
   }, [desktopPrograms, query]);
 
   const filteredEntries = useMemo(() => {
-    const visible = showHiddenFiles
-      ? entries
-      : entries.filter((entry) => !entry.name.startsWith('.'));
+    const activeDir = (resolvedDirectoryPath || currentPath || '').replace(/\/+$/, '');
+    const isUserHomeDir = /^\/home\/[^/]+$/.test(activeDir);
+    const visible = entries.filter((entry) => {
+      if (!showHiddenFiles && entry.name.startsWith('.')) {
+        return false;
+      }
+      if (
+        !showMediaUserFolders &&
+        isUserHomeDir &&
+        entry.isDirectory &&
+        HIDDEN_MEDIA_USER_FOLDER_NAMES.has(entry.name.toLowerCase())
+      ) {
+        return false;
+      }
+      return true;
+    });
     if (!query) {
       return visible;
     }
     return visible.filter((e) => e.name.toLowerCase().includes(query));
-  }, [entries, query, showHiddenFiles]);
+  }, [currentPath, entries, query, resolvedDirectoryPath, showHiddenFiles, showMediaUserFolders]);
 
   const filteredShares = useMemo(() => {
     const shares = fileServer?.shares ?? [];
@@ -2898,6 +2944,15 @@ export function ExplorerView({
                 <MenuItemCheckbox name="showHidden" value="showHidden">
                   {t('Show hidden files', 'Visualizar arquivos ocultos')}
                 </MenuItemCheckbox>
+                <MenuDivider />
+                <MenuItem
+                  onClick={() => {
+                    setDraftShowMediaFolders(showMediaUserFolders);
+                    setUserFoldersDialogOpen(true);
+                  }}
+                >
+                  {t('Enable user folders', 'Habilitar pastas do usuário')}
+                </MenuItem>
               </MenuList>
             </MenuPopover>
           </Menu>
@@ -2963,53 +3018,57 @@ export function ExplorerView({
             <Text size={200}>{t('Documents', 'Documentos')}</Text>
           </button>
 
-          <button
-            type="button"
-            className={`${styles.sidebarItem} ${
-              section === 'directory' &&
-              currentPath === `${USER_FOLDER_PREFIX}downloads`
-                ? styles.sidebarItemActive
-                : ''
-            }`}
-            onClick={() =>
-              navigateToSection('directory', `${USER_FOLDER_PREFIX}downloads`)
-            }
-          >
-            <WinDownloadsIcon />
-            <Text size={200}>Downloads</Text>
-          </button>
+          {showMediaUserFolders && (
+            <>
+              <button
+                type="button"
+                className={`${styles.sidebarItem} ${
+                  section === 'directory' &&
+                  currentPath === `${USER_FOLDER_PREFIX}downloads`
+                    ? styles.sidebarItemActive
+                    : ''
+                }`}
+                onClick={() =>
+                  navigateToSection('directory', `${USER_FOLDER_PREFIX}downloads`)
+                }
+              >
+                <WinDownloadsIcon />
+                <Text size={200}>Downloads</Text>
+              </button>
 
-          <button
-            type="button"
-            className={`${styles.sidebarItem} ${
-              section === 'directory' &&
-              currentPath === `${USER_FOLDER_PREFIX}pictures`
-                ? styles.sidebarItemActive
-                : ''
-            }`}
-            onClick={() =>
-              navigateToSection('directory', `${USER_FOLDER_PREFIX}pictures`)
-            }
-          >
-            <WinPicturesIcon />
-            <Text size={200}>{t('Pictures', 'Imagens')}</Text>
-          </button>
+              <button
+                type="button"
+                className={`${styles.sidebarItem} ${
+                  section === 'directory' &&
+                  currentPath === `${USER_FOLDER_PREFIX}pictures`
+                    ? styles.sidebarItemActive
+                    : ''
+                }`}
+                onClick={() =>
+                  navigateToSection('directory', `${USER_FOLDER_PREFIX}pictures`)
+                }
+              >
+                <WinPicturesIcon />
+                <Text size={200}>{t('Pictures', 'Imagens')}</Text>
+              </button>
 
-          <button
-            type="button"
-            className={`${styles.sidebarItem} ${
-              section === 'directory' &&
-              currentPath === `${USER_FOLDER_PREFIX}videos`
-                ? styles.sidebarItemActive
-                : ''
-            }`}
-            onClick={() =>
-              navigateToSection('directory', `${USER_FOLDER_PREFIX}videos`)
-            }
-          >
-            <WinVideosIcon />
-            <Text size={200}>{t('Videos', 'Vídeos')}</Text>
-          </button>
+              <button
+                type="button"
+                className={`${styles.sidebarItem} ${
+                  section === 'directory' &&
+                  currentPath === `${USER_FOLDER_PREFIX}videos`
+                    ? styles.sidebarItemActive
+                    : ''
+                }`}
+                onClick={() =>
+                  navigateToSection('directory', `${USER_FOLDER_PREFIX}videos`)
+                }
+              >
+                <WinVideosIcon />
+                <Text size={200}>{t('Videos', 'Vídeos')}</Text>
+              </button>
+            </>
+          )}
 
           <div className={styles.sidebarDivider} />
 
@@ -5459,6 +5518,65 @@ export function ExplorerView({
         targetPath={entryPropertiesPath}
         onClose={() => setEntryPropertiesPath(null)}
       />
+
+      <Dialog
+        open={userFoldersDialogOpen}
+        onOpenChange={(_, data) => {
+          if (!data.open) {
+            setUserFoldersDialogOpen(false);
+          }
+        }}
+      >
+        <DialogSurface style={{ maxWidth: '420px' }}>
+          <DialogBody>
+            <DialogTitle>
+              {t('Enable user folders', 'Habilitar pastas do usuário')}
+            </DialogTitle>
+            <DialogContent style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+              <Text size={200} style={{ color: '#4b5563' }}>
+                {t(
+                  'By default, Pictures, Videos, and Downloads are hidden on the server. Check the option below to display them in Explorer.',
+                  'Por padrão, as pastas Imagens, Vídeos e Downloads ficam ocultas no servidor. Marque a opção abaixo para exibi-las no Explorador.'
+                )}
+              </Text>
+              <Checkbox
+                checked={draftShowMediaFolders}
+                onChange={(_, d) => setDraftShowMediaFolders(Boolean(d.checked))}
+                label={t(
+                  'Show Pictures, Videos, and Downloads folders',
+                  'Exibir pastas Imagens, Vídeos e Downloads'
+                )}
+              />
+            </DialogContent>
+            <DialogActions>
+              <Button
+                appearance="secondary"
+                onClick={() => setUserFoldersDialogOpen(false)}
+              >
+                {t('Cancel', 'Cancelar')}
+              </Button>
+              <Button
+                appearance="primary"
+                onClick={() => {
+                  try {
+                    window.localStorage.setItem(
+                      EXPLORER_MEDIA_FOLDERS_STORAGE_KEY,
+                      draftShowMediaFolders ? 'true' : 'false'
+                    );
+                  } catch {
+                    // Ignore storage errors
+                  }
+                  setShowMediaUserFolders(draftShowMediaFolders);
+                  window.dispatchEvent(new CustomEvent('opnserver:explorer-user-folders-changed'));
+                  setUserFoldersDialogOpen(false);
+                }}
+              >
+                {t('Save', 'Salvar')}
+              </Button>
+            </DialogActions>
+          </DialogBody>
+        </DialogSurface>
+      </Dialog>
     </div>
   );
 }
