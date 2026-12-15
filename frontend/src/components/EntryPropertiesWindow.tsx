@@ -1036,7 +1036,7 @@ export function EntryPropertiesWindow({
     setAclMsg(null);
     setDraftAcls(pathAcls.length > 0 ? [...pathAcls] : []);
     setSelectedDraftAclIdx(pathAcls.length > 0 ? 0 : null);
-    setAclRecursive(false);
+    setAclRecursive(true);
     setAclEditModalOpen(true);
     try {
       const list = await fetchAdPrincipals();
