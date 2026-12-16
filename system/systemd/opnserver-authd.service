@@ -1,6 +1,8 @@
 [Unit]
 Description=OPNServer Local PAM & Privileged Operations Daemon
 Before=opnserver-backend.service
+StartLimitIntervalSec=60
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -10,8 +12,11 @@ RuntimeDirectory=opnserver-auth
 RuntimeDirectoryMode=0750
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/usr/bin/python3 /usr/local/libexec/opnserver-authd.py
-Restart=on-failure
+Restart=always
 RestartSec=2
+LimitNOFILE=65536
+MemoryHigh=512M
+MemoryMax=1G
 
 # Hardening compatível com escrita em /etc, Samba AD, Netplan e sessão PTY (open_pty)
 PrivateTmp=yes

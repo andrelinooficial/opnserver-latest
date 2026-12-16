@@ -9,6 +9,7 @@ import secrets
 import shutil
 import socket
 import threading
+import time
 from pathlib import Path
 
 from opnauthd.core import runner
@@ -48,6 +49,8 @@ _ROLE_PACKAGES: dict[str, list[str]] = {
 }
 
 
+_JOB_TTL_SECONDS = 3600.0
+_JOB_MAX_HISTORY = 50
 _ROLE_JOBS_LOCK = threading.Lock()
 
 
@@ -58,6 +61,32 @@ _AD_PROMOTE_LOCK = threading.Lock()
 
 
 _AD_PROMOTE_JOBS: dict[str, dict[str, object]] = {}
+
+
+def _prune_jobs_locked(store: dict[str, dict[str, object]]) -> None:
+    """Remove jobs finalizados expirados (TTL) ou excedentes mantendo jobs em execução."""
+    now = time.monotonic()
+    expired = [
+        jid
+        for jid, job in store.items()
+        if job.get("status") != "running"
+        and (now - float(job.get("finishedMono") or job.get("startedMono") or now)) > _JOB_TTL_SECONDS
+    ]
+    for jid in expired:
+        store.pop(jid, None)
+
+    if len(store) > _JOB_MAX_HISTORY:
+        finished_sorted = sorted(
+            (
+                (float(job.get("finishedMono") or job.get("startedMono") or 0.0), jid)
+                for jid, job in store.items()
+                if job.get("status") != "running"
+            ),
+            key=lambda item: item[0],
+        )
+        excess = len(store) - _JOB_MAX_HISTORY
+        for _, jid in finished_sorted[:excess]:
+            store.pop(jid, None)
 
 
 _FQDN_RE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
@@ -283,6 +312,7 @@ def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
                 job["currentStep"] = "completed"
                 job["requiresPromotion"] = bool(status_snap.get("requiresPromotion", False))
                 job["installedRoles"] = status_snap.get("installedRoles", [])
+                job["finishedMono"] = time.monotonic()
     except Exception as exc:
         _append_role_job_log(job_id, f"[ERRO] {exc}", None, "error")
         with _ROLE_JOBS_LOCK:
@@ -290,6 +320,7 @@ def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
             if job:
                 job["status"] = "error"
                 job["error"] = str(exc)
+                job["finishedMono"] = time.monotonic()
 
 
 def _start_install_roles(raw_roles: object) -> dict[str, object]:
@@ -306,6 +337,7 @@ def _start_install_roles(raw_roles: object) -> dict[str, object]:
             roles.append(role_id)
 
     with _ROLE_JOBS_LOCK:
+        _prune_jobs_locked(_ROLE_JOBS)
         for existing_id, existing_job in _ROLE_JOBS.items():
             if existing_job.get("status") == "running":
                 return {"ok": True, "jobId": existing_id, "alreadyRunning": True}
@@ -321,6 +353,7 @@ def _start_install_roles(raw_roles: object) -> dict[str, object]:
             "requiresPromotion": False,
             "installedRoles": [],
             "error": None,
+            "startedMono": time.monotonic(),
         }
 
     worker = threading.Thread(
@@ -620,6 +653,7 @@ def _run_promote_ad_job(
                 job["status"] = "completed"
                 job["percent"] = 100
                 job["currentStep"] = "completed"
+                job["finishedMono"] = time.monotonic()
     except Exception as exc:
         _append_promote_log(job_id, f"[ERRO] {exc}", None, "error")
         with _AD_PROMOTE_LOCK:
@@ -627,6 +661,7 @@ def _run_promote_ad_job(
             if job:
                 job["status"] = "error"
                 job["error"] = str(exc)
+                job["finishedMono"] = time.monotonic()
 
 
 def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
@@ -669,6 +704,7 @@ def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
         return {"ok": False, "error": "Este servidor já foi promovido a Controlador de Domínio."}
 
     with _AD_PROMOTE_LOCK:
+        _prune_jobs_locked(_AD_PROMOTE_JOBS)
         for existing_id, existing_job in _AD_PROMOTE_JOBS.items():
             if existing_job.get("status") == "running":
                 return {"ok": True, "jobId": existing_id, "alreadyRunning": True}
@@ -683,6 +719,7 @@ def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
             "currentStep": "starting",
             "logs": [f"Iniciando promoção para Controlador de Domínio ({realm.upper()})..."],
             "error": None,
+            "startedMono": time.monotonic(),
         }
 
     worker = threading.Thread(

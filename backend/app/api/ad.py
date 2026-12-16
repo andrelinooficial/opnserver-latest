@@ -193,8 +193,10 @@ def reconcile_ad_logon_hours_once(db: Session | None = None) -> None:
         return
     with _logon_hours_lock:
         own_session = db is None
-        session_db = db if db is not None else SessionLocal()
+        session_db: Session | None = db
         try:
+            if session_db is None:
+                session_db = SessionLocal()
             current_auto = _load_logon_hours_auto_disabled(session_db)
             res = _call_authd(
                 {
@@ -232,9 +234,14 @@ def reconcile_ad_logon_hours_once(db: Session | None = None) -> None:
                     source_ip="127.0.0.1",
                 )
         except Exception as exc:
-            logger.debug("Reconciliação periódica de logonHours ignorada/falhou: %s", exc)
+            if session_db is not None:
+                try:
+                    session_db.rollback()
+                except Exception:
+                    pass
+            logger.warning("Reconciliação periódica de logonHours ignorada/falhou: %s", exc)
         finally:
-            if own_session:
+            if own_session and session_db is not None:
                 session_db.close()
 
 

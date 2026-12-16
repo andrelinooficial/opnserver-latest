@@ -397,6 +397,7 @@ server {
     error_log /var/log/nginx/opnserver-error.log;
 
     location /api/ {
+        client_max_body_size 64m;
         proxy_pass http://${LISTEN_HOST}:${LISTEN_PORT};
         proxy_http_version 1.1;
         proxy_set_header Upgrade \$http_upgrade;
@@ -405,6 +406,8 @@ server {
         proxy_set_header X-Real-IP \$remote_addr;
         proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_connect_timeout 15s;
+        proxy_send_timeout 120s;
         proxy_read_timeout 3600s;
     }
 
@@ -426,6 +429,34 @@ EOF
     systemctl enable nginx
     systemctl restart nginx
     systemctl is-active --quiet nginx || { echo "Nginx não iniciou corretamente."; return 1; }
+
+    # AUD-010: Rotação de logs Nginx e teto de uso do journald para evitar disco cheio
+    cat > "/etc/logrotate.d/opnserver" <<'EOF'
+/var/log/nginx/opnserver-access.log
+/var/log/nginx/opnserver-error.log {
+    daily
+    rotate 14
+    maxsize 50M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    sharedscripts
+    postrotate
+        [ -s /run/nginx.pid ] && kill -USR1 "$(cat /run/nginx.pid)" 2>/dev/null || true
+    endscript
+}
+EOF
+    chmod 0644 "/etc/logrotate.d/opnserver"
+
+    install -d -o root -g root -m 0755 "/etc/systemd/journald.conf.d"
+    cat > "/etc/systemd/journald.conf.d/opnserver.conf" <<'EOF'
+[Journal]
+SystemMaxUse=500M
+MaxRetentionSec=30day
+EOF
+    chmod 0644 "/etc/systemd/journald.conf.d/opnserver.conf"
+    systemctl restart systemd-journald || true
 
     log "Webserver configurado e ativo em https://${SERVER_IP}:${HTTPS_PORT}"
 }
@@ -649,6 +680,8 @@ EOF
 [Unit]
 Description=OPNServer FastAPI Backend
 After=network.target opnserver-authd.service
+StartLimitIntervalSec=60
+StartLimitBurst=10
 
 [Service]
 Type=simple
@@ -656,9 +689,14 @@ User=${API_USER}
 Group=${DB_GROUP}
 WorkingDirectory=${APP_DIR}
 EnvironmentFile=${ENV_FILE}
-ExecStart=${APP_DIR}/.venv/bin/uvicorn app.main:app --host \${OPNSERVER_HOST} --port \${OPNSERVER_PORT}
-Restart=on-failure
+# Mantido explicitamente com --workers 1 pois _ACTIVE_TERMINAL_PIDS, jobs do Explorer
+# e o worker de logonHours mantêm estado em memória no processo FastAPI.
+ExecStart=${APP_DIR}/.venv/bin/uvicorn app.main:app --host \${OPNSERVER_HOST} --port \${OPNSERVER_PORT} --workers 1
+Restart=always
 RestartSec=3
+LimitNOFILE=65536
+MemoryHigh=384M
+MemoryMax=512M
 
 NoNewPrivileges=yes
 PrivateTmp=yes

@@ -13,6 +13,7 @@ import {
   Subtract20Regular,
 } from '@fluentui/react-icons';
 import { renderModuleContent } from '../modules/moduleRenderer';
+import { ErrorBoundary } from './ErrorBoundary';
 import type { ExplorerSection } from '../modules/explorer/ExplorerView';
 import { getModuleTitle, type OpnModuleDefinition, type OpnModuleId } from '../modules/registry';
 import { useI18n } from '../i18n/I18nContext';
@@ -607,7 +608,13 @@ export function ModuleWindow({
         });
 
         if (content) {
-          return <div className={styles.contentFullBleed}>{content}</div>;
+          return (
+            <div className={styles.contentFullBleed}>
+              <ErrorBoundary scope="window" moduleName={localizedTitle}>
+                {content}
+              </ErrorBoundary>
+            </div>
+          );
         }
 
         return (

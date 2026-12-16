@@ -425,6 +425,16 @@ EOF
 
     if [[ -f "${SERVICE_FILE}" ]]; then
         sed -i 's/^ProtectHome=yes/ProtectHome=no/' "${SERVICE_FILE}"
+        sed -i 's/^Restart=on-failure/Restart=always/' "${SERVICE_FILE}"
+        if ! grep -q '^StartLimitIntervalSec=' "${SERVICE_FILE}"; then
+            sed -i '/^\[Unit\]/a StartLimitIntervalSec=60\nStartLimitBurst=10' "${SERVICE_FILE}"
+        fi
+        if ! grep -q '^LimitNOFILE=' "${SERVICE_FILE}"; then
+            sed -i '/^RestartSec=/a LimitNOFILE=65536\nMemoryHigh=384M\nMemoryMax=512M' "${SERVICE_FILE}"
+        fi
+        if grep -q '^ExecStart=.*uvicorn' "${SERVICE_FILE}" && ! grep -q -- '--workers' "${SERVICE_FILE}"; then
+            sed -i 's|^ExecStart=\(.*uvicorn.*\)|ExecStart=\1 --workers 1|' "${SERVICE_FILE}"
+        fi
         if grep -q '^ReadWritePaths=' "${SERVICE_FILE}" && ! grep -q "/var/lib/samba/sysvol" "${SERVICE_FILE}"; then
             sed -i "s|^ReadWritePaths=.*|ReadWritePaths=${DB_DIR} -/home/${LOCAL_ADMIN_USER} -/srv/shares -/var/lib/samba/sysvol|" "${SERVICE_FILE}"
         fi
@@ -463,6 +473,7 @@ EOF
     fi
 
     local nginx_site="/etc/nginx/sites-available/opnserver"
+    local nginx_changed=0
     if [[ -f "${nginx_site}" ]] && ! grep -q 'proxy_set_header Upgrade' "${nginx_site}"; then
         log "Habilitando suporte a WebSocket no Nginx (${nginx_site})..."
         if grep -q 'proxy_http_version 1.1;' "${nginx_site}"; then
@@ -470,9 +481,49 @@ EOF
         else
             sed -i '/proxy_pass /a \        proxy_http_version 1.1;\n        proxy_set_header Upgrade $http_upgrade;\n        proxy_set_header Connection "upgrade";\n        proxy_read_timeout 3600s;' "${nginx_site}"
         fi
-        if nginx -t >/dev/null 2>&1; then
-            systemctl reload nginx
-        fi
+        nginx_changed=1
+    fi
+    if [[ -f "${nginx_site}" ]] && ! grep -q 'client_max_body_size' "${nginx_site}"; then
+        sed -i '/location \/api\/ {/a \        client_max_body_size 64m;' "${nginx_site}"
+        nginx_changed=1
+    fi
+    if [[ -f "${nginx_site}" ]] && ! grep -q 'proxy_connect_timeout' "${nginx_site}"; then
+        sed -i '/proxy_read_timeout /i \        proxy_connect_timeout 15s;\n        proxy_send_timeout 120s;' "${nginx_site}"
+        nginx_changed=1
+    fi
+    if [[ "${nginx_changed}" -eq 1 ]] && nginx -t >/dev/null 2>&1; then
+        systemctl reload nginx
+    fi
+
+    # AUD-010: Garante logrotate do Nginx e teto de disco do journald em servidores atualizados
+    if [[ ! -f "/etc/logrotate.d/opnserver" ]]; then
+        cat > "/etc/logrotate.d/opnserver" <<'EOF'
+/var/log/nginx/opnserver-access.log
+/var/log/nginx/opnserver-error.log {
+    daily
+    rotate 14
+    maxsize 50M
+    missingok
+    notifempty
+    compress
+    delaycompress
+    sharedscripts
+    postrotate
+        [ -s /run/nginx.pid ] && kill -USR1 "$(cat /run/nginx.pid)" 2>/dev/null || true
+    endscript
+}
+EOF
+        chmod 0644 "/etc/logrotate.d/opnserver"
+    fi
+    if [[ ! -f "/etc/systemd/journald.conf.d/opnserver.conf" ]]; then
+        install -d -o root -g root -m 0755 "/etc/systemd/journald.conf.d"
+        cat > "/etc/systemd/journald.conf.d/opnserver.conf" <<'EOF'
+[Journal]
+SystemMaxUse=500M
+MaxRetentionSec=30day
+EOF
+        chmod 0644 "/etc/systemd/journald.conf.d/opnserver.conf"
+        systemctl restart systemd-journald || true
     fi
     log "Serviço ${SERVICE_NAME} reiniciado com sucesso."
 }

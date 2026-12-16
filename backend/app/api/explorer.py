@@ -502,8 +502,37 @@ class ExplorerPastePayload(BaseModel):
 
 
 _TRANSFER_CHUNK_SIZE = 1024 * 1024  # 1 MB
+_TRANSFER_JOB_TTL_SECONDS = 3600.0
+_TRANSFER_JOB_MAX_HISTORY = 50
 _TRANSFER_JOBS_LOCK = threading.Lock()
 _TRANSFER_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _prune_transfer_jobs_locked() -> None:
+    """Remove jobs finalizados expirados (TTL) ou excedentes mantendo jobs ativos intactos."""
+    now = time.monotonic()
+    finished_states = ("completed", "cancelled", "error")
+    expired = [
+        k
+        for k, v in _TRANSFER_JOBS.items()
+        if v.get("status") in finished_states
+        and (now - float(v.get("finishedMono") or v.get("startedMono") or now)) > _TRANSFER_JOB_TTL_SECONDS
+    ]
+    for k in expired:
+        _TRANSFER_JOBS.pop(k, None)
+
+    if len(_TRANSFER_JOBS) > _TRANSFER_JOB_MAX_HISTORY:
+        finished_sorted = sorted(
+            (
+                (float(v.get("finishedMono") or v.get("startedMono") or 0.0), k)
+                for k, v in _TRANSFER_JOBS.items()
+                if v.get("status") in finished_states
+            ),
+            key=lambda item: item[0],
+        )
+        excess = len(_TRANSFER_JOBS) - _TRANSFER_JOB_MAX_HISTORY
+        for _, k in finished_sorted[:excess]:
+            _TRANSFER_JOBS.pop(k, None)
 
 
 def _validate_paste_request(payload: ExplorerPastePayload) -> tuple[Path, list[tuple[Path, Path]]]:
@@ -584,6 +613,7 @@ def _copy_file_chunked(
     """Copia um arquivo em blocos de 1 MB atualizando o progresso do job."""
     dst_file.parent.mkdir(parents=True, exist_ok=True)
     with _TRANSFER_JOBS_LOCK:
+        _prune_transfer_jobs_locked()
         job = _TRANSFER_JOBS.get(job_id)
         if job:
             job["currentItemName"] = src_file.name
@@ -617,6 +647,7 @@ def _copy_file_chunked(
         pass
 
     with _TRANSFER_JOBS_LOCK:
+        _prune_transfer_jobs_locked()
         job = _TRANSFER_JOBS.get(job_id)
         if job:
             job["completedFiles"] += 1
@@ -702,6 +733,7 @@ def _run_transfer_job(
                 job = _TRANSFER_JOBS.get(job_id)
                 if job:
                     job["status"] = "cancelled"
+                    job["finishedMono"] = time.monotonic()
             return
 
         with _TRANSFER_JOBS_LOCK:
@@ -711,12 +743,14 @@ def _run_transfer_job(
                 job["completedFiles"] = job["totalFiles"]
                 job["status"] = "completed"
                 job["etaSeconds"] = 0
+                job["finishedMono"] = time.monotonic()
     except Exception as exc:
         with _TRANSFER_JOBS_LOCK:
             job = _TRANSFER_JOBS.get(job_id)
             if job:
                 job["status"] = "error"
                 job["error"] = str(exc)
+                job["finishedMono"] = time.monotonic()
 
 
 @router.post("/paste/start")
@@ -739,13 +773,7 @@ def start_paste_transfer(
     dest_name = dest_dir.name or str(dest_dir)
 
     with _TRANSFER_JOBS_LOCK:
-        if len(_TRANSFER_JOBS) > 30:
-            done_keys = [
-                k for k, v in _TRANSFER_JOBS.items()
-                if v.get("status") in ("completed", "cancelled", "error")
-            ]
-            for k in done_keys[:15]:
-                _TRANSFER_JOBS.pop(k, None)
+        _prune_transfer_jobs_locked()
         _TRANSFER_JOBS[job_id] = {
             "jobId": job_id,
             "operation": payload.operation,
@@ -813,6 +841,7 @@ def _serialize_transfer_job(job: dict[str, Any]) -> dict[str, Any]:
 def get_paste_transfer_status(job_id: str) -> dict[str, Any]:
     """Retorna o progresso atual de uma transferência iniciada com /paste/start."""
     with _TRANSFER_JOBS_LOCK:
+        _prune_transfer_jobs_locked()
         job = _TRANSFER_JOBS.get(job_id)
         if not job:
             raise HTTPException(
@@ -826,6 +855,7 @@ def get_paste_transfer_status(job_id: str) -> dict[str, Any]:
 def toggle_paste_transfer_pause(job_id: str) -> dict[str, Any]:
     """Pausa ou retoma uma transferência em andamento."""
     with _TRANSFER_JOBS_LOCK:
+        _prune_transfer_jobs_locked()
         job = _TRANSFER_JOBS.get(job_id)
         if not job:
             raise HTTPException(
@@ -846,6 +876,7 @@ def toggle_paste_transfer_pause(job_id: str) -> dict[str, Any]:
 def cancel_paste_transfer(job_id: str) -> dict[str, Any]:
     """Cancela uma transferência em andamento e remove arquivos parciais."""
     with _TRANSFER_JOBS_LOCK:
+        _prune_transfer_jobs_locked()
         job = _TRANSFER_JOBS.get(job_id)
         if not job:
             raise HTTPException(
@@ -861,15 +892,28 @@ def cancel_paste_transfer(job_id: str) -> dict[str, Any]:
         return _serialize_transfer_job(job)
 
 
-@router.post("/paste")
+_SYNC_PASTE_MAX_BYTES = 10 * 1024 * 1024  # 10 MB
+_SYNC_PASTE_MAX_FILES = 100
+
+
+@router.post("/paste", deprecated=True)
 def paste_entries(
     payload: ExplorerPastePayload,
     request: Request,
     session: dict[str, Any] = Depends(require_active_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Copia ou move arquivos e pastas dentro de /home/opnserver."""
+    """Endpoint legado síncrono (limitado a 10 MB / 100 arquivos). Prefira `/paste/start`."""
     dest_dir, pairs = _validate_paste_request(payload)
+    total_bytes, total_files = _collect_transfer_plan(pairs)
+    if total_bytes > _SYNC_PASTE_MAX_BYTES or total_files > _SYNC_PASTE_MAX_FILES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=(
+                "Transferência excede o limite síncrono (10 MB / 100 arquivos). "
+                "Utilize /api/explorer/paste/start para cópias ou movimentações grandes."
+            ),
+        )
 
     processed = 0
     for src, target in pairs:

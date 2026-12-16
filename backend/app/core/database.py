@@ -1,9 +1,14 @@
 from collections.abc import Generator
+import logging
+import os
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from app.core.config import settings
+
+logger = logging.getLogger(__name__)
+DEFAULT_AUDIT_RETENTION_DAYS = 180
 
 
 class Base(DeclarativeBase):
@@ -42,3 +47,32 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
+
+
+def run_sqlite_maintenance(retention_days: int | None = None) -> dict[str, int]:
+    """Aplica política de retenção em `audit_logs` e executa checkpoint WAL (TRUNCATE)."""
+    if retention_days is None:
+        raw_env = os.environ.get("OPNSERVER_AUDIT_RETENTION_DAYS", "").strip()
+        retention_days = int(raw_env) if raw_env.isdigit() else DEFAULT_AUDIT_RETENTION_DAYS
+    safe_days = max(7, int(retention_days))
+
+    deleted_audit = 0
+    db = SessionLocal()
+    try:
+        res = db.execute(
+            text(
+                "DELETE FROM audit_logs "
+                "WHERE created_at < datetime('now', :modifier)"
+            ),
+            {"modifier": f"-{safe_days} days"},
+        )
+        deleted_audit = int(res.rowcount or 0)
+        db.commit()
+        db.execute(text("PRAGMA wal_checkpoint(TRUNCATE);"))
+    except Exception:
+        db.rollback()
+        logger.exception("Falha durante manutenção periódica do SQLite.")
+    finally:
+        db.close()
+
+    return {"deletedAuditLogs": deleted_audit}

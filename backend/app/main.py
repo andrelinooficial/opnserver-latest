@@ -1,7 +1,9 @@
 """Ponto de entrada da API REST do OPNServer (FastAPI)."""
 
 from contextlib import asynccontextmanager
+import logging
 import threading
+import time
 
 from fastapi import FastAPI
 
@@ -17,6 +19,10 @@ from app.api.preferences import router as preferences_router
 from app.api.roles import router as roles_router
 from app.api.system import router as system_router
 from app.api.terminal import router as terminal_router
+from app.core.database import run_sqlite_maintenance
+
+logger = logging.getLogger(__name__)
+_SQLITE_MAINTENANCE_INTERVAL_SECONDS = 6 * 3600.0
 
 
 @asynccontextmanager
@@ -26,8 +32,23 @@ async def _lifespan(_app: FastAPI):
     def _logon_hours_worker() -> None:
         if stop_event.wait(10.0):
             return
+        last_sqlite_maint = 0.0
         while not stop_event.is_set():
-            reconcile_ad_logon_hours_once()
+            try:
+                reconcile_ad_logon_hours_once()
+            except Exception:
+                # Nunca permite que uma falha transitória (ex.: restart do authd ou SQLite)
+                # encerre a thread de reconciliação em background.
+                logger.exception("Erro inesperado no worker periódico de logonHours.")
+
+            now = time.monotonic()
+            if last_sqlite_maint == 0.0 or (now - last_sqlite_maint) >= _SQLITE_MAINTENANCE_INTERVAL_SECONDS:
+                try:
+                    run_sqlite_maintenance()
+                    last_sqlite_maint = now
+                except Exception:
+                    logger.exception("Erro inesperado na manutenção periódica do SQLite.")
+
             if stop_event.wait(60.0):
                 break
 

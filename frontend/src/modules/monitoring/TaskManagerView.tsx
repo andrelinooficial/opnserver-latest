@@ -303,6 +303,11 @@ export function TaskManagerView() {
   const cpu = data?.cpu;
   const memory = data?.memory;
   const disks = data?.disks ?? [];
+  const criticalSystemDisks = disks.filter(
+    (d) =>
+      (d.mountpoint === '/' || d.mountpoint === '/var' || d.mountpoint.startsWith('/var/')) &&
+      d.usagePercent >= 85
+  );
   const interfaces = data?.interfaces ?? [];
 
   return (
@@ -452,8 +457,9 @@ export function TaskManagerView() {
                   <Text weight="semibold" size={200}>
                     Armazenamento
                   </Text>
-                  <Text size={100}>
+                  <Text size={100} style={criticalSystemDisks.length > 0 ? { color: '#b91c1c', fontWeight: 600 } : undefined}>
                     {disks[0] ? `${disks[0].usagePercent}% (${disks[0].mountpoint})` : '—'}
+                    {criticalSystemDisks.length > 0 ? ' • Alerta' : ''}
                   </Text>
                 </div>
               </button>
@@ -563,6 +569,25 @@ export function TaskManagerView() {
               {resource === 'storage' && (
                 <>
                   <Title3>Armazenamento</Title3>
+                  {criticalSystemDisks.length > 0 && (
+                    <div
+                      role="alert"
+                      style={{
+                        padding: '8px 12px',
+                        border: `1px solid ${criticalSystemDisks.some((d) => d.usagePercent >= 92) ? '#dc2626' : '#d97706'}`,
+                        backgroundColor: criticalSystemDisks.some((d) => d.usagePercent >= 92) ? '#fef2f2' : '#fffbeb',
+                        color: criticalSystemDisks.some((d) => d.usagePercent >= 92) ? '#991b1b' : '#92400e',
+                        fontSize: '12px',
+                        lineHeight: 1.4,
+                      }}
+                    >
+                      <strong>Alerta de espaço em disco:</strong>{' '}
+                      {criticalSystemDisks
+                        .map((d) => `${d.mountpoint} (${d.usagePercent}%)`)
+                        .join(', ')}{' '}
+                      ultrapassou 85% de uso. Disco cheio pode interromper SQLite, Samba AD e o login administrativo.
+                    </div>
+                  )}
                   <Table size="small">
                     <TableHeader>
                       <TableRow>

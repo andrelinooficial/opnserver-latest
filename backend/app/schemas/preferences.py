@@ -2,10 +2,11 @@ from pydantic import BaseModel, Field
 
 
 class HealthResponse(BaseModel):
-    """Resposta de saúde da API e conectividade com o SQLite."""
+    """Resposta de saúde da API, conectividade com o SQLite e daemon opnserver-authd."""
 
     status: str
     database: str
+    authd: str = "connected"
     tables_count: int
 
 

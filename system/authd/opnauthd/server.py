@@ -25,6 +25,7 @@ from opnauthd.core.audit import emit_audit_event
 from opnauthd.core.smb import _ensure_smb_global_fastshare_options
 from opnauthd.dispatcher import PeerCred, dispatch_raw
 from opnauthd.handlers import register_all_handlers
+from opnauthd.handlers.network import recover_pending_network_rollback
 from opnauthd.protocol import ABSOLUTE_MAX_PAYLOAD_BYTES, fail
 
 SOCKET_PATH = Path(os.environ.get("OPNSERVER_AUTH_SOCKET", "/run/opnserver-auth/auth.sock"))
@@ -115,7 +116,7 @@ def _handle_connection(conn: socket.socket, allowed_uids: set[int]) -> None:
         except OSError:
             return
 
-        if raw is None:
+        if not raw:
             return
 
         resp, fd_to_send = dispatch_raw(raw, peer=peer)
@@ -161,6 +162,11 @@ def main() -> int:
     os.chmod(SOCKET_PATH.parent, 0o750)
     os.chmod(SOCKET_PATH, 0o660)
     srv.listen(32)
+
+    try:
+        recover_pending_network_rollback()
+    except Exception:
+        pass
 
     try:
         _ensure_smb_global_fastshare_options()

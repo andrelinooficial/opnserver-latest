@@ -27,8 +27,8 @@ from app.core.security import (
     require_active_session,
     verify_session_token,
 )
+from app.integrations.authd_client import AUTH_SOCKET_PATH, call_authd
 from app.models.settings import AuditLog
-from app.services.auth_service import AUTH_SOCKET_PATH
 
 router = APIRouter(prefix="/terminal", tags=["terminal"])
 
@@ -136,9 +136,15 @@ def _request_pty_from_authd(cols: int, rows: int) -> tuple[dict[str, Any], int]:
 
 
 def _terminate_pty_process(pid: int) -> None:
-    """Encerra o processo do shell PTY quando permitido."""
-    if pid <= 0:
+    """Solicita ao opnserver-authd o encerramento limpo do grupo de processos do PTY."""
+    if pid <= 1:
         return
+    try:
+        call_authd({"action": "close_pty", "pid": pid}, timeout_sec=5.0)
+        return
+    except Exception:
+        pass
+    # Fallback best-effort caso o daemon esteja temporariamente indisponível
     with contextlib.suppress(ProcessLookupError, PermissionError):
         os.kill(pid, signal.SIGHUP)
     with contextlib.suppress(ProcessLookupError, PermissionError):

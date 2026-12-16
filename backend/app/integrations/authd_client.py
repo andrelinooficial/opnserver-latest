@@ -25,6 +25,22 @@ def is_authd_available() -> bool:
     return AUTH_SOCKET_PATH.exists()
 
 
+def check_authd_connectivity(timeout_sec: float = 1.5) -> bool:
+    """Verifica se o socket Unix existe e o daemon está efetivamente aceitando conexões."""
+    if not AUTH_SOCKET_PATH.exists():
+        return False
+    af_unix = getattr(socket, "AF_UNIX", None)
+    if af_unix is None:
+        return False
+    try:
+        with socket.socket(af_unix, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout_sec)
+            sock.connect(str(AUTH_SOCKET_PATH))
+        return True
+    except OSError:
+        return False
+
+
 def call_authd(
     payload: dict[str, Any],
     *,

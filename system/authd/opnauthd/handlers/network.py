@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -13,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from opnauthd.core import runner
+from opnauthd.core.audit import emit_audit_event
 from opnauthd.dispatcher import action
 from opnauthd.core.hostinfo import (
     _read_current_short_hostname,
@@ -28,6 +30,7 @@ NETPLAN_DIR = Path("/etc/netplan")
 
 
 NETPLAN_BACKUP_DIR = Path("/var/lib/opnserver/netplan-backup")
+PENDING_ROLLBACK_FILE_NAME = "pending.json"
 
 
 ROLLBACK_TIMEOUT_SECONDS = 120
@@ -812,6 +815,57 @@ def _apply_restored_netplan(backup_dir: Path, target_file: Path, iface: str, ren
         runner.run(["networkctl", "renew", iface], timeout=10, check=False)
 
 
+def _pending_rollback_file() -> Path:
+    """Retorna o caminho do arquivo de persistência do rollback pendente."""
+    return NETPLAN_BACKUP_DIR / PENDING_ROLLBACK_FILE_NAME
+
+
+def _persist_pending_rollback(
+    *,
+    token: str,
+    iface: str,
+    backup_dir: Path,
+    target_file: Path,
+    renderer: str,
+    target_ip: str,
+    expires_at_epoch: float,
+) -> None:
+    """Persiste atomicamente o estado do rollback em disco (0600) para sobreviver a restarts."""
+    NETPLAN_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    path = _pending_rollback_file()
+    tmp_path = path.with_suffix(".json.tmp")
+    payload = {
+        "token": token,
+        "interface": iface,
+        "backup_dir": str(backup_dir),
+        "target_file": str(target_file),
+        "renderer": renderer,
+        "target_ip": target_ip,
+        "expires_at_epoch": expires_at_epoch,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        fh.write(raw)
+        fh.flush()
+        try:
+            os.fsync(fh.fileno())
+        except OSError:
+            pass
+    try:
+        os.chmod(tmp_path, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp_path, path)
+
+
+def _clear_persisted_rollback() -> None:
+    """Remove o arquivo de rollback pendente após confirmação ou conclusão da reversão."""
+    try:
+        _pending_rollback_file().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def _execute_auto_rollback(token: str) -> None:
     """Executado pelo timer caso o administrador não confirme a nova rede."""
     with _PENDING_ROLLBACK_LOCK:
@@ -826,6 +880,18 @@ def _execute_auto_rollback(token: str) -> None:
         pending["interface"],
         pending["renderer"],
     )
+    _clear_persisted_rollback()
+    emit_audit_event(
+        event="network_rollback_auto_executed",
+        action="rollback_network_ipv4",
+        domain="network",
+        mutating=True,
+        peer_uid=0,
+        peer_pid=os.getpid(),
+        ok=True,
+        target=f"interface={pending['interface']}",
+        detail="Rollback automático executado após expiração da janela de confirmação.",
+    )
 
 
 def _schedule_network_rollback(
@@ -834,12 +900,28 @@ def _schedule_network_rollback(
     target_file: Path,
     renderer: str,
     target_ip: str = "",
+    *,
+    timeout_seconds: float | None = None,
+    existing_token: str | None = None,
 ) -> str:
-    """Agenda rollback automático da rede se não houver confirmação no prazo."""
+    """Agenda rollback automático da rede e persiste o estado em disco."""
     global _PENDING_ROLLBACK
-    token = secrets.token_hex(16)
-    timer = threading.Timer(ROLLBACK_TIMEOUT_SECONDS, _execute_auto_rollback, args=(token,))
+    delay = float(ROLLBACK_TIMEOUT_SECONDS if timeout_seconds is None else max(1.0, timeout_seconds))
+    token = existing_token or secrets.token_hex(16)
+    expires_at_epoch = time.time() + delay
+    timer = threading.Timer(delay, _execute_auto_rollback, args=(token,))
     timer.daemon = True
+
+    # Persiste antes de ativar o timer para garantir recuperação mesmo em crash imediato
+    _persist_pending_rollback(
+        token=token,
+        iface=iface,
+        backup_dir=backup_dir,
+        target_file=target_file,
+        renderer=renderer,
+        target_ip=target_ip,
+        expires_at_epoch=expires_at_epoch,
+    )
 
     with _PENDING_ROLLBACK_LOCK:
         if _PENDING_ROLLBACK and isinstance(_PENDING_ROLLBACK.get("timer"), threading.Timer):
@@ -851,11 +933,90 @@ def _schedule_network_rollback(
             "target_file": target_file,
             "renderer": renderer,
             "target_ip": target_ip,
-            "expires_at": time.monotonic() + ROLLBACK_TIMEOUT_SECONDS,
+            "expires_at": time.monotonic() + delay,
+            "expires_at_epoch": expires_at_epoch,
             "timer": timer,
         }
     timer.start()
     return token
+
+
+def recover_pending_network_rollback() -> str:
+    """Recupera rollback de rede pendente salvo em disco após reinício do daemon.
+
+    Retorna:
+    - ``"none"`` se não houver rollback pendente;
+    - ``"reverted"`` se o prazo já expirou e a rede anterior foi restaurada imediatamente;
+    - ``"rescheduled"`` se o prazo ainda está vigente e o timer foi reagendado;
+    - ``"invalid"`` se o arquivo estiver corrompido (removido com log de auditoria).
+    """
+    path = _pending_rollback_file()
+    if not path.is_file():
+        return "none"
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        token = str(data["token"]).strip()
+        iface = str(data["interface"]).strip()
+        backup_dir = Path(str(data["backup_dir"]))
+        target_file = Path(str(data["target_file"]))
+        renderer = str(data["renderer"]).strip()
+        target_ip = str(data.get("target_ip") or "")
+        expires_at_epoch = float(data["expires_at_epoch"])
+        if not token or not iface:
+            raise ValueError("Campos obrigatórios ausentes em pending.json")
+    except Exception as exc:
+        _clear_persisted_rollback()
+        emit_audit_event(
+            event="network_rollback_pending_corrupt",
+            action="recover_pending_network_rollback",
+            domain="network",
+            mutating=True,
+            peer_uid=0,
+            peer_pid=os.getpid(),
+            ok=False,
+            detail=f"Arquivo pending.json inválido removido: {exc}",
+        )
+        return "invalid"
+
+    remaining = expires_at_epoch - time.time()
+    if remaining <= 0:
+        _apply_restored_netplan(backup_dir, target_file, iface, renderer)
+        _clear_persisted_rollback()
+        emit_audit_event(
+            event="network_rollback_recovered_expired",
+            action="recover_pending_network_rollback",
+            domain="network",
+            mutating=True,
+            peer_uid=0,
+            peer_pid=os.getpid(),
+            ok=True,
+            target=f"interface={iface}",
+            detail="Rollback pendente vencido após reinício do daemon foi restaurado imediatamente.",
+        )
+        return "reverted"
+
+    _schedule_network_rollback(
+        iface=iface,
+        backup_dir=backup_dir,
+        target_file=target_file,
+        renderer=renderer,
+        target_ip=target_ip,
+        timeout_seconds=remaining,
+        existing_token=token,
+    )
+    emit_audit_event(
+        event="network_rollback_recovered_rescheduled",
+        action="recover_pending_network_rollback",
+        domain="network",
+        mutating=True,
+        peer_uid=0,
+        peer_pid=os.getpid(),
+        ok=True,
+        target=f"interface={iface}",
+        detail=f"Rollback pendente reagendado após reinício ({int(round(remaining))}s restantes).",
+    )
+    return "rescheduled"
 
 
 def _confirm_network_ipv4(token: str) -> tuple[bool, str]:
@@ -872,6 +1033,7 @@ def _confirm_network_ipv4(token: str) -> tuple[bool, str]:
             timer.cancel()
         iface = str(pending.get("interface", ""))
         _PENDING_ROLLBACK = None
+    _clear_persisted_rollback()
     return True, f"Configurações de rede da interface '{iface}' mantidas com sucesso."
 
 
@@ -895,6 +1057,7 @@ def _rollback_network_ipv4(token: str) -> tuple[bool, str]:
         pending["interface"],
         pending["renderer"],
     )
+    _clear_persisted_rollback()
     return True, f"Configuração anterior restaurada na interface '{pending['interface']}'."
 
 
