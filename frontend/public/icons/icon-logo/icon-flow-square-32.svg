@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">OPNServer Flow Square Symbol</title>
+  <desc id="desc">Squarer four-quadrant emblem with sleek rounded outer corners and smooth concentric organic curves at the center in Windows 11 Fluent blue gradient.</desc>
+  <defs>
+    <linearGradient id="win11Blue" gradientUnits="userSpaceOnUse" x1="68" y1="68" x2="444" y2="444">
+      <stop offset="0%" stop-color="#53CAFF"/>
+      <stop offset="45%" stop-color="#1998F0"/>
+      <stop offset="100%" stop-color="#0058B8"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#win11Blue)" d="M 64 228 L 64 102 A 38 38 0 0 1 102 64 L 228 64 Q 244 64 244 80 L 244 152 A 92 92 0 0 1 152 244 L 80 244 Q 64 244 64 228 Z"/>
+  <path fill="url(#win11Blue)" d="M 268 152 L 268 80 Q 268 64 284 64 L 410 64 A 38 38 0 0 1 448 102 L 448 228 Q 448 244 432 244 L 360 244 A 116 116 0 0 0 244 360 L 244 432 Q 244 448 228 448 L 102 448 A 38 38 0 0 1 64 410 L 64 284 Q 64 268 80 268 L 152 268 A 116 116 0 0 0 268 152 Z"/>
+  <path fill="url(#win11Blue)" d="M 448 284 L 448 410 A 38 38 0 0 1 410 448 L 284 448 Q 268 448 268 432 L 268 360 A 92 92 0 0 1 360 268 L 432 268 Q 448 268 448 284 Z"/>
+</svg>

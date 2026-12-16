@@ -403,8 +403,8 @@ const useStyles = makeStyles({
     objectFit: 'contain',
   },
   startIcon: {
-    width: '25px',
-    height: '25px',
+    width: '30px',
+    height: '30px',
     objectFit: 'contain',
   },
   taskbarRight: {
@@ -2805,7 +2805,7 @@ export function DesktopLayout() {
             onClick={() => setStartMenuOpen((prev) => !prev)}
           >
             <img
-              src="/icons/icon-logo/icon-logo-solid.svg"
+              src="/icons/icon-logo/icon-flow-square-32.svg"
               alt={t('Start', 'Iniciar')}
               className={styles.startIcon}
               draggable={false}

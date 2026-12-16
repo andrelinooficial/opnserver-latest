@@ -79,10 +79,35 @@ const useStyles = makeStyles({
     flexDirection: 'column',
     gap: '4px',
   },
-  logoImg: {
-    maxHeight: '86px',
-    width: 'auto',
+  brandLockup: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '2px',
+    userSelect: 'none',
+    paddingRight: '8px',
+    paddingTop: '10px',
+  },
+  brandWordmark: {
+    fontFamily: "'Segoe UI', system-ui, -apple-system, BlinkMacSystemFont, sans-serif",
+    fontSize: '36px',
+    lineHeight: '1',
+    letterSpacing: '-0.6px',
+    color: '#0078D4',
+    WebkitFontSmoothing: 'antialiased',
+  },
+  brandOpn: {
+    fontWeight: 700,
+  },
+  brandServer: {
+    fontWeight: 400,
+  },
+  brandSymbol: {
+    width: '34px',
+    height: '34px',
     objectFit: 'contain',
+    marginTop: '-26px',
+    marginLeft: '4px',
+    flexShrink: 0,
   },
   detailsLayout: {
     display: 'flex',
@@ -230,12 +255,18 @@ export function SystemView() {
             </Text>
           </div>
 
-          <img
-            src="/images/logo-v1.png"
-            alt="OPNServer V1"
-            className={styles.logoImg}
-            draggable={false}
-          />
+          <div className={styles.brandLockup} aria-label="OPNServer V1">
+            <span className={styles.brandWordmark}>
+              <strong className={styles.brandOpn}>OPN</strong>
+              <span className={styles.brandServer}>Server</span>
+            </span>
+            <img
+              src="/icons/icon-logo/icon-flow-square.svg"
+              alt="OPNServer V1"
+              className={styles.brandSymbol}
+              draggable={false}
+            />
+          </div>
         </div>
       </section>
 
