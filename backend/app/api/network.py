@@ -15,7 +15,7 @@ from app.core.database import get_db
 from app.core.linux_telemetry import _run_cmd
 from app.core.security import require_active_session, require_opnadmin_session
 from app.models.settings import AuditLog
-from app.services.auth_service import AUTH_SOCKET_PATH
+from app.integrations.authd_client import AUTH_SOCKET_PATH, call_authd
 
 router = APIRouter(
     prefix="/network",
@@ -167,41 +167,12 @@ def _ensure_network_admin(session: dict[str, Any]) -> str:
 
 
 def _call_authd(req_body: dict[str, Any], timeout: float = 25.0) -> dict[str, Any]:
-    """Comunica com o daemon privilegiado opnserver-authd via socket Unix."""
-    if not AUTH_SOCKET_PATH.exists():
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Serviço opnserver-authd indisponível para gerenciar a rede no Ubuntu.",
-        )
-
-    raw_req = (json.dumps(req_body) + "\n").encode("utf-8")
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(timeout)
-            client.connect(str(AUTH_SOCKET_PATH))
-            client.sendall(raw_req)
-            chunks: list[bytes] = []
-            while True:
-                data = client.recv(4096)
-                if not data:
-                    break
-                chunks.append(data)
-                if b"\n" in data:
-                    break
-        raw_resp = b"".join(chunks).split(b"\n", 1)[0]
-        resp = json.loads(raw_resp.decode("utf-8"))
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Falha ao comunicar com opnserver-authd para gerenciar a rede ({type(exc).__name__}).",
-        ) from exc
-
-    if not isinstance(resp, dict):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Resposta inválida do opnserver-authd.",
-        )
-    return resp
+    """Comunica com o daemon privilegiado opnserver-authd via cliente IPC único."""
+    return call_authd(
+        req_body,
+        timeout_sec=timeout,
+        unavailable_detail="Serviço opnserver-authd indisponível para gerenciar a rede no Ubuntu.",
+    )
 
 
 def _apply_netplan_ipv4_via_authd(

@@ -157,6 +157,7 @@ step_1_backup() {
     if [[ -f "${NGINX_SITE}" ]]; then cp -a "${NGINX_SITE}" "${BACKUP_DIR}/config/"; fi
     if [[ -f "${SERVICE_FILE}" ]]; then cp -a "${SERVICE_FILE}" "${BACKUP_DIR}/config/"; fi
     if [[ -f "/usr/local/libexec/opnserver-authd.py" ]]; then cp -a "/usr/local/libexec/opnserver-authd.py" "${BACKUP_DIR}/config/"; fi
+    if [[ -d "/usr/local/lib/opnserver-authd" ]]; then cp -a "/usr/local/lib/opnserver-authd" "${BACKUP_DIR}/config/opnserver-authd-lib"; fi
     if [[ -f "/etc/systemd/system/opnserver-authd.service" ]]; then cp -a "/etc/systemd/system/opnserver-authd.service" "${BACKUP_DIR}/config/"; fi
     if [[ -f "/etc/pam.d/opnserver" ]]; then cp -a "/etc/pam.d/opnserver" "${BACKUP_DIR}/config/pam-opnserver"; fi
 
@@ -382,13 +383,32 @@ EOF
         DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends iputils-ping >/dev/null 2>&1 || true
     fi
 
-    if [[ -f "${REPO_DIR}/system/permissions/opnserver-authd.py" && -f "${REPO_DIR}/system/systemd/opnserver-authd.service" ]]; then
-        log "Atualizando daemon de autenticação PAM restrito (opnserver-authd)..."
+    if [[ -f "${REPO_DIR}/system/authd/opnserver-authd.py" && -d "${REPO_DIR}/system/authd/opnauthd" && -f "${REPO_DIR}/system/systemd/opnserver-authd.service" ]]; then
+        log "Atualizando daemon privilegiado modular (opnserver-authd)..."
+        # Pré-validação antes de tocar no daemon em produção: se falhar, aborta sem derrubar o login
+        if ! python3 -m compileall -q "${REPO_DIR}/system/authd/opnauthd" "${REPO_DIR}/system/authd/opnserver-authd.py"; then
+            err "Falha de compilação no pacote opnauthd. Atualização abortada antes de reiniciar o daemon."
+            return 1
+        fi
+        if ! PYTHONPATH="${REPO_DIR}/system/authd" python3 -c "from opnauthd.handlers import register_all_handlers; register_all_handlers()"; then
+            err "Falha ao registrar handlers do opnauthd. Atualização abortada antes de reiniciar o daemon."
+            return 1
+        fi
+
         if [[ -f "${REPO_DIR}/system/pam/opnserver" ]]; then
             install -o root -g root -m 0644 "${REPO_DIR}/system/pam/opnserver" "/etc/pam.d/opnserver"
         fi
         install -d -o root -g root -m 0755 "/usr/local/libexec"
-        install -o root -g root -m 0750 "${REPO_DIR}/system/permissions/opnserver-authd.py" "/usr/local/libexec/opnserver-authd.py"
+        install -d -o root -g root -m 0750 "/usr/local/lib/opnserver-authd"
+        rm -rf "/usr/local/lib/opnserver-authd/opnauthd.new"
+        cp -a "${REPO_DIR}/system/authd/opnauthd" "/usr/local/lib/opnserver-authd/opnauthd.new"
+        chown -R root:root "/usr/local/lib/opnserver-authd/opnauthd.new"
+        find "/usr/local/lib/opnserver-authd/opnauthd.new" -type d -exec chmod 0750 {} +
+        find "/usr/local/lib/opnserver-authd/opnauthd.new" -type f -exec chmod 0640 {} +
+        rm -rf "/usr/local/lib/opnserver-authd/opnauthd"
+        mv "/usr/local/lib/opnserver-authd/opnauthd.new" "/usr/local/lib/opnserver-authd/opnauthd"
+
+        install -o root -g root -m 0750 "${REPO_DIR}/system/authd/opnserver-authd.py" "/usr/local/libexec/opnserver-authd.py"
         install -o root -g root -m 0644 "${REPO_DIR}/system/systemd/opnserver-authd.service" "/etc/systemd/system/opnserver-authd.service"
         systemctl daemon-reload
         systemctl enable opnserver-authd.service

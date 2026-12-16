@@ -47,9 +47,9 @@ const useStyles = makeStyles({
     zIndex: 945,
     width: 'min(386px, calc(100vw - 24px))',
     backgroundColor: '#f0f0f0',
-    border: '1px solid #a0a0a0',
-    borderRadius: '6px',
-    boxShadow: '0 14px 36px rgba(15, 23, 42, 0.25)',
+    border: '1px solid #8f8f8f',
+    borderRadius: '0',
+    boxShadow: '0 10px 28px rgba(0, 0, 0, 0.25)',
     display: 'flex',
     flexDirection: 'column',
     overflow: 'hidden',
@@ -86,7 +86,7 @@ const useStyles = makeStyles({
     display: 'flex',
     alignItems: 'flex-end',
     gap: '2px',
-    padding: '8px 10px 0',
+    padding: '6px 10px 0',
     backgroundColor: '#f0f0f0',
   },
   tabBtn: {
@@ -112,7 +112,7 @@ const useStyles = makeStyles({
   },
   tabBody: {
     margin: '0 10px',
-    padding: '12px 14px',
+    padding: '12px',
     backgroundColor: '#ffffff',
     border: '1px solid #d9d9d9',
     height: '385px',
@@ -120,6 +120,7 @@ const useStyles = makeStyles({
     display: 'flex',
     flexDirection: 'column',
     gap: '10px',
+    boxSizing: 'border-box',
   },
   heroRow: {
     display: 'flex',
@@ -190,7 +191,7 @@ const useStyles = makeStyles({
   permTable: {
     width: '100%',
     borderCollapse: 'collapse',
-    border: '1px solid #d1d5db',
+    border: '1px solid #828790',
     fontSize: '12px',
   },
   permTh: {
@@ -309,7 +310,8 @@ const useStyles = makeStyles({
     fontSize: '12px',
   },
   permBox: {
-    border: '1px solid #b5b5b5',
+    border: '1px solid #828790',
+    borderRadius: '0',
     backgroundColor: '#ffffff',
     maxHeight: '130px',
     overflowY: 'auto',
@@ -466,9 +468,11 @@ function DraggableSubWindow({
           width,
           backgroundColor: '#f0f0f0',
           border: '1px solid #8f8f8f',
+          borderRadius: '0',
           boxShadow: '0 10px 28px rgba(0, 0, 0, 0.25)',
           display: 'flex',
           flexDirection: 'column',
+          fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
           fontSize: '12px',
           color: '#111827',
           transform: `translate(${offset.x}px, ${offset.y}px)`,
@@ -1199,7 +1203,9 @@ export function EntryPropertiesWindow({
         {loading ? (
           <Spinner size="small" label={t('Loading properties...', 'Carregando propriedades...')} />
         ) : error ? (
-          <div style={{ color: '#b91c1c' }}>{error}</div>
+          <div style={{ color: '#b91c1c', backgroundColor: '#fee2e2', padding: '6px 8px', fontSize: '11.5px' }}>
+            {error}
+          </div>
         ) : propsData ? (
           <>
             {tab === 'general' && (
@@ -1497,7 +1503,8 @@ export function EntryPropertiesWindow({
                           whiteSpace: 'nowrap',
                         }}
                       >
-                        {t('Permissions for', 'Permissões para')} {activeSecItem.label.split(' ')[0]}
+                        {t('Permissions for', 'Permissões para')}{' '}
+                        <strong>{activeSecItem.label.split(' ')[0]}</strong>
                       </span>
                       <span style={{ textAlign: 'center' }}>{t('Allow', 'Permitir')}</span>
                       <span style={{ textAlign: 'center' }}>{t('Deny', 'Negar')}</span>

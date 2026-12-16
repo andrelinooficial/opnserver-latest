@@ -19,7 +19,7 @@ from app.core.security import (
     verify_same_origin,
 )
 from app.models.settings import AuditLog
-from app.services.auth_service import AUTH_SOCKET_PATH
+from app.integrations.authd_client import call_authd
 
 router = APIRouter(
     prefix="/fileserver",
@@ -108,39 +108,8 @@ class SetPathAclsPayload(BaseModel):
 
 
 def _call_authd(payload: dict[str, Any], timeout_sec: float = 25.0) -> dict[str, Any]:
-    """Envia comando estruturado para o daemon opnserver-authd via socket Unix."""
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(timeout_sec)
-            sock.connect(str(AUTH_SOCKET_PATH))
-            sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-            chunks: list[bytes] = []
-            while True:
-                chunk = sock.recv(8192)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                if b"\n" in chunk:
-                    break
-        raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
-        if not raw:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Resposta vazia do daemon opnserver-authd.",
-            )
-        return json.loads(raw)
-    except HTTPException:
-        raise
-    except OSError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Daemon opnserver-authd indisponível: {exc}",
-        ) from exc
-    except json.JSONDecodeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Resposta JSON inválida do daemon opnserver-authd.",
-        ) from exc
+    """Envia comando estruturado para o daemon opnserver-authd via cliente IPC único."""
+    return call_authd(payload, timeout_sec=timeout_sec)
 
 
 def _record_fileserver_audit(

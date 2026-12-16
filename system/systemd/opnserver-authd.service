@@ -1,5 +1,5 @@
 [Unit]
-Description=OPNServer Local PAM Authentication Daemon
+Description=OPNServer Local PAM & Privileged Operations Daemon
 Before=opnserver-backend.service
 
 [Service]
@@ -13,8 +13,14 @@ ExecStart=/usr/bin/python3 /usr/local/libexec/opnserver-authd.py
 Restart=on-failure
 RestartSec=2
 
+# Hardening compatível com escrita em /etc, Samba AD, Netplan e sessão PTY (open_pty)
 PrivateTmp=yes
 ProtectHome=no
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+UMask=0027
 
 [Install]
 WantedBy=multi-user.target

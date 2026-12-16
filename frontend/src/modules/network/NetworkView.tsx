@@ -231,23 +231,26 @@ const useStyles = makeStyles({
   winDialogSurface: {
     position: 'fixed',
     padding: '0',
-    borderRadius: '4px',
+    borderRadius: '0',
     overflow: 'hidden',
-    border: '1px solid #adadad',
-    boxShadow: '0 10px 32px rgba(0, 0, 0, 0.24)',
+    border: '1px solid #8f8f8f',
+    boxShadow: '0 10px 28px rgba(0, 0, 0, 0.25)',
     backgroundColor: '#f0f0f0',
-    fontFamily: "'Segoe UI', sans-serif",
-    maxWidth: '412px',
-    width: '412px',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    fontSize: '12px',
+    color: '#111827',
+    maxWidth: 'calc(100vw - 24px)',
+    width: 'min(386px, calc(100vw - 24px))',
   },
   winTitleBar: {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
     height: '30px',
-    padding: '0 0 0 10px',
-    backgroundColor: '#ffffff',
+    padding: '0 4px 0 10px',
+    backgroundColor: '#f5f5f5',
     fontSize: '12px',
+    fontWeight: 400,
     color: '#374151',
     cursor: 'grab',
     userSelect: 'none',
@@ -260,24 +263,24 @@ const useStyles = makeStyles({
     minWidth: 0,
   },
   winCloseBtn: {
-    width: '38px',
-    height: '30px',
+    width: '28px',
+    height: '24px',
     border: 'none',
     backgroundColor: 'transparent',
     cursor: 'pointer',
-    fontSize: '14px',
+    fontSize: '13px',
     color: '#374151',
     borderRadius: '0',
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
     ':hover': {
-      backgroundColor: '#e81123',
-      color: '#ffffff',
+      backgroundColor: '#e5e7eb',
+      color: '#111827',
     },
   },
   winBody: {
-    padding: '10px 10px 12px',
+    padding: '0',
     backgroundColor: '#f0f0f0',
     display: 'flex',
     flexDirection: 'column',
@@ -285,42 +288,49 @@ const useStyles = makeStyles({
   winTabsRow: {
     display: 'flex',
     alignItems: 'flex-end',
-    gap: '1px',
-    paddingLeft: '2px',
-    marginBottom: '-1px',
+    gap: '2px',
+    padding: '6px 10px 0',
+    backgroundColor: '#f0f0f0',
     position: 'relative',
     zIndex: 2,
   },
   winTab: {
-    padding: '4px 7px',
-    fontSize: '11.5px',
-    border: '1px solid #d4d4d4',
-    borderBottomColor: '#d4d4d4',
-    backgroundColor: '#f0f0f0',
-    color: '#1b1b1b',
+    height: '22px',
+    padding: '0 10px',
+    fontSize: '12px',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    border: '1px solid #d9d9d9',
+    borderBottom: 'none',
+    borderTopLeftRadius: '2px',
+    borderTopRightRadius: '2px',
+    backgroundColor: '#f5f5f5',
+    color: '#374151',
     cursor: 'pointer',
     whiteSpace: 'nowrap',
     ':hover': {
-      backgroundColor: '#e5f1fb',
+      backgroundColor: '#ffffff',
     },
   },
   winTabActive: {
+    height: '24px',
     backgroundColor: '#ffffff',
-    color: '#1b1b1b',
-    padding: '5px 8px 6px',
-    borderBottomColor: '#ffffff',
+    color: '#111827',
+    position: 'relative',
+    top: '1px',
+    borderBottom: '1px solid #ffffff',
   },
   winTabPanel: {
+    margin: '0 10px',
     backgroundColor: '#ffffff',
-    border: '1px solid #d4d4d4',
+    border: '1px solid #d9d9d9',
     padding: '12px',
     display: 'flex',
     flexDirection: 'column',
-    gap: '10px',
+    gap: '8px',
   },
   winLabel: {
     fontSize: '12px',
-    color: '#1b1b1b',
+    color: '#111827',
     lineHeight: '16px',
   },
   winNicBox: {
@@ -329,20 +339,21 @@ const useStyles = makeStyles({
     gap: '8px',
     padding: '6px 8px',
     backgroundColor: '#f9f9f9',
-    border: '1px solid #dcdcdc',
+    border: '1px solid #d9d9d9',
+    borderRadius: '0',
     fontSize: '12px',
-    color: '#1b1b1b',
+    color: '#111827',
   },
   winBtn: {
-    minWidth: '76px',
+    minWidth: '74px',
     height: '24px',
-    padding: '0 10px',
+    padding: '0 12px',
     fontSize: '12px',
-    fontFamily: "'Segoe UI', sans-serif",
-    backgroundColor: '#fdfdfd',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    backgroundColor: '#e1e1e1',
     border: '1px solid #adadad',
     borderRadius: '2px',
-    color: '#1b1b1b',
+    color: '#111827',
     cursor: 'pointer',
     ':hover': {
       backgroundColor: '#e5f1fb',
@@ -352,53 +363,57 @@ const useStyles = makeStyles({
       borderLeftColor: '#0078d7',
     },
     ':disabled': {
-      backgroundColor: '#e6e6e6',
+      backgroundColor: '#e1e1e1',
       borderTopColor: '#cccccc',
       borderRightColor: '#cccccc',
       borderBottomColor: '#cccccc',
       borderLeftColor: '#cccccc',
-      color: '#888888',
+      color: '#6b7280',
       cursor: 'default',
     },
   },
   winBtnPrimary: {
-    borderTopColor: '#0078d7',
-    borderRightColor: '#0078d7',
-    borderBottomColor: '#0078d7',
-    borderLeftColor: '#0078d7',
     boxShadow: 'none',
   },
   winProtocolList: {
-    border: '1px solid #7A7A7A',
-    backgroundColor: '#FFFFFF',
+    border: '1px solid #828790',
+    borderRadius: '0',
+    backgroundColor: '#ffffff',
     height: '130px',
     overflowY: 'auto',
-    padding: '3px',
+    padding: '2px 0',
     display: 'flex',
     flexDirection: 'column',
-    gap: '2px',
+    gap: '1px',
   },
   winProtocolRow: {
     display: 'flex',
     alignItems: 'center',
     gap: '6px',
-    padding: '3px 4px',
+    padding: '3px 8px',
     fontSize: '12px',
     color: '#111827',
     cursor: 'pointer',
     userSelect: 'none',
+    ':hover': {
+      backgroundColor: '#e5f3ff',
+    },
   },
   winProtocolRowSelected: {
-    backgroundColor: '#E5F1FB',
+    backgroundColor: '#cce8ff',
+    ':hover': {
+      backgroundColor: '#cce8ff',
+    },
   },
   winProtocolRowDisabled: {
     opacity: 0.45,
-    color: '#6B7280',
+    color: '#6b7280',
     cursor: 'not-allowed',
   },
   winFieldset: {
-    border: '1px solid #D5D5D5',
-    padding: '10px 10px 10px',
+    border: '1px solid #d9d9d9',
+    borderRadius: '0',
+    padding: '10px',
     margin: '4px 0 0',
     position: 'relative',
   },
@@ -421,16 +436,17 @@ const useStyles = makeStyles({
     display: 'flex',
     alignItems: 'center',
     height: '22px',
-    border: '1px solid #7A7A7A',
-    backgroundColor: '#FFFFFF',
+    border: '1px solid #828790',
+    borderRadius: '0',
+    backgroundColor: '#ffffff',
     padding: '0 4px',
   },
   winOctetBoxDisabled: {
-    borderTopColor: '#CCCCCC',
-    borderRightColor: '#CCCCCC',
-    borderBottomColor: '#CCCCCC',
-    borderLeftColor: '#CCCCCC',
-    backgroundColor: '#F0F0F0',
+    borderTopColor: '#cccccc',
+    borderRightColor: '#cccccc',
+    borderBottomColor: '#cccccc',
+    borderLeftColor: '#cccccc',
+    backgroundColor: '#f0f0f0',
   },
   winOctetInput: {
     width: '28px',
@@ -438,7 +454,7 @@ const useStyles = makeStyles({
     outline: 'none',
     textAlign: 'center',
     fontSize: '12px',
-    fontFamily: 'Segoe UI, Tahoma, sans-serif',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
     backgroundColor: 'transparent',
     color: '#111827',
   },
@@ -446,7 +462,8 @@ const useStyles = makeStyles({
     display: 'flex',
     justifyContent: 'flex-end',
     gap: '8px',
-    marginTop: '12px',
+    padding: '10px',
+    backgroundColor: '#f0f0f0',
   },
 });
 
@@ -590,7 +607,7 @@ function DraggableWinWindow({
 
   useEffect(() => {
     if (open) {
-      const width = 410;
+      const width = 386;
       const x = Math.max(16, Math.round((window.innerWidth - width) / 2) + initialOffset);
       const y = Math.max(24, Math.round((window.innerHeight - 440) / 2) + initialOffset);
       setPos({ x, y });
@@ -611,7 +628,7 @@ function DraggableWinWindow({
         }
         const nextX = Math.max(
           8,
-          Math.min(window.innerWidth - 418, prev.originX + (event.clientX - prev.startX))
+          Math.min(window.innerWidth - 394, prev.originX + (event.clientX - prev.startX))
         );
         const nextY = Math.max(
           8,
@@ -1627,7 +1644,7 @@ export function NetworkView() {
         onClose={() => setIpv4Error(null)}
       >
         <div className={styles.winBody}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', maxWidth: '380px' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', padding: '12px 12px 2px' }}>
             <div
               style={{
                 width: '32px',
@@ -1683,7 +1700,7 @@ export function NetworkView() {
         }}
       >
         <div className={styles.winBody}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', padding: '12px 12px 2px' }}>
             <div
               style={{
                 width: '32px',
@@ -1808,7 +1825,7 @@ export function NetworkView() {
         onClose={() => void handleRevertNow()}
       >
         <div className={styles.winBody}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', padding: '12px 12px 2px' }}>
             <div
               style={{
                 width: '32px',

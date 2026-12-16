@@ -248,6 +248,15 @@ if [[ -d "${SELECTED_BACKUP}/config" ]]; then
         install -d -o root -g root -m 0755 "/usr/local/libexec"
         install -o root -g root -m 0750 "${SELECTED_BACKUP}/config/opnserver-authd.py" "/usr/local/libexec/opnserver-authd.py"
     fi
+    if [[ -d "${SELECTED_BACKUP}/config/opnserver-authd-lib" ]]; then
+        rm -rf "/usr/local/lib/opnserver-authd"
+        cp -a "${SELECTED_BACKUP}/config/opnserver-authd-lib" "/usr/local/lib/opnserver-authd"
+        chown -R root:root "/usr/local/lib/opnserver-authd"
+        find "/usr/local/lib/opnserver-authd" -type d -exec chmod 0750 {} +
+        find "/usr/local/lib/opnserver-authd" -type f -exec chmod 0640 {} +
+    else
+        rm -rf "/usr/local/lib/opnserver-authd"
+    fi
     if [[ -f "${SELECTED_BACKUP}/config/opnserver-authd.service" ]]; then
         install -o root -g root -m 0644 "${SELECTED_BACKUP}/config/opnserver-authd.service" "/etc/systemd/system/opnserver-authd.service"
     fi

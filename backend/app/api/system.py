@@ -22,7 +22,7 @@ from app.core.linux_telemetry import (
 )
 from app.core.security import require_active_session, require_opnadmin_session
 from app.models.settings import AppSetting, AuditLog, UserPreference
-from app.services.auth_service import AUTH_SOCKET_PATH
+from app.integrations.authd_client import call_authd
 
 router = APIRouter(
     prefix="/system",
@@ -127,36 +127,12 @@ def _record_system_audit(
 
 def _apply_linux_hostname(hostname: str) -> None:
     """Solicita ao daemon opnserver-authd a alteração real do hostname no Ubuntu."""
-    if not AUTH_SOCKET_PATH.exists():
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Serviço opnserver-authd indisponível para aplicar o hostname no Ubuntu.",
-        )
-    payload = (
-        json.dumps({"action": "set_hostname", "hostname": hostname}) + "\n"
-    ).encode("utf-8")
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(10.0)
-            client.connect(str(AUTH_SOCKET_PATH))
-            client.sendall(payload)
-            chunks: list[bytes] = []
-            while True:
-                data = client.recv(4096)
-                if not data:
-                    break
-                chunks.append(data)
-                if b"\n" in data:
-                    break
-        raw = b"".join(chunks).split(b"\n", 1)[0]
-        resp = json.loads(raw.decode("utf-8"))
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Falha ao comunicar com opnserver-authd para alterar o hostname.",
-        ) from exc
-
-    if not isinstance(resp, dict) or not resp.get("ok"):
+    resp = call_authd(
+        {"action": "set_hostname", "hostname": hostname},
+        timeout_sec=10.0,
+        unavailable_detail="Serviço opnserver-authd indisponível para aplicar o hostname no Ubuntu.",
+    )
+    if not resp.get("ok"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(resp.get("detail") or "Não foi possível alterar o hostname no Ubuntu."),

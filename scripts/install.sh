@@ -620,13 +620,24 @@ EOF
     chown root:"${DB_GROUP}" "${ENV_FILE}"
     chmod 0640 "${ENV_FILE}"
 
-    if [[ -f "${REPO_DIR}/system/permissions/opnserver-authd.py" && -f "${REPO_DIR}/system/systemd/opnserver-authd.service" ]]; then
-        log "Instalando daemon de autenticação PAM restrito (opnserver-authd)..."
+    if [[ -f "${REPO_DIR}/system/authd/opnserver-authd.py" && -d "${REPO_DIR}/system/authd/opnauthd" && -f "${REPO_DIR}/system/systemd/opnserver-authd.service" ]]; then
+        log "Instalando daemon privilegiado modular (opnserver-authd)..."
         if [[ -f "${REPO_DIR}/system/pam/opnserver" ]]; then
             install -o root -g root -m 0644 "${REPO_DIR}/system/pam/opnserver" "/etc/pam.d/opnserver"
         fi
+        # Pré-validação de sintaxe e registro de handlers antes de instalar
+        python3 -m compileall -q "${REPO_DIR}/system/authd/opnauthd" "${REPO_DIR}/system/authd/opnserver-authd.py"
+        PYTHONPATH="${REPO_DIR}/system/authd" python3 -c "from opnauthd.handlers import register_all_handlers; register_all_handlers()"
+
         install -d -o root -g root -m 0755 "/usr/local/libexec"
-        install -o root -g root -m 0750 "${REPO_DIR}/system/permissions/opnserver-authd.py" "/usr/local/libexec/opnserver-authd.py"
+        install -d -o root -g root -m 0750 "/usr/local/lib/opnserver-authd"
+        rm -rf "/usr/local/lib/opnserver-authd/opnauthd"
+        cp -a "${REPO_DIR}/system/authd/opnauthd" "/usr/local/lib/opnserver-authd/opnauthd"
+        chown -R root:root "/usr/local/lib/opnserver-authd"
+        find "/usr/local/lib/opnserver-authd" -type d -exec chmod 0750 {} +
+        find "/usr/local/lib/opnserver-authd" -type f -exec chmod 0640 {} +
+
+        install -o root -g root -m 0750 "${REPO_DIR}/system/authd/opnserver-authd.py" "/usr/local/libexec/opnserver-authd.py"
         install -o root -g root -m 0644 "${REPO_DIR}/system/systemd/opnserver-authd.service" "/etc/systemd/system/opnserver-authd.service"
         systemctl daemon-reload
         systemctl enable opnserver-authd.service

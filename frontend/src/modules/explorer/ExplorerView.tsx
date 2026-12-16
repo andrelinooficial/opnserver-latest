@@ -1850,8 +1850,13 @@ export function ExplorerView({
     [disks]
   );
 
+  const fileServerDisk = useMemo(
+    () => disks.find((d) => d.mountpoint === '/srv/shares') ?? rootDisk,
+    [disks, rootDisk]
+  );
+
   const otherFilteredDisks = useMemo(() => {
-    const others = disks.filter((d) => d.mountpoint !== '/');
+    const others = disks.filter((d) => d.mountpoint !== '/' && d.mountpoint !== '/srv/shares');
     if (!query) {
       return others;
     }
@@ -1861,6 +1866,13 @@ export function ExplorerView({
         d.mountpoint.toLowerCase().includes(query)
     );
   }, [disks, query]);
+
+  const showFileServerDiskCard =
+    !query ||
+    '/srv/shares'.includes(query) ||
+    'fileserver'.includes(query) ||
+    'file server'.includes(query) ||
+    'shares'.includes(query);
 
   const showRootDiskCard =
     !query ||
@@ -3384,6 +3396,78 @@ export function ExplorerView({
                     </div>
                   </button>
                 ))}
+
+                {showFileServerDiskCard && (
+                  <button
+                    key="/srv/shares"
+                    type="button"
+                    data-explorer-item="/srv/shares"
+                    className={`${styles.diskCard} ${
+                      selectedItemNames.includes('/srv/shares')
+                        ? styles.diskCardSelected
+                        : ''
+                    }`}
+                    onClick={(event) =>
+                      handleSelectSingleOrToggle(
+                        '/srv/shares',
+                        event.ctrlKey || event.metaKey
+                      )
+                    }
+                    onDoubleClick={() =>
+                      navigateToSection('directory', '/srv/shares')
+                    }
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setSelectedItemNames(['/srv/shares']);
+                      setExplorerContextMenu({
+                        kind: 'disk',
+                        x: event.clientX,
+                        y: event.clientY,
+                        mountpoint: '/srv/shares',
+                        label: 'File Server (/srv/shares)',
+                      });
+                    }}
+                  >
+                    <div className={styles.diskIconWrap}>
+                      <div style={{ transform: 'scale(1.85)' }}>
+                        <WinDriveIcon />
+                      </div>
+                    </div>
+                    <div className={styles.diskInfo}>
+                      <span className={styles.diskTitle}>
+                        File Server (/srv/shares)
+                      </span>
+                      <div className={styles.diskBarTrack}>
+                        <div
+                          className={styles.diskBarFill}
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.max(
+                                0,
+                                fileServerDisk ? fileServerDisk.usagePercent : 0
+                              )
+                            )}%`,
+                            backgroundColor:
+                              fileServerDisk && fileServerDisk.usagePercent >= 90
+                                ? '#C42B1C'
+                                : '#0070C0',
+                          }}
+                        />
+                      </div>
+                      <span className={styles.diskSubtext}>
+                        {fileServerDisk
+                          ? `${fileServerDisk.freeGb
+                              .toFixed(1)
+                              .replace('.', isPt ? ',' : '.')} GB ${t('free of', 'livre(s) de')} ${fileServerDisk.totalGb
+                              .toFixed(1)
+                              .replace('.', isPt ? ',' : '.')} GB`
+                          : t('Waiting for /api/explorer/disks', 'Aguardando /api/explorer/disks')}
+                      </span>
+                    </div>
+                  </button>
+                )}
               </div>
             </>
           )}

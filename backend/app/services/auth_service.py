@@ -21,11 +21,8 @@ from fastapi import HTTPException, Request, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from app.integrations.authd_client import AUTH_SOCKET_PATH, call_authd
 from app.models.settings import AuditLog
-
-AUTH_SOCKET_PATH = Path(
-    os.environ.get("OPNSERVER_AUTH_SOCKET", "/run/opnserver-auth/auth.sock")
-)
 ALLOWED_LOCAL_ADMIN = "opnserver"
 _LOCAL_USERNAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 BLOCKED_SYSTEM_ACCOUNTS = {
@@ -342,41 +339,15 @@ def validate_local_account_eligibility(
 
 
 def _call_auth_daemon(payload: dict[str, str]) -> dict[str, object]:
-    """Comunica-se com o daemon PAM restrito via socket Unix (sem expor /etc/shadow)."""
-    if not AUTH_SOCKET_PATH.exists():
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "Serviço de autenticação local (opnserver-authd) indisponível neste servidor. "
-                "Execute update.sh ou verifique systemctl status opnserver-authd."
-            ),
-        )
-
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-            client.settimeout(8.0)
-            client.connect(str(AUTH_SOCKET_PATH))
-            client.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-            chunks: list[bytes] = []
-            while True:
-                data = client.recv(4096)
-                if not data:
-                    break
-                chunks.append(data)
-                if b"\n" in data:
-                    break
-        raw = b"".join(chunks).split(b"\n", 1)[0]
-        parsed = json.loads(raw.decode("utf-8"))
-        if not isinstance(parsed, dict):
-            raise ValueError("Resposta inválida do daemon.")
-        return parsed
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Falha ao comunicar com o serviço de autenticação local.",
-        ) from exc
+    """Comunica-se com o daemon PAM restrito via cliente IPC único (sem expor /etc/shadow)."""
+    return call_authd(
+        payload,
+        timeout_sec=8.0,
+        unavailable_detail=(
+            "Serviço de autenticação local (opnserver-authd) indisponível neste servidor. "
+            "Execute update.sh ou verifique systemctl status opnserver-authd."
+        ),
+    )
 
 
 def verify_local_admin_password(username: str, password: str) -> bool:

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import require_active_session, require_opnadmin_session
 from app.models.settings import AuditLog
-from app.services.auth_service import AUTH_SOCKET_PATH
+from app.integrations.authd_client import call_authd
 
 router = APIRouter(
     prefix="/roles",
@@ -38,39 +38,8 @@ class AdPromotePayload(BaseModel):
 
 
 def _call_authd(payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str, Any]:
-    """Envia comando estruturado para o daemon privilegiado opnserver-authd via socket Unix."""
-    try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-            sock.settimeout(timeout_sec)
-            sock.connect(str(AUTH_SOCKET_PATH))
-            sock.sendall((json.dumps(payload) + "\n").encode("utf-8"))
-            chunks: list[bytes] = []
-            while True:
-                chunk = sock.recv(8192)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-                if b"\n" in chunk:
-                    break
-        raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
-        if not raw:
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Resposta vazia do daemon opnserver-authd.",
-            )
-        return json.loads(raw)
-    except HTTPException:
-        raise
-    except OSError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"Daemon opnserver-authd indisponível: {exc}",
-        ) from exc
-    except json.JSONDecodeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail="Resposta JSON inválida do daemon opnserver-authd.",
-        ) from exc
+    """Envia comando estruturado para o daemon privilegiado opnserver-authd via cliente IPC único."""
+    return call_authd(payload, timeout_sec=timeout_sec)
 
 
 def _ensure_admin_user(session: dict[str, Any]) -> str:
