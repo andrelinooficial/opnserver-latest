@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import ipaddress
 import os
 import re
@@ -10,12 +11,16 @@ import shutil
 import socket
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 from opnauthd.core import runner
+from opnauthd.core.audit import emit_audit_event
 from opnauthd.dispatcher import action
 from opnauthd.core.hostinfo import (
     _detect_primary_global_ipv4,
+    _read_current_short_hostname,
+    _sync_etc_hosts,
 )
 from opnauthd.core.samba import (
     _resolve_samba_tool,
@@ -95,8 +100,33 @@ _FQDN_RE = re.compile(r"^[a-z0-9-]+(\.[a-z0-9-]+)+$")
 _NETBIOS_RE = re.compile(r"^[A-Z0-9-]{1,15}$")
 
 
+_APT_RESILIENT_OPTS: tuple[str, ...] = (
+    "-o",
+    "DPkg::Lock::Timeout=300",
+    "-o",
+    "Acquire::Retries=3",
+    "-o",
+    "Acquire::http::Timeout=30",
+    "-o",
+    "Acquire::https::Timeout=30",
+)
+
+_MIN_DISK_MB_FOR_ROLES = 1024
+
+
+def _has_ad_schema_files() -> bool:
+    """Retorna True se o diretório de esquemas AD do Samba contiver arquivos .ldf."""
+    schema_dir = Path("/usr/share/samba/setup/ad-schema")
+    if not schema_dir.is_dir():
+        return False
+    return any(schema_dir.glob("*.ldf"))
+
+
 def _is_package_installed(pkg: str) -> bool:
     """Verifica via dpkg-query se um pacote Debian/Ubuntu está instalado."""
+    if pkg == "samba-ad-provision" and _has_ad_schema_files():
+        return True
+
     candidates = [pkg]
     if pkg == "bind9-dnsutils":
         candidates.append("dnsutils")
@@ -119,19 +149,137 @@ def _is_package_installed(pkg: str) -> bool:
     return False
 
 
+def _is_service_active(svc: str) -> bool:
+    """Retorna True se o unit systemd informado estiver ativo."""
+    try:
+        res = runner.run(
+            ["systemctl", "is-active", "--quiet", svc],
+            timeout=5,
+            check=False,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+_INSTALL_LOCK_FILE = Path("/run/opnserver-install.lock")
+_ROLES_LOG_DIR = Path("/var/log")
+
+
+def _is_system_installer_locked() -> bool:
+    """Verifica sem bloquear se o instalador/atualizador do OPNServer está segurando /run/opnserver-install.lock."""
+    if not _INSTALL_LOCK_FILE.exists() or not hasattr(fcntl, "flock"):
+        return False
+    try:
+        with open(_INSTALL_LOCK_FILE, "r+", encoding="utf-8") as fh:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                return False
+            except BlockingIOError:
+                return True
+    except OSError:
+        return False
+
+
+def _find_running_job_id(store: dict[str, dict[str, object]], lock: threading.Lock) -> str:
+    with lock:
+        for jid, job in store.items():
+            if job.get("status") == "running":
+                return str(jid)
+    return ""
+
+
+def _create_job_log_file(prefix: str) -> Path | None:
+    """Cria arquivo persistente em /var/log/<prefix>_<data_hora>.log (0640) quando disponível."""
+    try:
+        if not _ROLES_LOG_DIR.is_dir():
+            return None
+        stamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+        log_path = _ROLES_LOG_DIR / f"{prefix}_{stamp}.log"
+        log_path.touch(exist_ok=True)
+        try:
+            os.chmod(log_path, 0o640)
+        except OSError:
+            pass
+        return log_path
+    except OSError:
+        return None
+
+
+def _collect_stage1_preflight() -> dict[str, object]:
+    """Coleta checagens leves em tempo real para a tela 'Antes de Começar' (SMB-010)."""
+    disk_mb_values: list[int] = []
+    for mp in ("/", "/var"):
+        try:
+            disk_mb_values.append(shutil.disk_usage(mp).free // (1024 * 1024))
+        except OSError:
+            pass
+    disk_free_mb = min(disk_mb_values) if disk_mb_values else 0
+    disk_ok = disk_free_mb >= _MIN_DISK_MB_FOR_ROLES
+
+    host = socket.gethostname().strip()
+    short_host = host.split(".")[0].lower() if host else ""
+    hostname_ok = bool(short_host and _HOSTNAME_RE.match(short_host) and short_host not in {"localhost", "ubuntu"})
+
+    static_ip_ok = False
+    try:
+        ip_res = runner.run(
+            ["ip", "-4", "-o", "addr", "show", "scope", "global"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        for ln in (ip_res.stdout or "").splitlines():
+            if "inet " in ln and " dynamic " not in f" {ln} ":
+                static_ip_ok = True
+                break
+    except Exception:
+        pass
+
+    dpkg_ok = True
+    try:
+        aud = runner.run(
+            ["dpkg", "--audit"],
+            stdin=runner.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        dpkg_ok = aud.returncode == 0 and not (aud.stdout or "").strip()
+    except Exception:
+        dpkg_ok = True
+
+    return {
+        "diskFreeMb": disk_free_mb,
+        "diskOk": disk_ok,
+        "hostname": host,
+        "hostnameOk": hostname_ok,
+        "staticIpOk": static_ip_ok,
+        "dpkgOk": dpkg_ok,
+    }
+
+
 def _get_roles_status() -> dict[str, object]:
     """Retorna as roles realmente instaladas no Ubuntu e o estado de promoção do Samba AD DC."""
     installed_roles: list[str] = []
+    incomplete_roles: list[str] = []
     samba_tool_bin = _resolve_samba_tool()
     for role_id, pkgs in _ROLE_PACKAGES.items():
-        if all(_is_package_installed(pkg) for pkg in pkgs):
-            installed_roles.append(role_id)
-
-    if "ad-ds" not in installed_roles and _is_package_installed("samba-ad-dc") and bool(samba_tool_bin):
-        installed_roles.append("ad-ds")
+        installed_count = sum(1 for pkg in pkgs if _is_package_installed(pkg))
+        if installed_count == len(pkgs):
+            if role_id == "ad-ds" and not samba_tool_bin:
+                incomplete_roles.append(role_id)
+            else:
+                installed_roles.append(role_id)
+        elif installed_count > 0:
+            incomplete_roles.append(role_id)
 
     sam_ldb = Path("/var/lib/samba/private/sam.ldb")
     ad_promoted = sam_ldb.exists()
+    smbd_active_warning = (not ad_promoted) and _is_service_active("smbd")
     samba_version = ""
     if samba_tool_bin:
         try:
@@ -147,12 +295,21 @@ def _get_roles_status() -> dict[str, object]:
         except Exception:
             pass
 
+    active_install_job_id = _find_running_job_id(_ROLE_JOBS, _ROLE_JOBS_LOCK)
+    active_promote_job_id = _find_running_job_id(_AD_PROMOTE_JOBS, _AD_PROMOTE_LOCK)
+
     return {
         "ok": True,
         "installedRoles": installed_roles,
+        "incompleteRoles": incomplete_roles,
         "adPromoted": ad_promoted,
         "requiresPromotion": ("ad-ds" in installed_roles) and (not ad_promoted),
+        "smbdActiveWarning": smbd_active_warning,
+        "activeInstallJobId": active_install_job_id,
+        "activePromoteJobId": active_promote_job_id,
+        "preflight": _collect_stage1_preflight(),
         "sambaVersion": samba_version,
+        "rolePackages": {k: list(v) for k, v in _ROLE_PACKAGES.items()},
     }
 
 
@@ -163,10 +320,14 @@ def _append_role_job_log(
     step: str | None = None,
 ) -> None:
     clean = line.strip()
+    log_file_path: Path | None = None
     with _ROLE_JOBS_LOCK:
         job = _ROLE_JOBS.get(job_id)
         if not job:
             return
+        raw_log_path = job.get("logFile")
+        if isinstance(raw_log_path, str) and raw_log_path:
+            log_file_path = Path(raw_log_path)
         if clean:
             logs = job["logs"]
             if isinstance(logs, list):
@@ -178,13 +339,158 @@ def _append_role_job_log(
         if step is not None:
             job["currentStep"] = step
 
+    if clean and log_file_path is not None:
+        try:
+            with open(log_file_path, "a", encoding="utf-8") as fh:
+                fh.write(f"[{datetime.now().strftime('%H:%M:%S')}] {clean}\n")
+        except OSError:
+            pass
+
+
+def _preflight_roles_install(job_id: str, env: dict[str, str]) -> None:
+    """Valida espaço em disco e integridade do dpkg antes de acionar apt-get (SMB-001)."""
+    for mount_path in ("/", "/var"):
+        try:
+            usage = shutil.disk_usage(mount_path)
+            free_mb = usage.free // (1024 * 1024)
+        except OSError:
+            continue
+        if free_mb < _MIN_DISK_MB_FOR_ROLES:
+            raise RuntimeError(
+                f"Espaço livre insuficiente em '{mount_path}' ({free_mb} MB livres; mínimo exigido: {_MIN_DISK_MB_FOR_ROLES} MB)."
+            )
+
+    audit_res = runner.run(
+        ["dpkg", "--audit"],
+        env=env,
+        stdin=runner.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if audit_res.returncode != 0 or (audit_res.stdout or "").strip():
+        _append_role_job_log(
+            job_id,
+            "Estado pendente do dpkg detectado; executando recuperação segura (dpkg --configure -a)...",
+            8,
+            "dpkg-recover",
+        )
+        rec = runner.run(
+            ["dpkg", "--configure", "-a"],
+            env=env,
+            stdin=runner.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=300,
+            check=False,
+        )
+        if rec.returncode != 0:
+            raise RuntimeError(
+                (rec.stderr or rec.stdout or "").strip()
+                or "Falha ao recuperar estado interrompido do dpkg (dpkg --configure -a)."
+            )
+
+
+def _is_apt_package_available(pkg: str, env: dict[str, str]) -> bool:
+    """Verifica via apt-cache se um pacote existe nos repositórios configurados."""
+    res = runner.run(
+        ["apt-cache", "show", pkg],
+        env=env,
+        stdin=runner.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    return res.returncode == 0 and bool((res.stdout or "").strip())
+
+
+def _resolve_available_packages(job_id: str, packages: list[str], env: dict[str, str]) -> list[str]:
+    """Valida disponibilidade dos pacotes no Ubuntu 26.04 e aplica fallbacks conhecidos (SMB-004)."""
+    resolved: list[str] = []
+    missing: list[str] = []
+    for pkg in packages:
+        if _is_apt_package_available(pkg, env):
+            resolved.append(pkg)
+            continue
+        if pkg == "bind9-dnsutils" and _is_apt_package_available("dnsutils", env):
+            _append_role_job_log(job_id, "Pacote 'bind9-dnsutils' indisponível; usando fallback 'dnsutils'.")
+            resolved.append("dnsutils")
+            continue
+        if pkg == "samba-ad-provision" and _is_apt_package_available("samba-ad-dc", env):
+            _append_role_job_log(
+                job_id,
+                "Pacote separado 'samba-ad-provision' não listado no repositório; esquemas AD serão providos por 'samba-ad-dc'.",
+            )
+            continue
+        missing.append(pkg)
+
+    if missing:
+        raise RuntimeError(
+            f"Pacote(s) indisponível(is) nos repositórios APT configurados: {', '.join(missing)}. "
+            "Verifique os repositórios Ubuntu (main/universe) e a conectividade."
+        )
+    return resolved
+
+
+def _run_popen_with_watchdog(
+    cmd: list[str],
+    *,
+    env: dict[str, str],
+    timeout_sec: int,
+    on_line,
+) -> int:
+    """Executa Popen com stdin=DEVNULL e watchdog real de timeout para impedir deadlock (SMB-003)."""
+    proc = runner.Popen(
+        cmd,
+        env=env,
+        stdin=runner.DEVNULL,
+        stdout=runner.PIPE,
+        stderr=runner.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    timed_out = threading.Event()
+
+    def _on_timeout() -> None:
+        timed_out.set()
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+        time.sleep(3.0)
+        if proc.poll() is None:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+
+    watchdog = threading.Timer(float(timeout_sec), _on_timeout)
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        if proc.stdout is not None:
+            for raw_line in proc.stdout:
+                on_line(raw_line)
+        ret = proc.wait(timeout=30)
+    finally:
+        watchdog.cancel()
+
+    if timed_out.is_set():
+        raise TimeoutError(
+            f"Tempo limite ({timeout_sec}s) excedido durante a instalação de pacotes APT."
+        )
+    return int(ret)
+
 
 def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
-    """Executa apt-get update/install não-interativo e prepara o Ubuntu para a Etapa 2."""
+    """Executa preflight, apt-get update/install não-interativo e prepara o Ubuntu para a Etapa 2."""
     env = os.environ.copy()
     env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     env["DEBIAN_FRONTEND"] = "noninteractive"
-    env["NEEDRESTART_MODE"] = "a"
+    env["NEEDRESTART_MODE"] = "l"
+    env["NEEDRESTART_SUSPEND"] = "1"
     env["APT_LISTCHANGES_FRONTEND"] = "none"
 
     packages: list[str] = []
@@ -194,17 +500,23 @@ def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
                 packages.append(pkg)
 
     try:
-        _append_role_job_log(job_id, "Atualizando índices de pacotes (apt-get update)...", 10, "apt-update")
+        _append_role_job_log(job_id, "Executando pré-validação de disco e integridade do dpkg...", 6, "preflight")
+        _preflight_roles_install(job_id, env)
+
+        _append_role_job_log(job_id, "Atualizando índices de pacotes (apt-get update)...", 12, "apt-update")
         upd = runner.run(
-            ["apt-get", "-o", "DPkg::Lock::Timeout=120", "update", "-qq"],
+            ["apt-get", *_APT_RESILIENT_OPTS, "update", "-qq"],
             env=env,
+            stdin=runner.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=180,
+            timeout=240,
             check=False,
         )
         if upd.returncode != 0:
             raise RuntimeError(upd.stderr.strip() or "Falha ao executar apt-get update.")
+
+        resolved_packages = _resolve_available_packages(job_id, packages, env)
 
         if "ad-ds" in roles and shutil.which("debconf-set-selections"):
             _append_role_job_log(job_id, "Configurando respostas não-interativas do krb5-config...", 20, "preseed")
@@ -225,15 +537,37 @@ def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
 
         _append_role_job_log(
             job_id,
-            f"Instalando pacotes ({len(packages)} pacotes): {', '.join(packages)}",
+            f"Instalando pacotes ({len(resolved_packages)} pacotes): {', '.join(resolved_packages)}",
             25,
             "apt-install",
         )
-        proc = runner.Popen(
+        pct_state = [25]
+
+        def _handle_apt_line(raw_line: str) -> None:
+            stripped = raw_line.strip()
+            step_label: str | None = None
+            next_pct: int | None = None
+            if stripped.startswith(("Get:", "Hit:", "Fetched ")):
+                step_label = "apt-download"
+                next_pct = min(48, max(pct_state[0], 26) + 1)
+            elif stripped.startswith(("Unpacking ", "Descompactando ")):
+                step_label = "apt-unpack"
+                next_pct = min(68, max(pct_state[0], 50) + 1)
+            elif stripped.startswith(("Setting up ", "Configurando ")):
+                step_label = "apt-configure"
+                next_pct = min(84, max(pct_state[0], 70) + 1)
+            elif stripped.startswith(("Processing triggers ", "Processando gatilhos ")):
+                step_label = "apt-triggers"
+                next_pct = min(89, max(pct_state[0], 86) + 1)
+
+            if next_pct is not None and next_pct > pct_state[0]:
+                pct_state[0] = next_pct
+            _append_role_job_log(job_id, raw_line, pct_state[0], step_label)
+
+        ret = _run_popen_with_watchdog(
             [
                 "apt-get",
-                "-o",
-                "DPkg::Lock::Timeout=120",
+                *_APT_RESILIENT_OPTS,
                 "install",
                 "-y",
                 "--no-install-recommends",
@@ -241,49 +575,32 @@ def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
                 "Dpkg::Options::=--force-confdef",
                 "-o",
                 "Dpkg::Options::=--force-confold",
-                *packages,
+                *resolved_packages,
             ],
             env=env,
-            stdout=runner.PIPE,
-            stderr=runner.STDOUT,
-            text=True,
-            bufsize=1,
+            timeout_sec=900,
+            on_line=_handle_apt_line,
         )
-        pct = 25
-        if proc.stdout is not None:
-            for raw_line in proc.stdout:
-                _append_role_job_log(job_id, raw_line)
-                if pct < 82:
-                    pct = min(82, pct + 1)
-                    _append_role_job_log(job_id, "", pct)
-        ret = proc.wait(timeout=900)
         if ret != 0:
             raise RuntimeError(f"apt-get install retornou código {ret}.")
 
         _append_role_job_log(job_id, "Validando binários instalados e isolando serviços padrão...", 90, "post-install")
-        missing_pkgs = [pkg for pkg in packages if not _is_package_installed(pkg)]
+        missing_pkgs = [pkg for pkg in resolved_packages if not _is_package_installed(pkg)]
         if missing_pkgs:
             raise RuntimeError(
                 f"Pacotes não foram instalados corretamente pelo apt-get: {', '.join(missing_pkgs)}"
             )
 
         if "ad-ds" in roles and not Path("/var/lib/samba/private/sam.ldb").exists():
-            for svc in ("smbd", "nmbd", "winbind", "samba-ad-dc"):
-                runner.run(
-                    ["systemctl", "stop", svc],
-                    capture_output=True,
-                    timeout=15,
-                    check=False,
-                )
-                runner.run(
-                    ["systemctl", "disable", svc],
-                    capture_output=True,
-                    timeout=15,
-                    check=False,
-                )
+            for svc in ("smbd", "nmbd", "winbind"):
+                runner.run(["systemctl", "stop", svc], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
+                runner.run(["systemctl", "disable", svc], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
+                runner.run(["systemctl", "mask", svc], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
+            runner.run(["systemctl", "stop", "samba-ad-dc"], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
+            runner.run(["systemctl", "disable", "samba-ad-dc"], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
             _append_role_job_log(
                 job_id,
-                "Serviços smbd/nmbd/winbind mantidos parados para evitar conflito antes da promoção AD DC.",
+                "Serviços smbd/nmbd/winbind parados, desabilitados e mascarados (mask) para evitar conflito nas portas 139/445 antes da promoção AD DC.",
                 95,
             )
 
@@ -313,6 +630,17 @@ def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
                 job["requiresPromotion"] = bool(status_snap.get("requiresPromotion", False))
                 job["installedRoles"] = status_snap.get("installedRoles", [])
                 job["finishedMono"] = time.monotonic()
+        emit_audit_event(
+            event="roles_install_completed",
+            action="start_install_roles",
+            domain="roles",
+            mutating=True,
+            peer_uid=0,
+            peer_pid=os.getpid(),
+            ok=True,
+            target=",".join(roles),
+            detail=f"Instalação concluída com sucesso ({len(resolved_packages)} pacotes).",
+        )
     except Exception as exc:
         _append_role_job_log(job_id, f"[ERRO] {exc}", None, "error")
         with _ROLE_JOBS_LOCK:
@@ -321,6 +649,17 @@ def _run_install_roles_job(job_id: str, roles: list[str]) -> None:
                 job["status"] = "error"
                 job["error"] = str(exc)
                 job["finishedMono"] = time.monotonic()
+        emit_audit_event(
+            event="roles_install_failed",
+            action="start_install_roles",
+            domain="roles",
+            mutating=True,
+            peer_uid=0,
+            peer_pid=os.getpid(),
+            ok=False,
+            target=",".join(roles),
+            detail=str(exc),
+        )
 
 
 def _start_install_roles(raw_roles: object) -> dict[str, object]:
@@ -336,6 +675,18 @@ def _start_install_roles(raw_roles: object) -> dict[str, object]:
         if role_id not in roles:
             roles.append(role_id)
 
+    if _find_running_job_id(_AD_PROMOTE_JOBS, _AD_PROMOTE_LOCK):
+        return {
+            "ok": False,
+            "error": "Existe uma promoção a Controlador de Domínio em andamento. Aguarde a conclusão antes de instalar funções.",
+        }
+    if _is_system_installer_locked():
+        return {
+            "ok": False,
+            "error": "Uma instalação ou atualização do OPNServer está em andamento (/run/opnserver-install.lock). Aguarde concluir.",
+        }
+
+    log_path = _create_job_log_file("opnserver-roles-install")
     with _ROLE_JOBS_LOCK:
         _prune_jobs_locked(_ROLE_JOBS)
         for existing_id, existing_job in _ROLE_JOBS.items():
@@ -350,6 +701,7 @@ def _start_install_roles(raw_roles: object) -> dict[str, object]:
             "percent": 5,
             "currentStep": "starting",
             "logs": [f"Iniciando instalação das funções: {', '.join(roles)}"],
+            "logFile": str(log_path) if log_path else "",
             "requiresPromotion": False,
             "installedRoles": [],
             "error": None,
@@ -381,12 +733,70 @@ def _get_install_roles_status(job_id: str) -> dict[str, object]:
             "logs": list(job["logs"]) if isinstance(job["logs"], list) else [],
             "requiresPromotion": bool(job.get("requiresPromotion", False)),
             "installedRoles": list(job["installedRoles"]) if isinstance(job.get("installedRoles"), list) else [],
+            "logFile": str(job.get("logFile") or ""),
             "error": job.get("error"),
         }
 
 
+def _validate_ad_admin_password(password: str, netbios: str = "") -> str | None:
+    """Valida complexidade compatível com Samba 4 AD DC antes de iniciar a promoção (AD-003)."""
+    if len(password) < 8:
+        return "A senha de administrador/DSRM deve ter ao menos 8 caracteres."
+    classes = sum(
+        [
+            any("A" <= ch <= "Z" for ch in password),
+            any("a" <= ch <= "z" for ch in password),
+            any("0" <= ch <= "9" for ch in password),
+            any(not ch.isalnum() for ch in password),
+        ]
+    )
+    if classes < 3:
+        return (
+            "A senha do Administrador/DSRM deve combinar ao menos 3 tipos de caracteres "
+            "(letras maiúsculas, minúsculas, números e símbolos) para atender à política do Samba 4 AD DC."
+        )
+    low = password.lower()
+    if "administrator" in low:
+        return "A senha do Administrador/DSRM não pode conter a palavra 'administrator'."
+    nb = netbios.strip().lower()
+    if len(nb) >= 3 and nb in low:
+        return f"A senha do Administrador/DSRM não pode conter o nome NetBIOS do domínio ('{netbios}')."
+    return None
+
+
+def _check_ad_port_conflicts() -> list[str]:
+    """Verifica se portas críticas do AD DC (53, 88, 389, 445) estão ocupadas por terceiros (AD-004)."""
+    conflicts: list[str] = []
+    if not shutil.which("ss"):
+        return conflicts
+    try:
+        res = runner.run(
+            ["ss", "-lntup"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        lines = (res.stdout or "").splitlines()
+    except Exception:
+        return conflicts
+
+    critical_ports = ("53", "88", "389", "445")
+    for port in critical_ports:
+        pat = re.compile(rf"[:.]{port}\s")
+        for ln in lines:
+            if not pat.search(ln):
+                continue
+            # Porta 53 ocupada por systemd-resolved será liberada automaticamente na promoção
+            if port == "53" and "systemd-resolve" in ln:
+                continue
+            conflicts.append(f"porta {port} ({ln.strip()[:80]})")
+            break
+    return conflicts
+
+
 def _check_ad_prereqs() -> dict[str, object]:
-    """Verifica pré-requisitos reais do Ubuntu antes de promover a Samba 4 AD DC."""
+    """Verifica pré-requisitos reais do Ubuntu antes de promover a Samba 4 AD DC (AD-004)."""
     checks: list[dict[str, object]] = []
     has_samba_tool = bool(_resolve_samba_tool())
     has_ad_pkg = _is_package_installed("samba-ad-dc")
@@ -394,9 +804,9 @@ def _check_ad_prereqs() -> dict[str, object]:
         {
             "id": "packages",
             "ok": has_samba_tool and has_ad_pkg,
-            "message": "Samba 4 AD DC binaries installed (samba-tool / samba-ad-dc)"
+            "message": "Binários do Samba 4 AD DC instalados (samba-tool / samba-ad-dc)"
             if (has_samba_tool and has_ad_pkg)
-            else "Samba 4 AD DC packages not installed. Complete Stage 1 first.",
+            else "Pacotes do Samba 4 AD DC não instalados. Conclua a Etapa 1 primeiro.",
         }
     )
 
@@ -405,32 +815,85 @@ def _check_ad_prereqs() -> dict[str, object]:
         {
             "id": "not_promoted",
             "ok": not already_promoted,
-            "message": "No existing Samba AD DC database found"
+            "message": "Nenhuma base Samba AD DC existente encontrada"
             if not already_promoted
-            else "Server is already promoted (/var/lib/samba/private/sam.ldb exists).",
+            else "Este servidor já foi promovido (/var/lib/samba/private/sam.ldb existe).",
         }
     )
 
     host = socket.gethostname().strip()
-    host_ok = bool(host and _HOSTNAME_RE.match(host.split(".")[0]))
+    short_host = host.split(".")[0].lower() if host else ""
+    host_ok = bool(short_host and _HOSTNAME_RE.match(short_host) and short_host not in {"localhost", "ubuntu"})
     checks.append(
         {
             "id": "hostname",
             "ok": host_ok,
-            "message": f"Valid server hostname: {host}" if host_ok else f"Invalid hostname: {host}",
+            "message": f"Hostname válido: {host}"
+            if host_ok
+            else f"Hostname inválido ou genérico ('{host}'). Defina um nome definitivo (ex.: SRV-DC01) em Propriedades do Sistema.",
         }
     )
 
     primary_ip = _detect_primary_global_ipv4() or ""
+    preflight = _collect_stage1_preflight()
+    static_ip_ok = bool(preflight.get("staticIpOk", False))
     checks.append(
         {
             "id": "ipv4",
-            "ok": bool(primary_ip),
-            "message": f"Global IPv4 address detected: {primary_ip}"
-            if primary_ip
-            else "No global IPv4 address detected on network interfaces.",
+            "ok": bool(primary_ip) and static_ip_ok,
+            "message": f"Endereço IPv4 estático confirmado: {primary_ip}"
+            if (primary_ip and static_ip_ok)
+            else (
+                f"IPv4 detectado ({primary_ip}), porém em modo DHCP. Configure um IP fixo no módulo Conexões de Rede antes de promover."
+                if primary_ip
+                else "Nenhum endereço IPv4 global detectado nas interfaces de rede."
+            ),
         }
     )
+
+    disk_free_mb = int(preflight.get("diskFreeMb") or 0)
+    disk_ok = bool(preflight.get("diskOk", False))
+    checks.append(
+        {
+            "id": "disk",
+            "ok": disk_ok,
+            "message": f"Espaço em disco disponível: {disk_free_mb} MB (mínimo {_MIN_DISK_MB_FOR_ROLES} MB)"
+            if disk_ok
+            else f"Espaço livre insuficiente em / ou /var ({disk_free_mb} MB; mínimo exigido: {_MIN_DISK_MB_FOR_ROLES} MB).",
+        }
+    )
+
+    port_conflicts = _check_ad_port_conflicts()
+    checks.append(
+        {
+            "id": "ports",
+            "ok": len(port_conflicts) == 0,
+            "message": "Portas críticas do AD DC (53, 88, 389, 445) livres"
+            if not port_conflicts
+            else f"Conflito de portas detectado: {'; '.join(port_conflicts)}",
+        }
+    )
+
+    ntp_ok = True
+    ntp_msg = "Relógio/NTP verificado"
+    if shutil.which("timedatectl"):
+        try:
+            ntp_res = runner.run(
+                ["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            synced = (ntp_res.stdout or "").strip().lower() == "yes"
+            ntp_msg = (
+                "Sincronização NTP ativa (requisito Kerberos atendido)"
+                if synced
+                else "Aviso: NTP não sincronizado (verifique porta UDP 123 para evitar erros de relógio Kerberos)"
+            )
+        except Exception:
+            pass
+    checks.append({"id": "ntp", "ok": ntp_ok, "message": ntp_msg})
 
     passed = all(bool(c["ok"]) for c in checks)
     return {
@@ -449,10 +912,14 @@ def _append_promote_log(
     step: str | None = None,
 ) -> None:
     clean = line.strip()
+    log_file_path: Path | None = None
     with _AD_PROMOTE_LOCK:
         job = _AD_PROMOTE_JOBS.get(job_id)
         if not job:
             return
+        raw_log_path = job.get("logFile")
+        if isinstance(raw_log_path, str) and raw_log_path:
+            log_file_path = Path(raw_log_path)
         if clean:
             logs = job["logs"]
             if isinstance(logs, list):
@@ -464,6 +931,220 @@ def _append_promote_log(
         if step is not None:
             job["currentStep"] = step
 
+    if clean and log_file_path is not None:
+        try:
+            with open(log_file_path, "a", encoding="utf-8") as fh:
+                fh.write(f"[{datetime.now().strftime('%H:%M:%S')}] {clean}\n")
+        except OSError:
+            pass
+
+
+def _capture_ad_pre_promote_snapshot() -> dict[str, object]:
+    """Salva snapshot pré-promoção para permitir rollback completo em caso de falha (AD-002)."""
+    snap: dict[str, object] = {
+        "smb_conf": None,
+        "krb5_conf": None,
+        "hosts": None,
+        "resolv_is_symlink": False,
+        "resolv_symlink_target": "",
+        "resolv_content": None,
+        "resolved_was_active": _is_service_active("systemd-resolved"),
+    }
+    for key, path in (
+        ("smb_conf", Path("/etc/samba/smb.conf")),
+        ("krb5_conf", Path("/etc/krb5.conf")),
+        ("hosts", Path("/etc/hosts")),
+    ):
+        if path.is_file():
+            try:
+                snap[key] = path.read_bytes()
+            except OSError:
+                pass
+
+    resolv = Path("/etc/resolv.conf")
+    if resolv.is_symlink():
+        snap["resolv_is_symlink"] = True
+        try:
+            snap["resolv_symlink_target"] = os.readlink(resolv)
+        except OSError:
+            pass
+    elif resolv.is_file():
+        try:
+            snap["resolv_content"] = resolv.read_bytes()
+        except OSError:
+            pass
+    return snap
+
+
+def _write_file_atomic(path: Path, content: str, mode: int = 0o644) -> None:
+    tmp_path = path.parent / f".{path.name}.opnserver.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        fh.write(content)
+        fh.flush()
+        try:
+            os.fsync(fh.fileno())
+        except OSError:
+            pass
+    try:
+        os.chmod(tmp_path, mode)
+    except OSError:
+        pass
+    os.replace(tmp_path, path)
+
+
+def _rollback_failed_ad_promotion(job_id: str, snap: dict[str, object]) -> None:
+    """Restaura o servidor ao estado íntegro pré-promoção caso qualquer etapa falhe (AD-002)."""
+    _append_promote_log(job_id, "Executando rollback completo da promoção AD DC...", None, "rollback")
+    runner.run(["systemctl", "stop", "samba-ad-dc"], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
+    runner.run(["systemctl", "disable", "samba-ad-dc"], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
+
+    for partial_file in ("sam.ldb", "secrets.ldb", "share.ldb", "privilege.ldb", "idmap.ldb", "krb5.conf"):
+        p_path = Path("/var/lib/samba/private") / partial_file
+        try:
+            p_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+    sam_d = Path("/var/lib/samba/private/sam.ldb.d")
+    if sam_d.is_dir():
+        shutil.rmtree(sam_d, ignore_errors=True)
+
+    for key, path, mode in (
+        ("smb_conf", Path("/etc/samba/smb.conf"), 0o644),
+        ("krb5_conf", Path("/etc/krb5.conf"), 0o644),
+        ("hosts", Path("/etc/hosts"), 0o644),
+    ):
+        raw = snap.get(key)
+        if isinstance(raw, bytes):
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(raw)
+                os.chmod(path, mode)
+            except OSError:
+                pass
+        elif key == "smb_conf":
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    resolved_dropin = Path("/etc/systemd/resolved.conf.d/99-opnserver-ad.conf")
+    try:
+        resolved_dropin.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    resolv = Path("/etc/resolv.conf")
+    try:
+        if resolv.is_symlink() or resolv.exists():
+            resolv.unlink(missing_ok=True)
+        if snap.get("resolv_is_symlink") and snap.get("resolv_symlink_target"):
+            os.symlink(str(snap["resolv_symlink_target"]), resolv)
+        elif isinstance(snap.get("resolv_content"), bytes):
+            resolv.write_bytes(snap["resolv_content"])  # type: ignore[arg-type]
+            os.chmod(resolv, 0o644)
+    except OSError:
+        pass
+
+    if snap.get("resolved_was_active"):
+        runner.run(["systemctl", "enable", "systemd-resolved"], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
+        runner.run(["systemctl", "restart", "systemd-resolved"], stdin=runner.DEVNULL, capture_output=True, timeout=20, check=False)
+
+    _append_promote_log(job_id, "Rollback concluído: smb.conf, resolv.conf, /etc/hosts e DNS do sistema restaurados.")
+
+
+def _verify_ad_post_promotion(
+    job_id: str,
+    samba_tool_bin: str,
+    realm: str,
+    dns_backend: str,
+) -> None:
+    """Valida serviço samba-ad-dc, domain info e registros DNS SRV/A com polling até 15s (AD-005)."""
+    deadline = time.monotonic() + 15.0
+    domain_ok = False
+    last_err = ""
+    while time.monotonic() < deadline:
+        if _is_service_active("samba-ad-dc"):
+            info_res = runner.run(
+                [samba_tool_bin, "domain", "info", "127.0.0.1"],
+                stdin=runner.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            if info_res.returncode == 0:
+                for line in (info_res.stdout or "").splitlines():
+                    _append_promote_log(job_id, line)
+                domain_ok = True
+                break
+            last_err = (info_res.stderr or info_res.stdout or "").strip()
+        time.sleep(1.5)
+
+    if not domain_ok:
+        raise RuntimeError(
+            last_err or "Samba 4 AD DC não respondeu ao 'samba-tool domain info 127.0.0.1' em 15s."
+        )
+
+    if dns_backend == "SAMBA_INTERNAL" and shutil.which("host"):
+        short_host = _read_current_short_hostname().lower()
+        queries = [
+            ("SRV", f"_ldap._tcp.{realm.lower()}"),
+            ("SRV", f"_kerberos._udp.{realm.lower()}"),
+            ("A", f"{short_host}.{realm.lower()}"),
+        ]
+        for qtype, qname in queries:
+            q_ok = False
+            q_err = ""
+            q_deadline = time.monotonic() + 10.0
+            while time.monotonic() < q_deadline:
+                res = runner.run(
+                    ["host", "-t", qtype, qname, "127.0.0.1"],
+                    stdin=runner.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                if res.returncode == 0:
+                    first_line = (res.stdout or "").strip().splitlines()[0] if (res.stdout or "").strip() else "OK"
+                    _append_promote_log(job_id, f"DNS OK ({qtype} {qname}): {first_line}")
+                    q_ok = True
+                    break
+                q_err = (res.stderr or res.stdout or "").strip()
+                time.sleep(1.0)
+            if not q_ok:
+                raise RuntimeError(f"Falha na verificação DNS pós-promoção ({qtype} {qname}): {q_err}")
+
+
+def _apply_sysvol_acls(job_id: str) -> None:
+    """Reaplica ACLs POSIX em /var/lib/samba/sysvol para opnadmin e apiopnserver (AD-007)."""
+    if not shutil.which("setfacl"):
+        return
+    sysvol_dir = Path("/var/lib/samba/sysvol")
+    if not sysvol_dir.is_dir():
+        return
+    runner.run(
+        ["setfacl", "-m", "g:opnadmin:rx,u:apiopnserver:rx", "/var/lib/samba"],
+        stdin=runner.DEVNULL,
+        capture_output=True,
+        timeout=10,
+        check=False,
+    )
+    runner.run(
+        [
+            "setfacl",
+            "-R",
+            "-m",
+            "g:opnadmin:rwx,d:g:opnadmin:rwx,u:apiopnserver:rwx,d:u:apiopnserver:rwx",
+            str(sysvol_dir),
+        ],
+        stdin=runner.DEVNULL,
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+    _append_promote_log(job_id, "ACLs POSIX reaplicadas em /var/lib/samba/sysvol para opnadmin e apiopnserver.", 97)
+
 
 def _run_promote_ad_job(
     job_id: str,
@@ -474,14 +1155,15 @@ def _run_promote_ad_job(
     dns_forwarder: str,
     function_level: str = "2016",
 ) -> None:
-    """Executa a promoção real do servidor para Samba 4 AD DC."""
+    """Executa a promoção real do servidor para Samba 4 AD DC com rollback seguro."""
+    pre_snap = _capture_ad_pre_promote_snapshot()
     try:
         _append_promote_log(job_id, "Parando serviços Samba legados e preparando smb.conf...", 10, "prepare")
         for svc in ("smbd", "nmbd", "winbind", "samba-ad-dc"):
-            runner.run(["systemctl", "stop", svc], capture_output=True, timeout=15, check=False)
+            runner.run(["systemctl", "stop", svc], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
             if svc != "samba-ad-dc":
-                runner.run(["systemctl", "disable", svc], capture_output=True, timeout=15, check=False)
-                runner.run(["systemctl", "mask", svc], capture_output=True, timeout=15, check=False)
+                runner.run(["systemctl", "disable", svc], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
+                runner.run(["systemctl", "mask", svc], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
 
         smb_conf = Path("/etc/samba/smb.conf")
         if smb_conf.exists():
@@ -491,17 +1173,14 @@ def _run_promote_ad_job(
             _append_promote_log(job_id, f"Backup de smb.conf salvo em {backup}.")
 
         if dns_backend == "SAMBA_INTERNAL":
-            _append_promote_log(job_id, "Liberando porta 53 (desabilitando DNSStubListener do systemd-resolved)...", 25, "dns-stub")
+            _append_promote_log(job_id, "Liberando porta 53 (parando e desabilitando systemd-resolved)...", 25, "dns-stub")
             resolved_dir = Path("/etc/systemd/resolved.conf.d")
             resolved_dir.mkdir(parents=True, exist_ok=True)
-            (resolved_dir / "99-opnserver-ad.conf").write_text(
-                "[Resolve]\nDNSStubListener=no\n",
-                encoding="utf-8",
-            )
-            runner.run(["systemctl", "restart", "systemd-resolved"], capture_output=True, timeout=20, check=False)
+            _write_file_atomic(resolved_dir / "99-opnserver-ad.conf", "[Resolve]\nDNSStubListener=no\n", 0o644)
+            runner.run(["systemctl", "stop", "systemd-resolved"], stdin=runner.DEVNULL, capture_output=True, timeout=20, check=False)
+            runner.run(["systemctl", "disable", "systemd-resolved"], stdin=runner.DEVNULL, capture_output=True, timeout=20, check=False)
 
-        schema_ldif = Path("/usr/share/samba/setup/ad-schema/AD_DS_Attributes_Windows_Server_v1903.ldf")
-        if (not _is_package_installed("samba-ad-provision")) or (not schema_ldif.exists()):
+        if (not _is_package_installed("samba-ad-provision")) and (not _has_ad_schema_files()):
             _append_promote_log(
                 job_id,
                 "Instalando pacote obrigatório de esquema AD (samba-ad-provision)...",
@@ -511,33 +1190,35 @@ def _run_promote_ad_job(
             apt_env = os.environ.copy()
             apt_env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
             apt_env["DEBIAN_FRONTEND"] = "noninteractive"
-            apt_env["NEEDRESTART_MODE"] = "a"
+            apt_env["NEEDRESTART_MODE"] = "l"
+            apt_env["NEEDRESTART_SUSPEND"] = "1"
             apt_env["APT_LISTCHANGES_FRONTEND"] = "none"
             runner.run(
-                ["apt-get", "-o", "DPkg::Lock::Timeout=120", "update", "-qq"],
+                ["apt-get", *_APT_RESILIENT_OPTS, "update", "-qq"],
                 env=apt_env,
+                stdin=runner.DEVNULL,
                 capture_output=True,
                 text=True,
-                timeout=120,
+                timeout=180,
                 check=False,
             )
             pkg_res = runner.run(
                 [
                     "apt-get",
-                    "-o",
-                    "DPkg::Lock::Timeout=120",
+                    *_APT_RESILIENT_OPTS,
                     "install",
                     "-y",
                     "--no-install-recommends",
                     "samba-ad-provision",
                 ],
                 env=apt_env,
+                stdin=runner.DEVNULL,
                 capture_output=True,
                 text=True,
                 timeout=300,
                 check=False,
             )
-            if pkg_res.returncode != 0 or not schema_ldif.exists():
+            if pkg_res.returncode != 0 or not _has_ad_schema_files():
                 raise RuntimeError(
                     (pkg_res.stderr or pkg_res.stdout or "").strip()
                     or "Falha ao instalar o pacote obrigatório samba-ad-provision."
@@ -569,30 +1250,21 @@ def _run_promote_ad_job(
 
         prov = runner.run(
             cmd,
+            stdin=runner.DEVNULL,
             capture_output=True,
             text=True,
             timeout=300,
             check=False,
         )
         for line in (prov.stdout or "").splitlines():
-            _append_promote_log(job_id, line)
+            safe_line = line.replace(admin_password, "********") if admin_password else line
+            _append_promote_log(job_id, safe_line)
         for line in (prov.stderr or "").splitlines():
-            _append_promote_log(job_id, line)
+            safe_line = line.replace(admin_password, "********") if admin_password else line
+            _append_promote_log(job_id, safe_line)
         if prov.returncode != 0:
-            # Limpa artefatos parciais de provisionamento para permitir nova tentativa limpa pela UI
-            for partial_file in ("sam.ldb", "secrets.ldb", "share.ldb", "privilege.ldb", "idmap.ldb"):
-                p_path = Path("/var/lib/samba/private") / partial_file
-                if p_path.exists():
-                    try:
-                        p_path.unlink()
-                    except OSError:
-                        pass
-            sam_d = Path("/var/lib/samba/private/sam.ldb.d")
-            if sam_d.is_dir():
-                shutil.rmtree(sam_d, ignore_errors=True)
-
             combined_lines = [
-                ln.strip()
+                (ln.replace(admin_password, "********") if admin_password else ln).strip()
                 for ln in ((prov.stderr or "") + "\n" + (prov.stdout or "")).splitlines()
                 if ln.strip()
             ]
@@ -606,28 +1278,36 @@ def _run_promote_ad_job(
             err_out = "\n".join(summary_lines)
             raise RuntimeError(err_out or f"samba-tool domain provision falhou (código {prov.returncode}).")
 
-        _append_promote_log(job_id, "Configurando /etc/krb5.conf e /etc/resolv.conf...", 75, "krb5-dns")
+        _append_promote_log(job_id, "Configurando /etc/krb5.conf, /etc/hosts (FQDN) e /etc/resolv.conf...", 75, "krb5-dns")
         krb5_src = Path("/var/lib/samba/private/krb5.conf")
         if krb5_src.exists():
             shutil.copy2(krb5_src, Path("/etc/krb5.conf"))
             os.chmod("/etc/krb5.conf", 0o644)
 
-        resolv_path = Path("/etc/resolv.conf")
-        if resolv_path.is_symlink() or resolv_path.exists():
-            try:
-                resolv_path.unlink()
-            except OSError:
-                pass
-        resolv_lines = [f"search {realm.lower()}", "nameserver 127.0.0.1"]
-        for fwd_ip in dns_forwarder.split():
-            resolv_lines.append(f"nameserver {fwd_ip}")
-        resolv_path.write_text("\n".join(resolv_lines) + "\n", encoding="utf-8")
+        # AD-001: sincroniza /etc/hosts com o novo FQDN (<hostname>.<realm>)
+        _sync_etc_hosts(_read_current_short_hostname(), _detect_primary_global_ipv4())
+
+        # AD-001 / AD-009: somente sobrescreve /etc/resolv.conf quando SAMBA_INTERNAL, apontando exclusivamente para 127.0.0.1
+        if dns_backend == "SAMBA_INTERNAL":
+            resolv_path = Path("/etc/resolv.conf")
+            if resolv_path.is_symlink():
+                try:
+                    resolv_path.unlink()
+                except OSError:
+                    pass
+            resolv_content = (
+                "# Gerenciado pelo OPNServer (Samba 4 AD DC — forwarders definidos em /etc/samba/smb.conf)\n"
+                f"search {realm.lower()}\n"
+                "nameserver 127.0.0.1\n"
+            )
+            _write_file_atomic(resolv_path, resolv_content, 0o644)
 
         _append_promote_log(job_id, "Habilitando e iniciando serviço samba-ad-dc...", 88, "start-service")
-        runner.run(["systemctl", "unmask", "samba-ad-dc"], capture_output=True, timeout=15, check=False)
-        runner.run(["systemctl", "enable", "samba-ad-dc"], capture_output=True, timeout=15, check=False)
+        runner.run(["systemctl", "unmask", "samba-ad-dc"], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
+        runner.run(["systemctl", "enable", "samba-ad-dc"], stdin=runner.DEVNULL, capture_output=True, timeout=15, check=False)
         start_res = runner.run(
             ["systemctl", "start", "samba-ad-dc"],
+            stdin=runner.DEVNULL,
             capture_output=True,
             text=True,
             timeout=60,
@@ -636,16 +1316,9 @@ def _run_promote_ad_job(
         if start_res.returncode != 0:
             raise RuntimeError(start_res.stderr.strip() or "Falha ao iniciar samba-ad-dc.service.")
 
-        _append_promote_log(job_id, "Validando Samba 4 AD DC em execução...", 95, "verify")
-        info_res = runner.run(
-            [samba_tool_bin, "domain", "info", "127.0.0.1"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-        for line in (info_res.stdout or "").splitlines():
-            _append_promote_log(job_id, line)
+        _append_promote_log(job_id, "Validando Samba 4 AD DC e registros DNS SRV/A...", 93, "verify")
+        _verify_ad_post_promotion(job_id, samba_tool_bin, realm, dns_backend)
+        _apply_sysvol_acls(job_id)
 
         with _AD_PROMOTE_LOCK:
             job = _AD_PROMOTE_JOBS.get(job_id)
@@ -654,7 +1327,19 @@ def _run_promote_ad_job(
                 job["percent"] = 100
                 job["currentStep"] = "completed"
                 job["finishedMono"] = time.monotonic()
+        emit_audit_event(
+            event="ad_promote_completed",
+            action="start_promote_ad",
+            domain="roles",
+            mutating=True,
+            peer_uid=0,
+            peer_pid=os.getpid(),
+            ok=True,
+            target=realm.upper(),
+            detail=f"Servidor promovido a Controlador de Domínio ({realm.upper()}, nível {function_level}).",
+        )
     except Exception as exc:
+        _rollback_failed_ad_promotion(job_id, pre_snap)
         _append_promote_log(job_id, f"[ERRO] {exc}", None, "error")
         with _AD_PROMOTE_LOCK:
             job = _AD_PROMOTE_JOBS.get(job_id)
@@ -662,6 +1347,17 @@ def _run_promote_ad_job(
                 job["status"] = "error"
                 job["error"] = str(exc)
                 job["finishedMono"] = time.monotonic()
+        emit_audit_event(
+            event="ad_promote_failed",
+            action="start_promote_ad",
+            domain="roles",
+            mutating=True,
+            peer_uid=0,
+            peer_pid=os.getpid(),
+            ok=False,
+            target=realm.upper(),
+            detail=str(exc),
+        )
 
 
 def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
@@ -677,8 +1373,15 @@ def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
         return {"ok": False, "error": "Nome de domínio raiz (FQDN) inválido."}
     if not _NETBIOS_RE.match(netbios):
         return {"ok": False, "error": "Nome NetBIOS inválido (1-15 caracteres A-Z, 0-9, -)."}
-    if len(admin_password) < 8:
-        return {"ok": False, "error": "A senha de administrador/DSRM deve ter ao menos 8 caracteres."}
+    short_host = _read_current_short_hostname().strip().upper()
+    if short_host == netbios:
+        return {
+            "ok": False,
+            "error": f"O nome NetBIOS do domínio ('{netbios}') não pode ser igual ao hostname do servidor ('{short_host}').",
+        }
+    pw_err = _validate_ad_admin_password(admin_password, netbios)
+    if pw_err:
+        return {"ok": False, "error": pw_err}
     if dns_backend not in ("SAMBA_INTERNAL", "NONE"):
         return {"ok": False, "error": "Backend DNS inválido."}
     if function_level not in ("2008_R2", "2012_R2", "2016"):
@@ -702,7 +1405,18 @@ def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
 
     if Path("/var/lib/samba/private/sam.ldb").exists():
         return {"ok": False, "error": "Este servidor já foi promovido a Controlador de Domínio."}
+    if _find_running_job_id(_ROLE_JOBS, _ROLE_JOBS_LOCK):
+        return {
+            "ok": False,
+            "error": "Existe uma instalação de funções em andamento. Aguarde concluir antes de promover o servidor.",
+        }
+    if _is_system_installer_locked():
+        return {
+            "ok": False,
+            "error": "Uma instalação ou atualização do OPNServer está em andamento (/run/opnserver-install.lock). Aguarde concluir.",
+        }
 
+    promote_log_path = _create_job_log_file("opnserver-ad-promote")
     with _AD_PROMOTE_LOCK:
         _prune_jobs_locked(_AD_PROMOTE_JOBS)
         for existing_id, existing_job in _AD_PROMOTE_JOBS.items():
@@ -718,6 +1432,7 @@ def _start_promote_ad(req: dict[str, object]) -> dict[str, object]:
             "percent": 5,
             "currentStep": "starting",
             "logs": [f"Iniciando promoção para Controlador de Domínio ({realm.upper()})..."],
+            "logFile": str(promote_log_path) if promote_log_path else "",
             "error": None,
             "startedMono": time.monotonic(),
         }
@@ -746,6 +1461,7 @@ def _get_promote_ad_status(job_id: str) -> dict[str, object]:
             "percent": job["percent"],
             "currentStep": job["currentStep"],
             "logs": list(job["logs"]) if isinstance(job["logs"], list) else [],
+            "logFile": str(job.get("logFile") or ""),
             "error": job.get("error"),
         }
 

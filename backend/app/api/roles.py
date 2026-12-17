@@ -37,6 +37,14 @@ class AdPromotePayload(BaseModel):
     functionLevel: Literal["2008_R2", "2012_R2", "2016"] = "2016"
 
 
+class AdPromotePreviewPayload(BaseModel):
+    realm: str = Field(..., min_length=3, max_length=253)
+    netbios: str = Field(..., min_length=1, max_length=15)
+    dnsBackend: Literal["SAMBA_INTERNAL", "NONE"] = "SAMBA_INTERNAL"
+    dnsForwarder: str = Field(default="1.1.1.1", max_length=64)
+    functionLevel: Literal["2008_R2", "2012_R2", "2016"] = "2016"
+
+
 def _call_authd(payload: dict[str, Any], timeout_sec: float = 15.0) -> dict[str, Any]:
     """Envia comando estruturado para o daemon privilegiado opnserver-authd via cliente IPC único."""
     return call_authd(payload, timeout_sec=timeout_sec)
@@ -89,9 +97,15 @@ def get_roles_status() -> dict[str, Any]:
             )
         return {
             "installedRoles": res.get("installedRoles", []),
+            "incompleteRoles": res.get("incompleteRoles", []),
             "adPromoted": bool(res.get("adPromoted", False)),
             "requiresPromotion": bool(res.get("requiresPromotion", False)),
+            "smbdActiveWarning": bool(res.get("smbdActiveWarning", False)),
+            "activeInstallJobId": str(res.get("activeInstallJobId") or ""),
+            "activePromoteJobId": str(res.get("activePromoteJobId") or ""),
+            "preflight": res.get("preflight") or {},
             "sambaVersion": str(res.get("sambaVersion") or ""),
+            "rolePackages": res.get("rolePackages", {}),
         }
     except HTTPException:
         raise
@@ -101,6 +115,69 @@ def get_roles_status() -> dict[str, Any]:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro interno ao consultar funções: {exc}",
         ) from exc
+
+
+@router.post("/install/preview")
+def preview_roles_install_script(
+    payload: InstallRolesPayload,
+    session: dict[str, Any] = Depends(require_active_session),
+) -> dict[str, Any]:
+    """Gera o script fiel aos comandos reais executados pelo opnserver-authd na Etapa 1 (SMB-005)."""
+    _ensure_admin_user(session)
+    status_res = _call_authd({"action": "get_roles_status"})
+    role_packages: dict[str, list[str]] = status_res.get("rolePackages") or {}
+    ad_promoted = bool(status_res.get("adPromoted", False))
+
+    unique_pkgs: list[str] = []
+    for role_id in payload.roles:
+        for pkg in role_packages.get(role_id, []):
+            if pkg not in unique_pkgs:
+                unique_pkgs.append(pkg)
+
+    lines: list[str] = [
+        "# Executado via opnserver-authd (root) no servidor Ubuntu 26.04:",
+        "export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1 APT_LISTCHANGES_FRONTEND=none",
+        "# 1) Preflight de disco (>= 1024 MB em / e /var) e integridade dpkg",
+        "dpkg --audit || dpkg --configure -a",
+        "# 2) Atualização resiliente dos índices APT",
+        "apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 update -qq",
+    ]
+    if "ad-ds" in payload.roles:
+        lines.extend(
+            [
+                "# 3) Preseed não-interativo do krb5-config",
+                "debconf-set-selections <<'EOF'",
+                "krb5-config krb5-config/default_realm string OPNSERVER.LOCAL",
+                "krb5-config krb5-config/kerberos_servers string",
+                "krb5-config krb5-config/admin_server string",
+                "EOF",
+            ]
+        )
+    lines.extend(
+        [
+            "# 4) Instalação não-interativa dos pacotes selecionados",
+            "apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \\",
+            "  install -y --no-install-recommends \\",
+            "  -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \\",
+            f"  {' '.join(unique_pkgs)}",
+        ]
+    )
+    if "ad-ds" in payload.roles and not ad_promoted:
+        lines.extend(
+            [
+                "# 5) Isolamento preventivo de serviços SMB legados antes da Etapa 2 (Promoção AD DC)",
+                "systemctl stop smbd nmbd winbind samba-ad-dc",
+                "systemctl disable smbd nmbd winbind samba-ad-dc",
+                "systemctl mask smbd nmbd winbind",
+                "samba-tool --version",
+            ]
+        )
+
+    return {
+        "roles": payload.roles,
+        "packages": unique_pkgs,
+        "script": "\n".join(lines),
+    }
 
 
 @router.post("/install")
@@ -165,6 +242,7 @@ def get_roles_install_status(job_id: str) -> dict[str, Any]:
             "logs": res.get("logs", []),
             "requiresPromotion": bool(res.get("requiresPromotion", False)),
             "installedRoles": res.get("installedRoles", []),
+            "logFile": str(res.get("logFile") or ""),
             "error": res.get("error"),
         }
     except HTTPException:
@@ -201,6 +279,87 @@ def check_ad_prerequisites() -> dict[str, Any]:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Erro interno ao verificar pré-requisitos: {exc}",
         ) from exc
+
+
+@router.post("/ad/promote/preview")
+def preview_ad_promotion_script(
+    payload: AdPromotePreviewPayload,
+    session: dict[str, Any] = Depends(require_active_session),
+) -> dict[str, Any]:
+    """Gera o script fiel aos comandos reais executados na Etapa 2 (AD-010), com senha mascarada."""
+    _ensure_admin_user(session)
+    realm = payload.realm.strip().upper()
+    domain_lower = realm.lower()
+    netbios = payload.netbios.strip().upper()
+    fwd = (payload.dnsForwarder or "1.1.1.1").strip()
+    fn_level = payload.functionLevel
+
+    prov_lines = [
+        "samba-tool domain provision \\",
+        "  --use-rfc2307 \\",
+        f"  --realm={realm} \\",
+        f"  --domain={netbios} \\",
+        "  --server-role=dc \\",
+        f"  --function-level={fn_level} \\",
+    ]
+    if fn_level != "2008_R2":
+        prov_lines.append(f'  --option="ad dc functional level = {fn_level}" \\')
+    prov_lines.append(f"  --dns-backend={payload.dnsBackend} \\")
+    if payload.dnsBackend == "SAMBA_INTERNAL":
+        prov_lines.append(f'  --option="dns forwarder = {fwd}" \\')
+    prov_lines.append("  --adminpass='********'")
+
+    lines: list[str] = [
+        "# Executado via opnserver-authd (root) no servidor Ubuntu 26.04:",
+        "# 1) Snapshot de rollback (/etc/samba/smb.conf, /etc/krb5.conf, /etc/resolv.conf, /etc/hosts)",
+        "# 2) Parada e mascaramento dos serviços SMB legados",
+        "systemctl stop smbd nmbd winbind samba-ad-dc",
+        "systemctl disable smbd nmbd winbind samba-ad-dc",
+        "systemctl mask smbd nmbd winbind",
+    ]
+    if payload.dnsBackend == "SAMBA_INTERNAL":
+        lines.extend(
+            [
+                "# 3) Liberação da porta 53/UDP+TCP (systemd-resolved)",
+                "systemctl stop systemd-resolved",
+                "systemctl disable systemd-resolved",
+            ]
+        )
+    lines.extend(
+        [
+            "# 4) Provisionamento da nova floresta Samba 4 AD DC",
+            *prov_lines,
+            "# 5) Instalação do Kerberos (/etc/krb5.conf) e sincronização de FQDN em /etc/hosts",
+            "cp /var/lib/samba/private/krb5.conf /etc/krb5.conf",
+        ]
+    )
+    if payload.dnsBackend == "SAMBA_INTERNAL":
+        lines.extend(
+            [
+                "# 6) Configuração de /etc/resolv.conf apontando para 127.0.0.1 (Samba Internal DNS)",
+                f"printf 'search {domain_lower}\\nnameserver 127.0.0.1\\n' > /etc/resolv.conf",
+            ]
+        )
+    lines.extend(
+        [
+            "# 7) Ativação do serviço samba-ad-dc e verificação ativa pós-promoção",
+            "systemctl unmask samba-ad-dc",
+            "systemctl enable --now samba-ad-dc",
+            "samba-tool domain info 127.0.0.1",
+            f"host -t SRV _ldap._tcp.{domain_lower} 127.0.0.1",
+            f"host -t SRV _kerberos._udp.{domain_lower} 127.0.0.1",
+            f"host -t A {domain_lower} 127.0.0.1",
+            "# 8) Ajuste de ACLs POSIX na pasta SYSVOL",
+            "samba-tool ntacl sysvolreset",
+            "setfacl -R -m g:3000000:rwx -d -m g:3000000:rwx /var/lib/samba/sysvol",
+        ]
+    )
+
+    return {
+        "realm": realm,
+        "netbios": netbios,
+        "script": "\n".join(lines),
+    }
 
 
 @router.post("/ad/promote")
@@ -274,6 +433,7 @@ def get_ad_promotion_status(job_id: str) -> dict[str, Any]:
             "percent": res.get("percent", 0),
             "currentStep": res.get("currentStep", ""),
             "logs": res.get("logs", []),
+            "logFile": str(res.get("logFile") or ""),
             "error": res.get("error"),
         }
     except HTTPException:

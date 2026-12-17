@@ -7,10 +7,12 @@ import {
 } from '@fluentui/react-icons';
 import { useI18n } from '../i18n/I18nContext';
 import {
+  fetchRolesInstallPreview,
   fetchRolesInstallStatus,
   fetchRolesStatus,
   startRolesInstallation,
   type RoleInstallJobStatus,
+  type RolesStage1Preflight,
   type ServerRoleId,
 } from '../services/rolesService';
 
@@ -128,6 +130,9 @@ export function AddRolesWizardWindow({
     'fileserver',
   ]);
   const [installedRoles, setInstalledRoles] = useState<string[]>([]);
+  const [rolePackagesMap, setRolePackagesMap] = useState<Record<string, string[]>>(ROLE_PACKAGES_MAP);
+  const [smbdActiveWarning, setSmbdActiveWarning] = useState(false);
+  const [stage1Preflight, setStage1Preflight] = useState<RolesStage1Preflight | null>(null);
   const [installJob, setInstallJob] = useState<RoleInstallJobStatus | null>(null);
   const [installStarting, setInstallStarting] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
@@ -135,6 +140,8 @@ export function AddRolesWizardWindow({
   const [focusedRoleId, setFocusedRoleId] = useState<string>('ad-ds');
   const [skipDefault, setSkipDefault] = useState(false);
   const [showScript, setShowScript] = useState(false);
+  const [backendScriptPreview, setBackendScriptPreview] = useState<string | null>(null);
+  const [scriptCopied, setScriptCopied] = useState(false);
   const [position, setPosition] = useState({ x: 110, y: 42 });
   const dragRef = useRef<{
     startX: number;
@@ -143,6 +150,52 @@ export function AddRolesWizardWindow({
     originY: number;
   } | null>(null);
 
+  function attachToInstallJob(jobId: string) {
+    setInstallStarting(true);
+    setInstallError(null);
+    setStep('results');
+    if (pollRef.current !== null) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+    const pollOnce = () =>
+      fetchRolesInstallStatus(jobId)
+        .then((statusRes) => {
+          setInstallJob(statusRes);
+          if (statusRes.status === 'completed' || statusRes.status === 'error') {
+            if (pollRef.current !== null) {
+              window.clearInterval(pollRef.current);
+              pollRef.current = null;
+            }
+            setInstallStarting(false);
+            if (statusRes.status === 'completed') {
+              setInstalledRoles(statusRes.installedRoles);
+              onRolesUpdated?.();
+            } else if (statusRes.error) {
+              setInstallError(statusRes.error);
+            }
+          }
+        })
+        .catch((err) => {
+          if (pollRef.current !== null) {
+            window.clearInterval(pollRef.current);
+            pollRef.current = null;
+          }
+          setInstallStarting(false);
+          setInstallError(
+            err instanceof Error
+              ? err.message
+              : t('Failed to track installation.', 'Falha ao acompanhar a instalação.')
+          );
+        });
+
+    void pollOnce().then(() => {
+      pollRef.current = window.setInterval(() => {
+        void pollOnce();
+      }, 900);
+    });
+  }
+
   useEffect(() => {
     if (open) {
       setStep('before');
@@ -150,6 +203,8 @@ export function AddRolesWizardWindow({
       setInstallError(null);
       setInstallStarting(false);
       setShowScript(false);
+      setBackendScriptPreview(null);
+      setScriptCopied(false);
       setPosition({
         x: Math.max(24, Math.round((window.innerWidth - 780) / 2)),
         y: Math.max(24, Math.round((window.innerHeight - 540) / 2)),
@@ -157,15 +212,51 @@ export function AddRolesWizardWindow({
       void fetchRolesStatus()
         .then((res) => {
           setInstalledRoles(res.installedRoles);
+          setSmbdActiveWarning(Boolean(res.smbdActiveWarning));
+          setStage1Preflight(res.preflight ?? null);
+          if (res.rolePackages && Object.keys(res.rolePackages).length > 0) {
+            setRolePackagesMap(res.rolePackages);
+          }
+          // Desmarca por padrão funções já instaladas para evitar reinstalação redundante (SMB-007)
+          setSelectedRoles((prev) => {
+            const pending = prev.filter((id) => !res.installedRoles.includes(id));
+            return pending;
+          });
+          // Retoma automaticamente o acompanhamento se houver job em andamento (SMB-006)
+          if (res.activeInstallJobId) {
+            attachToInstallJob(res.activeInstallJobId);
+          }
         })
         .catch(() => {
           setInstalledRoles([]);
+          setSmbdActiveWarning(false);
         });
     } else if (pollRef.current !== null) {
       window.clearInterval(pollRef.current);
       pollRef.current = null;
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open || step !== 'confirm' || selectedRoles.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    void fetchRolesInstallPreview(selectedRoles as ServerRoleId[])
+      .then((res) => {
+        if (!cancelled) {
+          setBackendScriptPreview(res.script);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBackendScriptPreview(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, step, selectedRoles]);
 
   useEffect(() => {
     return () => {
@@ -528,6 +619,43 @@ export function AddRolesWizardWindow({
                 </ul>
               </div>
 
+              {stage1Preflight && (
+                <div
+                  style={{
+                    border: '1px solid #D1D5DB',
+                    backgroundColor: '#F8FAFC',
+                    padding: '8px 10px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '4px',
+                    fontSize: '12px',
+                  }}
+                >
+                  <strong>{t('Server readiness check:', 'Verificação rápida do servidor:')}</strong>
+                  <span style={{ color: stage1Preflight.staticIpOk ? '#15803D' : '#B45309' }}>
+                    {stage1Preflight.staticIpOk ? '✓' : '!'}{' '}
+                    {stage1Preflight.staticIpOk
+                      ? t('Static IPv4 address detected', 'Endereço IPv4 estático detectado')
+                      : t('No static IPv4 detected (server appears to be on DHCP — configure a static IP before AD DC)', 'Nenhum IPv4 estático detectado (servidor aparentemente em DHCP — configure IP fixo antes do AD DC)')}
+                  </span>
+                  <span style={{ color: stage1Preflight.hostnameOk ? '#15803D' : '#B45309' }}>
+                    {stage1Preflight.hostnameOk ? '✓' : '!'}{' '}
+                    {t('Hostname:', 'Hostname:')} {stage1Preflight.hostname || hostname}
+                  </span>
+                  <span style={{ color: stage1Preflight.diskOk ? '#15803D' : '#B91C1C' }}>
+                    {stage1Preflight.diskOk ? '✓' : '✕'}{' '}
+                    {t('Available disk space:', 'Espaço livre em disco:')}{' '}
+                    {stage1Preflight.diskFreeMb ?? 0} MB ({t('min. 1024 MB', 'mín. 1024 MB')})
+                  </span>
+                  <span style={{ color: stage1Preflight.dpkgOk ? '#15803D' : '#B45309' }}>
+                    {stage1Preflight.dpkgOk ? '✓' : '!'}{' '}
+                    {stage1Preflight.dpkgOk
+                      ? t('Package manager (dpkg) is clean', 'Gerenciador de pacotes (dpkg) íntegro')
+                      : t('Pending dpkg state detected (auto-recovery will run during install)', 'Estado pendente do dpkg detectado (recuperação automática será executada)')}
+                  </span>
+                </div>
+              )}
+
               <p style={{ margin: 0 }}>
                 {t(
                   'If you must verify that any of the preceding prerequisites are complete, close the wizard, complete the steps, and then run the wizard again.',
@@ -624,40 +752,65 @@ export function AddRolesWizardWindow({
                     overflowY: 'auto',
                   }}
                 >
-                  {SERVER_ROLES.map((role) => (
-                    <label
-                      key={role.id}
-                      onMouseEnter={() => setFocusedRoleId(role.id)}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '8px',
-                        padding: '4px 6px',
-                        cursor: 'pointer',
-                        backgroundColor:
-                          focusedRoleId === role.id ? '#E5F3FF' : 'transparent',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={selectedRoles.includes(role.id)}
-                        onChange={(e) => {
-                          setFocusedRoleId(role.id);
-                          setSelectedRoles((prev) =>
-                            e.target.checked
-                              ? [...prev, role.id]
-                              : prev.filter((id) => id !== role.id)
-                          );
+                  {SERVER_ROLES.map((role) => {
+                    const isAlreadyInstalled = installedRoles.includes(role.id);
+                    return (
+                      <label
+                        key={role.id}
+                        onMouseEnter={() => setFocusedRoleId(role.id)}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '8px',
+                          padding: '4px 6px',
+                          cursor: isAlreadyInstalled ? 'default' : 'pointer',
+                          opacity: isAlreadyInstalled ? 0.7 : 1,
+                          backgroundColor:
+                            focusedRoleId === role.id ? '#E5F3FF' : 'transparent',
                         }}
-                      />
-                      <span>
-                        {language === 'pt-BR' ? role.label : role.labelEn}
-                        {installedRoles.includes(role.id)
-                          ? ` (${t('Installed', 'Instalado')})`
-                          : ''}
-                      </span>
-                    </label>
-                  ))}
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={isAlreadyInstalled}
+                          checked={isAlreadyInstalled || selectedRoles.includes(role.id)}
+                          onChange={(e) => {
+                            setFocusedRoleId(role.id);
+                            setSelectedRoles((prev) => {
+                              if (e.target.checked) {
+                                const next = new Set(prev);
+                                next.add(role.id);
+                                // Dependência lógica: DNS (Samba Internal DNS) requer AD DS (SMB-007)
+                                if (role.id === 'dns' && !installedRoles.includes('ad-ds')) {
+                                  next.add('ad-ds');
+                                }
+                                return Array.from(next);
+                              }
+                              const next = prev.filter((id) => id !== role.id);
+                              if (role.id === 'ad-ds') {
+                                return next.filter((id) => id !== 'dns');
+                              }
+                              return next;
+                            });
+                          }}
+                        />
+                        <span>
+                          {language === 'pt-BR' ? role.label : role.labelEn}
+                          {isAlreadyInstalled ? (
+                            <span
+                              style={{
+                                marginLeft: '6px',
+                                fontSize: '11px',
+                                color: '#15803D',
+                                fontWeight: 600,
+                              }}
+                            >
+                              ({t('Already installed', 'Já instalado')})
+                            </span>
+                          ) : null}
+                        </span>
+                      </label>
+                    );
+                  })}
                 </div>
                 <div
                   style={{
@@ -706,32 +859,35 @@ export function AddRolesWizardWindow({
           {step === 'confirm' && (() => {
             const uniquePackages: string[] = [];
             for (const roleId of selectedRoles) {
-              for (const pkg of ROLE_PACKAGES_MAP[roleId] ?? []) {
+              for (const pkg of rolePackagesMap[roleId] ?? []) {
                 if (!uniquePackages.includes(pkg)) {
                   uniquePackages.push(pkg);
                 }
               }
             }
-            const installScriptPreview = [
-              '# Executado via opnserver-authd (root) no servidor Ubuntu:',
-              'export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a APT_LISTCHANGES_FRONTEND=none',
-              'apt-get -o DPkg::Lock::Timeout=120 update -qq',
+            const fallbackScriptPreview = [
+              '# Executado via opnserver-authd (root) no servidor Ubuntu 26.04:',
+              'export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l NEEDRESTART_SUSPEND=1 APT_LISTCHANGES_FRONTEND=none',
+              'dpkg --audit || dpkg --configure -a',
+              'apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 update -qq',
               ...(selectedRoles.includes('ad-ds')
                 ? [
                     'debconf-set-selections <<< "krb5-config krb5-config/default_realm string OPNSERVER.LOCAL"',
                   ]
                 : []),
-              `apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends \\`,
+              `apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 install -y --no-install-recommends \\`,
               `  -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \\`,
               `  ${uniquePackages.join(' ')}`,
               ...(selectedRoles.includes('ad-ds')
                 ? [
                     'systemctl stop smbd nmbd winbind samba-ad-dc',
                     'systemctl disable smbd nmbd winbind samba-ad-dc',
+                    'systemctl mask smbd nmbd winbind',
                     'samba-tool --version',
                   ]
                 : []),
             ].join('\n');
+            const installScriptPreview = backendScriptPreview ?? fallbackScriptPreview;
 
             return (
               <>
@@ -739,6 +895,23 @@ export function AddRolesWizardWindow({
                   {t('To install the following roles, role services, or features, click', 'Para instalar as funções, serviços de função ou recursos a seguir, clique em')}{' '}
                   <strong>{t('Install', 'Instalar')}</strong>.
                 </p>
+                {smbdActiveWarning && selectedRoles.includes('ad-ds') && (
+                  <div
+                    style={{
+                      border: '1px solid #F59E0B',
+                      backgroundColor: '#FFFBEB',
+                      color: '#92400E',
+                      padding: '8px 10px',
+                      fontSize: '12px',
+                    }}
+                  >
+                    <strong>{t('Attention:', 'Atenção:')}</strong>{' '}
+                    {t(
+                      'The standalone File Server service (smbd) is currently active. Installing AD DS will stop and mask smbd until Stage 2 (Domain Controller Promotion) is completed.',
+                      'O serviço File Server standalone (smbd) está ativo neste servidor. Ao instalar o AD DS, o smbd será parado e mascarado até a conclusão da Etapa 2 (Promoção a Controlador de Domínio).'
+                    )}
+                  </div>
+                )}
                 <div
                   style={{
                     border: '1px solid #D1D5DB',
@@ -761,7 +934,7 @@ export function AddRolesWizardWindow({
                 </div>
 
                 {selectedRoles.length > 0 && (
-                  <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <button
                       type="button"
                       onClick={() => setShowScript((prev) => !prev)}
@@ -774,12 +947,39 @@ export function AddRolesWizardWindow({
                         border: '1px solid #ADADAD',
                         color: '#111827',
                         cursor: 'pointer',
+                        whiteSpace: 'nowrap',
                       }}
                     >
                       {showScript
                         ? t('Hide script', 'Ocultar script')
                         : t('View script', 'Exibir script')}
                     </button>
+                    {showScript && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(installScriptPreview).then(() => {
+                            setScriptCopied(true);
+                            window.setTimeout(() => setScriptCopied(false), 2500);
+                          });
+                        }}
+                        style={{
+                          minWidth: '92px',
+                          height: '24px',
+                          padding: '0 12px',
+                          fontSize: '12px',
+                          backgroundColor: '#E1E1E1',
+                          border: '1px solid #ADADAD',
+                          color: '#111827',
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {scriptCopied
+                          ? t('Copied!', 'Copiado!')
+                          : t('Copy script', 'Copiar script')}
+                      </button>
+                    )}
                   </div>
                 )}
 

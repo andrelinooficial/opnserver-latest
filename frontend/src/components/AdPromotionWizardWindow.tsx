@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckmarkCircle16Filled,
   Dismiss20Regular,
@@ -10,7 +10,9 @@ import {
 import { useI18n } from '../i18n/I18nContext';
 import {
   fetchAdPrereqs,
+  fetchAdPromotePreview,
   fetchAdPromoteStatus,
+  fetchRolesStatus,
   startAdPromotion,
   type AdPrereqsResponse,
   type AdPromoteJobStatus,
@@ -115,8 +117,8 @@ export function AdPromotionWizardWindow({
   const { language, t } = useI18n();
   const [step, setStep] = useState<AdPromoteStepId>('deployment');
   const [deploymentMode, setDeploymentMode] = useState<'new-forest'>('new-forest');
-  const [rootDomain, setRootDomain] = useState('opnserver.local');
-  const [netbiosName, setNetbiosName] = useState('OPNSERVER');
+  const [rootDomain, setRootDomain] = useState('ad.opnserver.lan');
+  const [netbiosName, setNetbiosName] = useState('AD');
   const [netbiosEdited, setNetbiosEdited] = useState(false);
   const [forestLevel, setForestLevel] = useState<'2008_R2' | '2012_R2' | '2016'>('2016');
   const [domainLevel, setDomainLevel] = useState<'2008_R2' | '2012_R2' | '2016'>('2016');
@@ -126,6 +128,9 @@ export function AdPromotionWizardWindow({
   const [dsrmPassword, setDsrmPassword] = useState('');
   const [dsrmConfirm, setDsrmConfirm] = useState('');
   const [showScript, setShowScript] = useState(false);
+  const [scriptPreview, setScriptPreview] = useState<string>('');
+  const [scriptLoading, setScriptLoading] = useState(false);
+  const [scriptCopied, setScriptCopied] = useState(false);
   const [prereqs, setPrereqs] = useState<AdPrereqsResponse | null>(null);
   const [prereqsLoading, setPrereqsLoading] = useState(false);
   const [prereqsError, setPrereqsError] = useState<string | null>(null);
@@ -142,13 +147,80 @@ export function AdPromotionWizardWindow({
     originY: number;
   } | null>(null);
 
+  const attachToPromoteJob = useCallback(
+    async (jobId: string) => {
+      setPromoteStarting(true);
+      setPromoteError(null);
+      setStep('install');
+      try {
+        const firstStatus = await fetchAdPromoteStatus(jobId);
+        setPromoteJob(firstStatus);
+
+        if (firstStatus.status === 'completed' || firstStatus.status === 'error') {
+          setPromoteStarting(false);
+          if (firstStatus.status === 'completed') {
+            onPromoted?.();
+          } else if (firstStatus.error) {
+            setPromoteError(firstStatus.error);
+          }
+          return;
+        }
+
+        if (pollRef.current !== null) {
+          window.clearInterval(pollRef.current);
+        }
+        pollRef.current = window.setInterval(() => {
+          void fetchAdPromoteStatus(jobId)
+            .then((statusRes) => {
+              setPromoteJob(statusRes);
+              if (statusRes.status === 'completed' || statusRes.status === 'error') {
+                if (pollRef.current !== null) {
+                  window.clearInterval(pollRef.current);
+                  pollRef.current = null;
+                }
+                setPromoteStarting(false);
+                if (statusRes.status === 'completed') {
+                  onPromoted?.();
+                } else if (statusRes.error) {
+                  setPromoteError(statusRes.error);
+                }
+              }
+            })
+            .catch((err) => {
+              if (pollRef.current !== null) {
+                window.clearInterval(pollRef.current);
+                pollRef.current = null;
+              }
+              setPromoteStarting(false);
+              setPromoteError(
+                err instanceof Error
+                  ? err.message
+                  : t('Failed to track AD promotion.', 'Falha ao acompanhar a promoção do AD.')
+              );
+            });
+        }, 900);
+      } catch (err) {
+        setPromoteStarting(false);
+        setPromoteError(
+          err instanceof Error
+            ? err.message
+            : t('Failed to track AD promotion.', 'Falha ao acompanhar a promoção do AD.')
+        );
+      }
+    },
+    [onPromoted, t]
+  );
+
   useEffect(() => {
     if (open && canPromote) {
+      let cancelled = false;
       setStep('deployment');
       setDeploymentMode('new-forest');
       setNetbiosEdited(false);
       setInstallDns(true);
       setShowScript(false);
+      setScriptPreview('');
+      setScriptCopied(false);
       setPrereqs(null);
       setPrereqsError(null);
       setPromoteJob(null);
@@ -158,11 +230,26 @@ export function AdPromotionWizardWindow({
         x: Math.max(24, Math.round((window.innerWidth - 780) / 2)),
         y: Math.max(24, Math.round((window.innerHeight - 540) / 2)),
       });
+
+      // AD-010: retomar automaticamente job de promoção em andamento ao reabrir o assistente
+      void fetchRolesStatus()
+        .then((statusRes) => {
+          if (!cancelled && statusRes.activePromoteJobId) {
+            void attachToPromoteJob(statusRes.activePromoteJobId);
+          }
+        })
+        .catch(() => {
+          // Mantém fluxo normal do assistente caso o status não possa ser consultado
+        });
+
+      return () => {
+        cancelled = true;
+      };
     } else if (pollRef.current !== null) {
       window.clearInterval(pollRef.current);
       pollRef.current = null;
     }
-  }, [open, canPromote]);
+  }, [open, canPromote, attachToPromoteJob]);
 
   useEffect(() => {
     return () => {
@@ -238,8 +325,22 @@ export function AdPromotionWizardWindow({
 
   const normalizedDomain = rootDomain.trim().toLowerCase();
   const domainValid = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(normalizedDomain);
-  const passwordValid = dsrmPassword.length >= 8 && dsrmPassword === dsrmConfirm;
-  const netbiosValid = /^[A-Z0-9-]{1,15}$/.test(netbiosName.trim().toUpperCase());
+  const netbiosClean = netbiosName.trim().toUpperCase();
+  const passwordComplexityOk = useMemo(() => {
+    if (dsrmPassword.length < 8) return false;
+    const classes =
+      Number(/[A-Z]/.test(dsrmPassword)) +
+      Number(/[a-z]/.test(dsrmPassword)) +
+      Number(/[0-9]/.test(dsrmPassword)) +
+      Number(/[^A-Za-z0-9]/.test(dsrmPassword));
+    if (classes < 3) return false;
+    const low = dsrmPassword.toLowerCase();
+    if (low.includes('administrator')) return false;
+    if (netbiosClean.length >= 3 && low.includes(netbiosClean.toLowerCase())) return false;
+    return true;
+  }, [dsrmPassword, netbiosClean]);
+  const passwordValid = passwordComplexityOk && dsrmPassword === dsrmConfirm;
+  const netbiosValid = /^[A-Z0-9-]{1,15}$/.test(netbiosClean);
   const ipv4Re = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
   const primaryFwdTrimmed = dnsForwarder.trim();
   const secondaryFwdTrimmed = dnsForwarderSecondary.trim();
@@ -252,6 +353,36 @@ export function AdPromotionWizardWindow({
   ]
     .filter(Boolean)
     .join(' ');
+
+  // AD-010: busca preview fiel do script no backend ao exibir o script na etapa de revisão
+  useEffect(() => {
+    if (!open || !canPromote || step !== 'review' || !showScript) return;
+    let cancelled = false;
+    setScriptLoading(true);
+    void fetchAdPromotePreview({
+      realm: normalizedDomain,
+      netbios: netbiosClean,
+      dnsBackend: installDns ? 'SAMBA_INTERNAL' : 'NONE',
+      dnsForwarder: combinedForwarders,
+      functionLevel: domainLevel,
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setScriptPreview(res.script);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setScriptPreview('');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setScriptLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, canPromote, step, showScript, normalizedDomain, netbiosClean, installDns, combinedForwarders, domainLevel]);
 
   const canAdvanceCurrent = useMemo(() => {
     if (step === 'deployment') return domainValid;
@@ -277,56 +408,13 @@ export function AdPromotionWizardWindow({
     try {
       const started = await startAdPromotion({
         realm: normalizedDomain,
-        netbios: netbiosName.trim().toUpperCase(),
+        netbios: netbiosClean,
         adminPassword: dsrmPassword,
         dnsBackend: installDns ? 'SAMBA_INTERNAL' : 'NONE',
         dnsForwarder: combinedForwarders,
-        functionLevel: forestLevel,
+        functionLevel: domainLevel,
       });
-      const firstStatus = await fetchAdPromoteStatus(started.jobId);
-      setPromoteJob(firstStatus);
-
-      if (firstStatus.status === 'completed' || firstStatus.status === 'error') {
-        setPromoteStarting(false);
-        if (firstStatus.status === 'completed') {
-          onPromoted?.();
-        } else if (firstStatus.error) {
-          setPromoteError(firstStatus.error);
-        }
-        return;
-      }
-
-      if (pollRef.current !== null) {
-        window.clearInterval(pollRef.current);
-      }
-      pollRef.current = window.setInterval(() => {
-        void fetchAdPromoteStatus(started.jobId)
-          .then((statusRes) => {
-            setPromoteJob(statusRes);
-            if (statusRes.status === 'completed' || statusRes.status === 'error') {
-              if (pollRef.current !== null) {
-                window.clearInterval(pollRef.current);
-                pollRef.current = null;
-              }
-              setPromoteStarting(false);
-              if (statusRes.status === 'completed') {
-                onPromoted?.();
-              } else if (statusRes.error) {
-                setPromoteError(statusRes.error);
-              }
-            }
-          })
-          .catch((err) => {
-            if (pollRef.current !== null) {
-              window.clearInterval(pollRef.current);
-              pollRef.current = null;
-            }
-            setPromoteStarting(false);
-            setPromoteError(
-              err instanceof Error ? err.message : t('Failed to track AD promotion.', 'Falha ao acompanhar a promoção do AD.')
-            );
-          });
-      }, 900);
+      await attachToPromoteJob(started.jobId);
     } catch (err) {
       setPromoteStarting(false);
       setPromoteError(
@@ -664,9 +752,25 @@ export function AdPromotionWizardWindow({
                   type="text"
                   value={rootDomain}
                   onChange={(e) => setRootDomain(e.target.value)}
-                  placeholder="empresa.local"
+                  placeholder="ad.empresa.lan"
                   style={fieldInputStyle}
                 />
+                {normalizedDomain.endsWith('.local') && (
+                  <div
+                    style={{
+                      border: '1px solid #F59E0B',
+                      backgroundColor: '#FFFBEB',
+                      color: '#92400E',
+                      padding: '6px 8px',
+                      fontSize: '11.5px',
+                    }}
+                  >
+                    {t(
+                      'Warning: .local domains conflict with mDNS/Avahi (RFC 6762) on Linux/macOS clients. Prefer .lan, .internal, or a subdomain of your company domain (e.g., ad.company.com).',
+                      'Atenção: domínios .local conflitam com mDNS/Avahi (RFC 6762) em clientes Linux/macOS. Prefira .lan, .internal ou um subdomínio interno da empresa (ex.: ad.empresa.com.br).'
+                    )}
+                  </div>
+                )}
                 {!domainValid && (
                   <span style={{ color: '#B91C1C', fontSize: '11.5px' }}>
                     {t(
@@ -787,6 +891,14 @@ export function AdPromotionWizardWindow({
                     style={fieldInputStyle}
                   />
                 </div>
+                {dsrmPassword.length > 0 && !passwordComplexityOk && (
+                  <div style={{ fontSize: '11.5px', color: '#B91C1C' }}>
+                    {t(
+                      'Password must be at least 8 characters with 3 of 4 classes (uppercase, lowercase, numbers, symbols) and must not contain "administrator" or the NetBIOS name.',
+                      'A senha deve ter ao menos 8 caracteres combinando 3 de 4 tipos (maiúsculas, minúsculas, números, símbolos) e não conter "administrator" nem o NetBIOS.'
+                    )}
+                  </div>
+                )}
                 {!passwordValid && (
                   <span style={{ color: '#6B7280', fontSize: '11.5px' }}>
                     {t(
@@ -944,16 +1056,33 @@ export function AdPromotionWizardWindow({
                 <span>• {t('Database / SYSVOL:', 'Banco de dados / SYSVOL:')} /var/lib/samba/private • /var/lib/samba/sysvol</span>
               </div>
 
-              <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <button
                   type="button"
                   onClick={() => setShowScript((prev) => !prev)}
-                  style={winBtnBase}
+                  style={{ ...winBtnBase, whiteSpace: 'nowrap' }}
                 >
                   {showScript
                     ? t('Hide script', 'Ocultar script')
                     : t('View script', 'Exibir script')}
                 </button>
+                {showScript && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const textToCopy = scriptPreview || provisionScriptPreview;
+                      void navigator.clipboard?.writeText(textToCopy).then(() => {
+                        setScriptCopied(true);
+                        window.setTimeout(() => setScriptCopied(false), 1800);
+                      });
+                    }}
+                    style={{ ...winBtnBase, whiteSpace: 'nowrap' }}
+                  >
+                    {scriptCopied
+                      ? t('Copied!', 'Copiado!')
+                      : t('Copy script', 'Copiar script')}
+                  </button>
+                )}
               </div>
 
               {showScript && (
@@ -967,12 +1096,14 @@ export function AdPromotionWizardWindow({
                     fontSize: '11.5px',
                     lineHeight: '1.45',
                     overflowX: 'auto',
-                    maxHeight: '150px',
+                    maxHeight: '165px',
                     overflowY: 'auto',
                     userSelect: 'text',
                   }}
                 >
-                  {provisionScriptPreview}
+                  {scriptLoading
+                    ? t('Loading exact backend script...', 'Carregando script real do servidor...')
+                    : scriptPreview || provisionScriptPreview}
                 </pre>
               )}
             </>
@@ -1185,8 +1316,13 @@ export function AdPromotionWizardWindow({
                     }}
                   >
                     <div style={{ fontSize: '12px', fontWeight: 700, color: '#111827' }}>
-                      Active Directory Domain Services ({normalizedDomain})
+                      Active Directory Domain Services ({promoteJob?.realm?.toLowerCase() || normalizedDomain})
                     </div>
+                    {promoteJob?.logFile && (
+                      <div style={{ fontSize: '11px', color: '#475569', paddingLeft: '12px', fontFamily: 'monospace' }}>
+                        {t('Log file:', 'Arquivo de log:')} {promoteJob.logFile}
+                      </div>
+                    )}
                     <div style={{ fontSize: '12px', color: '#334155', paddingLeft: '12px' }}>
                       {isCompleted
                         ? t(

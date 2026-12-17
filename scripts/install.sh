@@ -68,6 +68,7 @@ OPT_CHANNEL="stable"
 OPT_VERSION=""
 OPT_BRANCH=""
 OPT_SOURCE_DIR=""
+OPT_FORCE_REMOTE=0
 OPT_DRY_RUN=0
 OPT_RESET_ADMIN_PASSWORD=0
 
@@ -136,6 +137,10 @@ parse_args() {
                 [[ $# -ge 2 ]] || { printf '[ERRO] --source-dir exige um diretório válido.\n' >&2; exit 2; }
                 OPT_SOURCE_DIR="$2"
                 shift 2
+                ;;
+            --remote)
+                OPT_FORCE_REMOTE=1
+                shift
                 ;;
             --dry-run)
                 OPT_DRY_RUN=1
@@ -678,10 +683,11 @@ resolve_and_fetch_payload() {
     fi
 
     local script_path="${BASH_SOURCE[0]:-}"
-    if [[ -z "${OPT_VERSION}" && -z "${OPT_BRANCH}" && -n "${script_path}" && -f "${script_path}" ]]; then
+    if [[ "${OPT_FORCE_REMOTE}" -eq 0 && -z "${OPT_VERSION}" && -z "${OPT_BRANCH}" && -n "${script_path}" && -f "${script_path}" ]]; then
         local parent_dir
         parent_dir="$(cd "$(dirname "${script_path}")/.." && pwd)"
-        if [[ -f "${parent_dir}/VERSION" && -f "${parent_dir}/app/index.html" && -d "${parent_dir}/backend" ]]; then
+        if [[ "${parent_dir}" != "${RELEASES_ROOT}"/* && "${parent_dir}" != "${CURRENT_LINK}" ]] \
+            && [[ -f "${parent_dir}/VERSION" && -f "${parent_dir}/app/index.html" && -d "${parent_dir}/backend" ]]; then
             RESOLVED_SOURCE_DIR="${parent_dir}"
             RELEASE_VERSION="$(tr -d '[:space:]' < "${parent_dir}/VERSION")"
             log "Pacote da release detectado localmente em ${RESOLVED_SOURCE_DIR} (versão: ${RELEASE_VERSION})."

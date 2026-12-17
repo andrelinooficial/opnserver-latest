@@ -21,6 +21,7 @@ from typing import Any
 TimeoutExpired = subprocess.TimeoutExpired
 PIPE = subprocess.PIPE
 STDOUT = subprocess.STDOUT
+DEVNULL = subprocess.DEVNULL
 CompletedProcess = subprocess.CompletedProcess
 
 # Allowlist estrita de binários que o daemon privilegiado está autorizado a executar.
@@ -32,8 +33,10 @@ ALLOWED_BINARIES: frozenset[str] = frozenset(
         "hostname",
         "hostnamectl",
         "systemctl",
+        "timedatectl",
         # Rede / Netplan / Conectividade / TLS / Firewall
         "ip",
+        "ss",
         "netplan",
         "networkctl",
         "ping",
@@ -43,6 +46,8 @@ ALLOWED_BINARIES: frozenset[str] = frozenset(
         "ufw",
         # Gerenciamento de pacotes (Roles)
         "apt-get",
+        "apt-cache",
+        "dpkg",
         "dpkg-query",
         "debconf-set-selections",
         # Samba AD / LDB / DNS
@@ -53,6 +58,7 @@ ALLOWED_BINARIES: frozenset[str] = frozenset(
         "ldbdel",
         "ldbrename",
         "dig",
+        "host",
         "nslookup",
         # File Server SMB / ACL POSIX
         "smbcontrol",

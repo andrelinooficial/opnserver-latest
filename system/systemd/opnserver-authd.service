@@ -15,8 +15,8 @@ ExecStart=/usr/bin/python3 /usr/local/libexec/opnserver-authd.py
 Restart=always
 RestartSec=2
 LimitNOFILE=65536
-MemoryHigh=512M
-MemoryMax=1G
+MemoryHigh=768M
+MemoryMax=1536M
 
 # Hardening compatível com escrita em /etc, Samba AD, Netplan e sessão PTY (open_pty)
 PrivateTmp=yes

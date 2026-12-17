@@ -141,8 +141,21 @@ main() {
     fi
     [[ -f "${installer}" ]] || { err "Instalador base install.sh não encontrado."; exit 1; }
 
+    local extra_args=()
+    local has_source_dir=0
+    local a
+    for a in "$@"; do
+        if [[ "${a}" == "--source-dir" ]]; then
+            has_source_dir=1
+            break
+        fi
+    done
+    if [[ "${has_source_dir}" -eq 0 ]]; then
+        extra_args+=(--remote)
+    fi
+
     log "Aplicando nova release de forma atômica via ${installer}..."
-    if bash "${installer}" "$@" 2>&1 | tee -a "${LOG_FILE}"; then
+    if bash "${installer}" "${extra_args[@]}" "$@" 2>&1 | tee -a "${LOG_FILE}"; then
         local new_ver="desconhecida"
         [[ -f "${CURRENT_LINK}/VERSION" ]] && new_ver="$(tr -d '[:space:]' < "${CURRENT_LINK}/VERSION")"
         echo ""
