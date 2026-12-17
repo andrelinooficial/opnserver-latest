@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
   Divider,
+  Input,
   Menu,
   MenuItem,
   MenuList,
@@ -16,6 +17,7 @@ import {
   ChevronDown16Regular,
   ChevronRight16Regular,
   Delete20Regular,
+  Dismiss16Regular,
   PanelLeft20Regular,
 } from '@fluentui/react-icons';
 import { useI18n } from '../../i18n/I18nContext';
@@ -306,44 +308,91 @@ const useStyles = makeStyles({
   modalOverlay: {
     position: 'fixed',
     inset: 0,
-    backgroundColor: 'rgba(15, 23, 42, 0.35)',
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    zIndex: 4000,
+    backgroundColor: 'transparent',
+    pointerEvents: 'none',
+    zIndex: 4200,
   },
   modalBox: {
-    width: '420px',
-    maxWidth: '92vw',
-    backgroundColor: '#FFFFFF',
-    border: '1px solid #8A8A8A',
-    boxShadow: '0 10px 28px rgba(0, 0, 0, 0.28)',
+    position: 'fixed',
+    pointerEvents: 'auto',
+    width: 'min(386px, calc(100vw - 24px))',
+    backgroundColor: '#f0f0f0',
+    border: '1px solid #8f8f8f',
+    borderRadius: 0,
+    boxShadow: '0 10px 28px rgba(0, 0, 0, 0.25)',
     display: 'flex',
     flexDirection: 'column',
-  },
-  modalTitle: {
-    padding: '8px 12px',
-    backgroundColor: '#F3F4F6',
-    borderBottom: '1px solid #D1D5DB',
-    fontSize: '12.5px',
-    fontWeight: 600,
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    fontSize: '12px',
     color: '#111827',
   },
+  modalTitle: {
+    height: '30px',
+    padding: '0 4px 0 10px',
+    backgroundColor: '#f5f5f5',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '8px',
+    fontSize: '12px',
+    fontWeight: 400,
+    color: '#374151',
+    cursor: 'move',
+    userSelect: 'none',
+  },
   modalContent: {
-    padding: '14px 16px',
+    margin: '0 10px',
+    padding: '12px',
+    backgroundColor: '#ffffff',
+    border: '1px solid #d9d9d9',
     display: 'flex',
     flexDirection: 'column',
-    gap: '10px',
+    gap: '8px',
     fontSize: '12px',
     color: '#111827',
   },
   modalFooter: {
-    padding: '8px 12px',
-    backgroundColor: '#F3F4F6',
-    borderTop: '1px solid #D1D5DB',
+    padding: '10px',
+    backgroundColor: '#f0f0f0',
     display: 'flex',
     justifyContent: 'flex-end',
     gap: '8px',
+  },
+  winBtn: {
+    minWidth: '74px',
+    height: '24px',
+    padding: '0 12px',
+    fontSize: '12px',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    border: '1px solid #adadad',
+    borderRadius: '2px',
+    backgroundColor: '#e1e1e1',
+    color: '#111827',
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+    ':hover:not(:disabled)': {
+      backgroundColor: '#e5f1fb',
+      border: '1px solid #0078d7',
+    },
+    ':disabled': {
+      color: '#6b7280',
+      cursor: 'default',
+    },
+  },
+  subInput: {
+    width: '100%',
+    height: '24px',
+    padding: '2px 6px',
+    fontSize: '12px',
+    border: '1px solid #7a7a7a',
+    borderRadius: 0,
+    backgroundColor: '#ffffff',
+    color: '#111827',
+    boxSizing: 'border-box',
+    ':disabled': {
+      backgroundColor: '#e5e7eb',
+      color: '#4b5563',
+    },
   },
 });
 
@@ -418,6 +467,20 @@ function GpmPolicyIcon({ disabled }: { disabled?: boolean }) {
   );
 }
 
+function getParentDn(dn: string): string {
+  // Divide no primeiro vírgula não-escapada para obter o DN pai no Active Directory
+  for (let i = 0; i < dn.length; i += 1) {
+    if (dn[i] === '\\') {
+      i += 1;
+      continue;
+    }
+    if (dn[i] === ',') {
+      return dn.slice(i + 1).trim();
+    }
+  }
+  return '';
+}
+
 function formatAdTimestamp(raw: string): string {
   if (!raw || raw.length < 14) return raw || '—';
   // Formato GeneralizedTime LDAP: 20261217150000.0Z
@@ -454,10 +517,23 @@ export function GroupPolicyView() {
   const [gpoDetails, setGpoDetails] = useState<GpoDetailsResponse | null>(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
 
-  // Modais CRUD (Fase 2)
+  // Modais CRUD (Fase 2) — janelas flutuantes arrastáveis sem escurecimento de fundo
   const [createOpen, setCreateOpen] = useState(false);
+  const [createLinkTarget, setCreateLinkTarget] = useState<GpoContainer | null>(null);
   const [newGpoName, setNewGpoName] = useState('');
   const [createSubmitting, setCreateSubmitting] = useState(false);
+  const [dialogPos, setDialogPos] = useState({ x: 260, y: 180 });
+  const [dialogDrag, setDialogDrag] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  // Menu de contexto estilo Windows Server GPMC
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    target:
+    | { type: 'container'; container: GpoContainer }
+    | { type: 'gpos-folder' }
+    | { type: 'gpo'; guid: string; linkedContainer?: GpoContainer; link?: GpoContainerLink };
+  } | null>(null);
 
   const [deleteTarget, setDeleteTarget] = useState<GpoSummary | null>(null);
   const [deleteSubmitting, setDeleteSubmitting] = useState(false);
@@ -541,6 +617,45 @@ export function GroupPolicyView() {
   }, [selectedGpoGuid, loadSelectedGpoDetails]);
 
   useEffect(() => {
+    if (createOpen || linkModalOpen || deleteTarget) {
+      setDialogPos({
+        x: Math.max(12, Math.round((window.innerWidth - 386) / 2)),
+        y: Math.max(36, Math.round((window.innerHeight - 210) / 2)),
+      });
+    }
+  }, [createOpen, linkModalOpen, deleteTarget]);
+
+  useEffect(() => {
+    if (!dialogDrag) return;
+    const onMove = (e: PointerEvent) => {
+      const nx = Math.max(8, Math.min(window.innerWidth - 200, dialogDrag.origX + (e.clientX - dialogDrag.startX)));
+      const ny = Math.max(8, Math.min(window.innerHeight - 80, dialogDrag.origY + (e.clientY - dialogDrag.startY)));
+      setDialogPos({ x: nx, y: ny });
+    };
+    const onUp = () => setDialogDrag(null);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [dialogDrag]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setContextMenu(null);
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [contextMenu]);
+
+  useEffect(() => {
     if (!resizing) return;
     const onMove = (event: PointerEvent) => {
       const next = Math.min(440, Math.max(190, resizing.startWidth + (event.clientX - resizing.startX)));
@@ -561,9 +676,40 @@ export function GroupPolicyView() {
   );
 
   const ouContainers = useMemo<GpoContainer[]>(
-    () => (overview?.containers.filter((c) => c.kind === 'ou') ?? []).sort((a, b) => a.name.localeCompare(b.name)),
+    () => (overview?.containers.filter((c) => c.kind === 'ou') ?? []),
     [overview]
   );
+
+  // Mapa de filhos por parentDn (em minúsculo) para renderizar a árvore hierárquica idêntica ao ADUC
+  const childOusByParentDn = useMemo(() => {
+    const map = new Map<string, GpoContainer[]>();
+    const sortOus = (list: GpoContainer[]) =>
+      list.sort((a, b) => {
+        const aDc = a.name.toLowerCase() === 'domain controllers';
+        const bDc = b.name.toLowerCase() === 'domain controllers';
+        if (aDc !== bDc) return aDc ? -1 : 1;
+        return a.name.localeCompare(b.name);
+      });
+
+    for (const ou of ouContainers) {
+      const parentKey = getParentDn(ou.dn).toLowerCase();
+      const bucket = map.get(parentKey) ?? [];
+      bucket.push(ou);
+      map.set(parentKey, bucket);
+    }
+    for (const bucket of map.values()) {
+      sortOus(bucket);
+    }
+    return map;
+  }, [ouContainers]);
+
+  const containerByDnLower = useMemo(() => {
+    const map = new Map<string, GpoContainer>();
+    for (const c of overview?.containers ?? []) {
+      map.set(c.dn.toLowerCase(), c);
+    }
+    return map;
+  }, [overview]);
 
   const selectedContainer = useMemo<GpoContainer | null>(() => {
     if (selectedNode.kind !== 'container' || !overview) return null;
@@ -602,12 +748,35 @@ export function GroupPolicyView() {
     setSuccessMsg(null);
     try {
       const res = await createGpo(trimmed);
+      const createdGuid = res.gpo?.guid;
+      const targetCont = createLinkTarget;
+      if (createdGuid && targetCont) {
+        await setGpoLink({
+          guid: createdGuid,
+          containerDn: targetCont.dn,
+          enabled: true,
+          enforced: false,
+        });
+      }
       setCreateOpen(false);
+      setCreateLinkTarget(null);
       setNewGpoName('');
       await loadOverview();
-      setSuccessMsg(t(`GPO "${trimmed}" created successfully.`, `GPO "${trimmed}" criada com sucesso.`));
-      if (res.gpo?.guid) {
-        selectNode({ kind: 'gpo', guid: res.gpo.guid });
+      if (targetCont) {
+        if (targetCont.kind === 'ou') {
+          setExpandedOus((prev) => ({ ...prev, [targetCont.dn]: true }));
+        }
+        setSuccessMsg(
+          t(
+            `GPO "${trimmed}" created and linked to "${targetCont.kind === 'domain' ? domainName : targetCont.name}".`,
+            `GPO "${trimmed}" criada e vinculada em "${targetCont.kind === 'domain' ? domainName : targetCont.name}".`
+          )
+        );
+      } else {
+        setSuccessMsg(t(`GPO "${trimmed}" created successfully.`, `GPO "${trimmed}" criada com sucesso.`));
+      }
+      if (createdGuid) {
+        selectNode({ kind: 'gpo', guid: createdGuid });
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : t('Failed to create GPO.', 'Falha ao criar GPO.'));
@@ -683,15 +852,20 @@ export function GroupPolicyView() {
     }
   }
 
-  async function handleToggleLinkFlag(lk: GpoContainerLink, field: 'enabled' | 'enforced') {
-    if (!selectedContainer || linkBusy) return;
+  async function handleToggleLinkFlag(
+    lk: GpoContainerLink,
+    field: 'enabled' | 'enforced',
+    overrideContainer?: GpoContainer
+  ) {
+    const cont = overrideContainer ?? selectedContainer;
+    if (!cont || linkBusy) return;
     setLinkBusy(true);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
       await setGpoLink({
         guid: lk.guid,
-        containerDn: selectedContainer.dn,
+        containerDn: cont.dn,
         enabled: field === 'enabled' ? !lk.enabled : lk.enabled,
         enforced: field === 'enforced' ? !lk.enforced : lk.enforced,
       });
@@ -703,13 +877,14 @@ export function GroupPolicyView() {
     }
   }
 
-  async function handleUnlinkGpo(lk: GpoContainerLink) {
-    if (!selectedContainer || linkBusy) return;
+  async function handleUnlinkGpo(lk: GpoContainerLink, overrideContainer?: GpoContainer) {
+    const cont = overrideContainer ?? selectedContainer;
+    if (!cont || linkBusy) return;
     setLinkBusy(true);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      await deleteGpoLink({ guid: lk.guid, containerDn: selectedContainer.dn });
+      await deleteGpoLink({ guid: lk.guid, containerDn: cont.dn });
       await loadOverview();
       setSuccessMsg(t(`Unlinked "${lk.displayName}".`, `Vínculo de "${lk.displayName}" removido.`));
     } catch (err) {
@@ -738,20 +913,16 @@ export function GroupPolicyView() {
     }
   }
 
-  async function handleToggleBlockInheritance() {
-    if (!selectedContainer || selectedContainer.kind !== 'ou' || linkBusy) return;
+  async function handleToggleBlockInheritance(overrideContainer?: GpoContainer) {
+    const cont = overrideContainer ?? selectedContainer;
+    if (!cont || cont.kind !== 'ou' || linkBusy) return;
     setLinkBusy(true);
     setErrorMsg(null);
     setSuccessMsg(null);
     try {
-      const next = !selectedContainer.blockInheritance;
-      await setOuBlockInheritance(selectedContainer.dn, next);
+      const next = !cont.blockInheritance;
+      await setOuBlockInheritance(cont.dn, next);
       await loadOverview();
-      setSuccessMsg(
-        next
-          ? t('Block Inheritance enabled on this OU.', 'Bloqueio de Herança ativado nesta OU.')
-          : t('Block Inheritance disabled on this OU.', 'Bloqueio de Herança desativado nesta OU.')
-      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : t('Failed to update Block Inheritance.', 'Falha ao alterar bloqueio de herança.'));
     } finally {
@@ -813,38 +984,43 @@ export function GroupPolicyView() {
     }
   };
 
-  // Lista efetiva de herança para o contêiner selecionado (OU herda do Domínio se não bloquear herança)
+  // Lista efetiva de herança caminhando toda a cadeia de ancestrais (OU -> OU Pai -> ... -> Domínio)
   const effectiveInheritance = useMemo(() => {
     if (!selectedContainer) return [];
     const list: Array<{ order: number; name: string; location: string; enforced: boolean; enabled: boolean; guid: string }> = [];
     let ord = 1;
-    for (const lk of selectedContainer.links) {
-      if (!lk.enabled) continue;
-      list.push({
-        order: ord++,
-        name: lk.displayName,
-        location: selectedContainer.kind === 'domain' ? domainName : selectedContainer.name,
-        enforced: lk.enforced,
-        enabled: lk.enabled,
-        guid: lk.guid,
-      });
-    }
-    if (selectedContainer.kind === 'ou' && domainContainer) {
-      for (const dlk of domainContainer.links) {
-        if (!dlk.enabled) continue;
-        if (selectedContainer.blockInheritance && !dlk.enforced) continue;
+    let blockedAbove = false;
+    let current: GpoContainer | undefined = selectedContainer;
+    const visited = new Set<string>();
+
+    while (current) {
+      const key = current.dn.toLowerCase();
+      if (visited.has(key)) break;
+      visited.add(key);
+
+      const locLabel = current.kind === 'domain' ? domainName : current.name;
+      for (const lk of current.links) {
+        if (!lk.enabled) continue;
+        if (blockedAbove && !lk.enforced) continue;
         list.push({
           order: ord++,
-          name: dlk.displayName,
-          location: domainName,
-          enforced: dlk.enforced,
-          enabled: dlk.enabled,
-          guid: dlk.guid,
+          name: lk.displayName,
+          location: locLabel,
+          enforced: lk.enforced,
+          enabled: lk.enabled,
+          guid: lk.guid,
         });
       }
+
+      if (current.blockInheritance) {
+        blockedAbove = true;
+      }
+      if (current.kind === 'domain') break;
+      const parentDn = getParentDn(current.dn).toLowerCase();
+      current = containerByDnLower.get(parentDn);
     }
     return list;
-  }, [selectedContainer, domainContainer, domainName]);
+  }, [selectedContainer, containerByDnLower, domainName]);
 
   const gpoActiveSummary = useMemo(() => {
     if (!gpoDetails) return [];
@@ -982,7 +1158,7 @@ export function GroupPolicyView() {
           aria-label={t('Back', 'Voltar')}
           onClick={() => selectNode({ kind: 'gpos-folder' })}
         />
-        <Divider vertical style={{ height: '18px', margin: '0 3px' }} />
+        <Divider vertical style={{ flexGrow: 0, height: '18px', margin: '0 3px' }} />
         <Button
           size="small"
           appearance="subtle"
@@ -1004,7 +1180,7 @@ export function GroupPolicyView() {
             if (selectedGpoGuid) void loadSelectedGpoDetails(selectedGpoGuid);
           }}
         />
-        <Divider vertical style={{ height: '18px', margin: '0 3px' }} />
+        <Divider vertical style={{ flexGrow: 0, height: '18px', margin: '0 3px' }} />
         <Button
           size="small"
           appearance="subtle"
@@ -1088,15 +1264,23 @@ export function GroupPolicyView() {
                       {/* Domínio Raiz */}
                       <button
                         type="button"
-                        className={`${styles.treeRow} ${
-                          selectedNode.kind === 'container' && selectedNode.dn === domainContainer.dn
-                            ? styles.treeRowActive
-                            : ''
-                        }`}
+                        className={`${styles.treeRow} ${selectedNode.kind === 'container' && selectedNode.dn === domainContainer.dn
+                          ? styles.treeRowActive
+                          : ''
+                          }`}
                         style={{ paddingLeft: '42px' }}
                         onClick={() => {
                           setDomainExpanded((prev) => !prev);
                           selectNode({ kind: 'container', dn: domainContainer.dn });
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          selectNode({ kind: 'container', dn: domainContainer.dn });
+                          setContextMenu({
+                            x: Math.min(e.clientX, window.innerWidth - 290),
+                            y: Math.min(e.clientY, window.innerHeight - 210),
+                            target: { type: 'container', container: domainContainer },
+                          });
                         }}
                       >
                         <span className={styles.treeChevron}>
@@ -1113,11 +1297,19 @@ export function GroupPolicyView() {
                             <button
                               key={`dom-link-${lk.guid}`}
                               type="button"
-                              className={`${styles.treeRow} ${
-                                selectedNode.kind === 'gpo' && selectedNode.guid === lk.guid ? styles.treeRowActive : ''
-                              }`}
+                              className={`${styles.treeRow} ${selectedNode.kind === 'gpo' && selectedNode.guid === lk.guid ? styles.treeRowActive : ''
+                                }`}
                               style={{ paddingLeft: '62px' }}
                               onClick={() => selectNode({ kind: 'gpo', guid: lk.guid })}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                selectNode({ kind: 'gpo', guid: lk.guid });
+                                setContextMenu({
+                                  x: Math.min(e.clientX, window.innerWidth - 270),
+                                  y: Math.min(e.clientY, window.innerHeight - 220),
+                                  target: { type: 'gpo', guid: lk.guid, linkedContainer: domainContainer, link: lk },
+                                });
+                              }}
                             >
                               <span className={styles.treeChevron} />
                               <GpmPolicyIcon disabled={!lk.enabled || lk.gpoStatus === 'disabled'} />
@@ -1125,64 +1317,101 @@ export function GroupPolicyView() {
                             </button>
                           ))}
 
-                          {/* OUs reais do Active Directory */}
-                          {ouContainers.map((ou) => {
-                            const isExp = Boolean(expandedOus[ou.dn]);
-                            return (
-                              <div key={ou.dn}>
-                                <button
-                                  type="button"
-                                  className={`${styles.treeRow} ${
-                                    selectedNode.kind === 'container' && selectedNode.dn === ou.dn
+                          {/* OUs reais do Active Directory em hierarquia recursiva (idêntica ao ADUC) */}
+                          {(() => {
+                            const renderOuBranch = (ou: GpoContainer, depth: number) => {
+                              const childOus = childOusByParentDn.get(ou.dn.toLowerCase()) ?? [];
+                              const hasChildren = ou.links.length > 0 || childOus.length > 0;
+                              const isExp = Boolean(expandedOus[ou.dn]);
+                              const padLeft = 58 + depth * 16;
+                              return (
+                                <div key={ou.dn}>
+                                  <button
+                                    type="button"
+                                    className={`${styles.treeRow} ${selectedNode.kind === 'container' && selectedNode.dn === ou.dn
                                       ? styles.treeRowActive
                                       : ''
-                                  }`}
-                                  style={{ paddingLeft: '58px' }}
-                                  onClick={() => {
-                                    setExpandedOus((prev) => ({ ...prev, [ou.dn]: !prev[ou.dn] }));
-                                    selectNode({ kind: 'container', dn: ou.dn });
-                                  }}
-                                >
-                                  <span className={styles.treeChevron}>
-                                    {ou.links.length > 0 ? (
-                                      isExp ? <ChevronDown16Regular /> : <ChevronRight16Regular />
-                                    ) : null}
-                                  </span>
-                                  <GpmFolderIcon badge={ou.blockInheritance ? 'blocked' : 'ou'} />
-                                  <span>{ou.name}</span>
-                                </button>
-                                {isExp &&
-                                  ou.links.map((lk) => (
-                                    <button
-                                      key={`ou-link-${ou.dn}-${lk.guid}`}
-                                      type="button"
-                                      className={`${styles.treeRow} ${
-                                        selectedNode.kind === 'gpo' && selectedNode.guid === lk.guid
-                                          ? styles.treeRowActive
-                                          : ''
                                       }`}
-                                      style={{ paddingLeft: '78px' }}
-                                      onClick={() => selectNode({ kind: 'gpo', guid: lk.guid })}
-                                    >
-                                      <span className={styles.treeChevron} />
-                                      <GpmPolicyIcon disabled={!lk.enabled || lk.gpoStatus === 'disabled'} />
-                                      <span>{lk.displayName}</span>
-                                    </button>
-                                  ))}
-                              </div>
-                            );
-                          })}
+                                    style={{ paddingLeft: `${padLeft}px` }}
+                                    onClick={() => {
+                                      if (hasChildren) {
+                                        setExpandedOus((prev) => ({ ...prev, [ou.dn]: !prev[ou.dn] }));
+                                      }
+                                      selectNode({ kind: 'container', dn: ou.dn });
+                                    }}
+                                    onContextMenu={(e) => {
+                                      e.preventDefault();
+                                      selectNode({ kind: 'container', dn: ou.dn });
+                                      setContextMenu({
+                                        x: Math.min(e.clientX, window.innerWidth - 290),
+                                        y: Math.min(e.clientY, window.innerHeight - 210),
+                                        target: { type: 'container', container: ou },
+                                      });
+                                    }}
+                                  >
+                                    <span className={styles.treeChevron}>
+                                      {hasChildren ? (
+                                        isExp ? <ChevronDown16Regular /> : <ChevronRight16Regular />
+                                      ) : null}
+                                    </span>
+                                    <GpmFolderIcon badge={ou.blockInheritance ? 'blocked' : 'ou'} />
+                                    <span>{ou.name}</span>
+                                  </button>
+                                  {isExp && (
+                                    <>
+                                      {ou.links.map((lk) => (
+                                        <button
+                                          key={`ou-link-${ou.dn}-${lk.guid}`}
+                                          type="button"
+                                          className={`${styles.treeRow} ${selectedNode.kind === 'gpo' && selectedNode.guid === lk.guid
+                                            ? styles.treeRowActive
+                                            : ''
+                                            }`}
+                                          style={{ paddingLeft: `${padLeft + 20}px` }}
+                                          onClick={() => selectNode({ kind: 'gpo', guid: lk.guid })}
+                                          onContextMenu={(e) => {
+                                            e.preventDefault();
+                                            selectNode({ kind: 'gpo', guid: lk.guid });
+                                            setContextMenu({
+                                              x: Math.min(e.clientX, window.innerWidth - 270),
+                                              y: Math.min(e.clientY, window.innerHeight - 220),
+                                              target: { type: 'gpo', guid: lk.guid, linkedContainer: ou, link: lk },
+                                            });
+                                          }}
+                                        >
+                                          <span className={styles.treeChevron} />
+                                          <GpmPolicyIcon disabled={!lk.enabled || lk.gpoStatus === 'disabled'} />
+                                          <span>{lk.displayName}</span>
+                                        </button>
+                                      ))}
+                                      {childOus.map((child) => renderOuBranch(child, depth + 1))}
+                                    </>
+                                  )}
+                                </div>
+                              );
+                            };
+                            const topLevelOus = childOusByParentDn.get(domainContainer.dn.toLowerCase()) ?? [];
+                            return topLevelOus.map((ou) => renderOuBranch(ou, 0));
+                          })()}
 
                           {/* Pasta Objetos de Política de Grupo */}
                           <button
                             type="button"
-                            className={`${styles.treeRow} ${
-                              selectedNode.kind === 'gpos-folder' ? styles.treeRowActive : ''
-                            }`}
+                            className={`${styles.treeRow} ${selectedNode.kind === 'gpos-folder' ? styles.treeRowActive : ''
+                              }`}
                             style={{ paddingLeft: '58px' }}
                             onClick={() => {
                               setGposExpanded((prev) => !prev);
                               selectNode({ kind: 'gpos-folder' });
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              selectNode({ kind: 'gpos-folder' });
+                              setContextMenu({
+                                x: Math.min(e.clientX, window.innerWidth - 270),
+                                y: Math.min(e.clientY, window.innerHeight - 140),
+                                target: { type: 'gpos-folder' },
+                              });
                             }}
                           >
                             <span className={styles.treeChevron}>
@@ -1197,13 +1426,21 @@ export function GroupPolicyView() {
                               <button
                                 key={`gpo-item-${gpo.guid}`}
                                 type="button"
-                                className={`${styles.treeRow} ${
-                                  selectedNode.kind === 'gpo' && selectedNode.guid === gpo.guid
-                                    ? styles.treeRowActive
-                                    : ''
-                                }`}
+                                className={`${styles.treeRow} ${selectedNode.kind === 'gpo' && selectedNode.guid === gpo.guid
+                                  ? styles.treeRowActive
+                                  : ''
+                                  }`}
                                 style={{ paddingLeft: '78px' }}
                                 onClick={() => selectNode({ kind: 'gpo', guid: gpo.guid })}
+                                onContextMenu={(e) => {
+                                  e.preventDefault();
+                                  selectNode({ kind: 'gpo', guid: gpo.guid });
+                                  setContextMenu({
+                                    x: Math.min(e.clientX, window.innerWidth - 270),
+                                    y: Math.min(e.clientY, window.innerHeight - 180),
+                                    target: { type: 'gpo', guid: gpo.guid },
+                                  });
+                                }}
                               >
                                 <span className={styles.treeChevron} />
                                 <GpmPolicyIcon disabled={gpo.status === 'disabled'} />
@@ -1238,7 +1475,7 @@ export function GroupPolicyView() {
               {selectedNode.kind === 'gpo' && selectedGpo && (
                 <button
                   type="button"
-                  style={{ ...winBtnStyle, borderColor: '#0078D4', fontWeight: 600 }}
+                  className={styles.winBtn}
                   disabled={!gpoDetails || detailsLoading}
                   onClick={() => setEditorOpen(true)}
                 >
@@ -1248,54 +1485,15 @@ export function GroupPolicyView() {
               {selectedNode.kind === 'gpos-folder' && (
                 <button
                   type="button"
-                  style={winBtnStyle}
+                  className={styles.winBtn}
                   onClick={() => {
+                    setCreateLinkTarget(null);
                     setNewGpoName('');
                     setCreateOpen(true);
                   }}
                 >
                   {t('New GPO...', 'Nova GPO...')}
                 </button>
-              )}
-              {selectedContainer && (
-                <>
-                  <button
-                    type="button"
-                    style={winBtnStyle}
-                    disabled={linkBusy || availableGposToLink.length === 0}
-                    onClick={() => {
-                      if (availableGposToLink.length > 0) {
-                        setLinkSelectedGuid(availableGposToLink[0].guid);
-                        setLinkEnforced(false);
-                        setLinkModalOpen(true);
-                      }
-                    }}
-                  >
-                    {t('Link GPO...', 'Vincular GPO...')}
-                  </button>
-                  {selectedContainer.kind === 'ou' && (
-                    <label
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '5px',
-                        fontSize: '12px',
-                        fontWeight: 400,
-                        color: '#1F2937',
-                        cursor: 'pointer',
-                        userSelect: 'none',
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={selectedContainer.blockInheritance}
-                        disabled={linkBusy}
-                        onChange={() => void handleToggleBlockInheritance()}
-                      />
-                      <span>{t('Block Inheritance', 'Bloquear Herança')}</span>
-                    </label>
-                  )}
-                </>
               )}
             </div>
           </div>
@@ -1411,12 +1609,12 @@ export function GroupPolicyView() {
                 <table className={styles.mmcTable}>
                   <thead>
                     <tr>
-                      <th className={styles.mmcTh} style={{ width: '9%' }}>{t('Order', 'Ordem')}</th>
-                      <th className={styles.mmcTh} style={{ width: '33%' }}>{t('Group Policy Object', 'Objeto de Política de Grupo')}</th>
-                      <th className={styles.mmcTh} style={{ width: '11%' }}>{t('Enforced', 'Imposto')}</th>
-                      <th className={styles.mmcTh} style={{ width: '13%' }}>{t('Link Enabled', 'Vínculo Ativo')}</th>
-                      <th className={styles.mmcTh} style={{ width: '15%' }}>{t('GPO Status', 'Status')}</th>
-                      <th className={styles.mmcTh} style={{ width: '19%' }}>{t('Actions', 'Ações')}</th>
+                      <th className={styles.mmcTh} style={{ width: '7%' }}>{t('Order', 'Ordem')}</th>
+                      <th className={styles.mmcTh} style={{ width: '31%' }}>{t('Group Policy Object', 'Objeto de Política de Grupo')}</th>
+                      <th className={styles.mmcTh} style={{ width: '10%' }}>{t('Enforced', 'Imposto')}</th>
+                      <th className={styles.mmcTh} style={{ width: '12%' }}>{t('Link Enabled', 'Vínculo Ativo')}</th>
+                      <th className={styles.mmcTh} style={{ width: '14%' }}>{t('GPO Status', 'Status')}</th>
+                      <th className={styles.mmcTh} style={{ width: '26%' }}>{t('Actions', 'Ações')}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1764,31 +1962,76 @@ export function GroupPolicyView() {
         </span>
       </div>
 
-      {/* Modal Criar Nova GPO */}
+      {/* Janela Criar Nova GPO (padrão oficial OPNServer: arrastável, sem backdrop escuro, tokens #f0f0f0/#f5f5f5/winBtn) */}
       {createOpen && (
         <div className={styles.modalOverlay}>
-          <div className={styles.modalBox} role="dialog" aria-label={t('New GPO', 'Nova GPO')}>
-            <div className={styles.modalTitle}>{t('New Group Policy Object', 'Novo Objeto de Política de Grupo')}</div>
-            <div className={styles.modalContent}>
-              <label htmlFor="opn-new-gpo-name">{t('Name:', 'Nome:')}</label>
-              <input
-                id="opn-new-gpo-name"
-                type="text"
-                autoFocus
-                maxLength={120}
-                placeholder={t('e.g. GPO - Workstation Restrictions', 'Ex.: GPO - Restricoes de Estacao')}
-                value={newGpoName}
-                onChange={(e) => setNewGpoName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') void handleCreateGpo();
+          <div
+            role="dialog"
+            aria-label={t('New GPO', 'Novo GPO')}
+            className={styles.modalBox}
+            style={{ left: `${dialogPos.x}px`, top: `${dialogPos.y}px` }}
+          >
+            <div
+              data-mmc-titlebar="true"
+              className={styles.modalTitle}
+              onPointerDown={(e) => {
+                if ((e.target as HTMLElement).closest('button')) return;
+                e.preventDefault();
+                setDialogDrag({ startX: e.clientX, startY: e.clientY, origX: dialogPos.x, origY: dialogPos.y });
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <GpmPolicyIcon />
+                <span>{t('New GPO', 'Novo GPO')}</span>
+              </span>
+              <Button
+                appearance="subtle"
+                size="small"
+                icon={<Dismiss16Regular />}
+                aria-label={t('Close', 'Fechar')}
+                disabled={createSubmitting}
+                onClick={() => {
+                  setCreateOpen(false);
+                  setCreateLinkTarget(null);
                 }}
-                style={winInputStyle}
               />
+            </div>
+            <div className={styles.modalContent}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                <label htmlFor="opn-new-gpo-name">{t('Name:', 'Nome:')}</label>
+                <Input
+                  id="opn-new-gpo-name"
+                  size="small"
+                  autoFocus
+                  spellCheck={false}
+                  maxLength={120}
+                  value={newGpoName}
+                  onChange={(_, data) => setNewGpoName(data.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void handleCreateGpo();
+                    if (e.key === 'Escape') {
+                      setCreateOpen(false);
+                      setCreateLinkTarget(null);
+                    }
+                  }}
+                />
+              </div>
+              {createLinkTarget && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <span>{t('Link location:', 'Vincular em:')}</span>
+                  <Input
+                    size="small"
+                    disabled
+                    spellCheck={false}
+                    value={createLinkTarget.kind === 'domain' ? domainName : createLinkTarget.name}
+                  />
+                </div>
+              )}
             </div>
             <div className={styles.modalFooter}>
               <button
                 type="button"
-                style={winBtnStyle}
+                className={styles.winBtn}
                 disabled={!newGpoName.trim() || createSubmitting}
                 onClick={() => void handleCreateGpo()}
               >
@@ -1796,9 +2039,12 @@ export function GroupPolicyView() {
               </button>
               <button
                 type="button"
-                style={winBtnStyle}
+                className={styles.winBtn}
                 disabled={createSubmitting}
-                onClick={() => setCreateOpen(false)}
+                onClick={() => {
+                  setCreateOpen(false);
+                  setCreateLinkTarget(null);
+                }}
               >
                 {t('Cancel', 'Cancelar')}
               </button>
@@ -1807,12 +2053,279 @@ export function GroupPolicyView() {
         </div>
       )}
 
-      {/* Modal Vincular GPO Existente (Fase 3) */}
+      {/* Menu de Contexto estilo Windows Server GPMC */}
+      {contextMenu && (
+        <div
+          role="menu"
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            left: `${contextMenu.x}px`,
+            top: `${contextMenu.y}px`,
+            minWidth: '250px',
+            backgroundColor: '#FFFFFF',
+            border: '1px solid #9CA3AF',
+            boxShadow: '2px 4px 12px rgba(0, 0, 0, 0.22)',
+            padding: '3px 0',
+            zIndex: 4500,
+            fontSize: '12px',
+            color: '#111827',
+          }}
+        >
+          {contextMenu.target.type === 'container' && (() => {
+            const cont = contextMenu.target.container;
+            const linkedSet = new Set(cont.links.map((l) => l.guid));
+            const avail = (overview?.gpos ?? []).filter((g) => !linkedSet.has(g.guid));
+            const itemStyle: React.CSSProperties = {
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              width: '100%',
+              padding: '5px 14px',
+              border: 'none',
+              backgroundColor: 'transparent',
+              textAlign: 'left',
+              cursor: 'pointer',
+              fontSize: '12px',
+              color: '#111827',
+            };
+            return (
+              <>
+                <button
+                  type="button"
+                  style={itemStyle}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#E5F3FF'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                  onClick={() => {
+                    setContextMenu(null);
+                    setCreateLinkTarget(cont);
+                    setNewGpoName('');
+                    setCreateOpen(true);
+                  }}
+                >
+                  <span>{t('Create a GPO in this domain, and Link it here...', 'Criar uma GPO neste domínio e vincular aqui...')}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={avail.length === 0}
+                  style={{ ...itemStyle, color: avail.length === 0 ? '#9CA3AF' : '#111827', cursor: avail.length === 0 ? 'default' : 'pointer' }}
+                  onMouseEnter={(e) => { if (avail.length > 0) e.currentTarget.style.backgroundColor = '#E5F3FF'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                  onClick={() => {
+                    setContextMenu(null);
+                    if (avail.length > 0) {
+                      setLinkSelectedGuid(avail[0].guid);
+                      setLinkEnforced(false);
+                      setLinkModalOpen(true);
+                    }
+                  }}
+                >
+                  <span>{t('Link an Existing GPO...', 'Vincular com GPO Existente...')}</span>
+                </button>
+                {cont.kind === 'ou' && (
+                  <>
+                    <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 6px' }} />
+                    <button
+                      type="button"
+                      style={itemStyle}
+                      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#E5F3FF'; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                      onClick={() => {
+                        setContextMenu(null);
+                        void handleToggleBlockInheritance(cont);
+                      }}
+                    >
+                      <span>{t('Block Inheritance', 'Bloquear Herança')}</span>
+                      {cont.blockInheritance && <span style={{ fontWeight: 700, color: '#2563EB' }}>✓</span>}
+                    </button>
+                  </>
+                )}
+                <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 6px' }} />
+                <button
+                  type="button"
+                  style={itemStyle}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#E5F3FF'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                  onClick={() => {
+                    setContextMenu(null);
+                    void loadOverview();
+                  }}
+                >
+                  <span>{t('Refresh', 'Atualizar')}</span>
+                </button>
+              </>
+            );
+          })()}
+
+          {contextMenu.target.type === 'gpos-folder' && (
+            <>
+              <button
+                type="button"
+                style={{
+                  display: 'block',
+                  width: '100%',
+                  padding: '5px 14px',
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  fontSize: '12px',
+                  color: '#111827',
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#E5F3FF'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                onClick={() => {
+                  setContextMenu(null);
+                  setCreateLinkTarget(null);
+                  setNewGpoName('');
+                  setCreateOpen(true);
+                }}
+              >
+                {t('New Group Policy Object...', 'Novo Objeto de Política de Grupo...')}
+              </button>
+              <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 6px' }} />
+              <button
+                type="button"
+                style={{
+                  display: 'block',
+                  width: '100%',
+                  padding: '5px 14px',
+                  border: 'none',
+                  backgroundColor: 'transparent',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  fontSize: '12px',
+                  color: '#111827',
+                }}
+                onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#E5F3FF'; }}
+                onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                onClick={() => {
+                  setContextMenu(null);
+                  void loadOverview();
+                }}
+              >
+                {t('Refresh', 'Atualizar')}
+              </button>
+            </>
+          )}
+
+          {contextMenu.target.type === 'gpo' && (() => {
+            const { guid, linkedContainer, link } = contextMenu.target;
+            const gpoObj = overview?.gpos.find((g) => g.guid === guid) ?? null;
+            const canDel = Boolean(gpoObj && !gpoObj.isProtected);
+            const itemStyle: React.CSSProperties = {
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              width: '100%',
+              padding: '5px 14px',
+              border: 'none',
+              backgroundColor: 'transparent',
+              textAlign: 'left',
+              cursor: 'pointer',
+              fontSize: '12px',
+              color: '#111827',
+            };
+            return (
+              <>
+                <button
+                  type="button"
+                  style={{ ...itemStyle, fontWeight: 600 }}
+                  onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#E5F3FF'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                  onClick={() => {
+                    setContextMenu(null);
+                    void loadSelectedGpoDetails(guid).then(() => setEditorOpen(true));
+                  }}
+                >
+                  <span>{t('Edit Policies...', 'Editar Políticas...')}</span>
+                </button>
+                {linkedContainer && link && (
+                  <>
+                    <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 6px' }} />
+                    <button
+                      type="button"
+                      style={itemStyle}
+                      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#E5F3FF'; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                      onClick={() => {
+                        setContextMenu(null);
+                        void handleToggleLinkFlag(link, 'enabled', linkedContainer);
+                      }}
+                    >
+                      <span>{t('Link Enabled', 'Vínculo Ativo')}</span>
+                      {link.enabled && <span style={{ fontWeight: 700, color: '#2563EB' }}>✓</span>}
+                    </button>
+                    <button
+                      type="button"
+                      style={itemStyle}
+                      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#E5F3FF'; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                      onClick={() => {
+                        setContextMenu(null);
+                        void handleToggleLinkFlag(link, 'enforced', linkedContainer);
+                      }}
+                    >
+                      <span>{t('Enforced', 'Imposto')}</span>
+                      {link.enforced && <span style={{ fontWeight: 700, color: '#2563EB' }}>✓</span>}
+                    </button>
+                    <button
+                      type="button"
+                      style={itemStyle}
+                      onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#E5F3FF'; }}
+                      onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                      onClick={() => {
+                        setContextMenu(null);
+                        void handleUnlinkGpo(link, linkedContainer);
+                      }}
+                    >
+                      <span>{t('Unlink', 'Desvincular')}</span>
+                    </button>
+                  </>
+                )}
+                <div style={{ height: '1px', backgroundColor: '#E5E7EB', margin: '3px 6px' }} />
+                <button
+                  type="button"
+                  disabled={!canDel}
+                  style={{ ...itemStyle, color: canDel ? '#B91C1C' : '#9CA3AF', cursor: canDel ? 'pointer' : 'default' }}
+                  onMouseEnter={(e) => { if (canDel) e.currentTarget.style.backgroundColor = '#FEF2F2'; }}
+                  onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = 'transparent'; }}
+                  onClick={() => {
+                    setContextMenu(null);
+                    if (gpoObj && canDel) setDeleteTarget(gpoObj);
+                  }}
+                >
+                  <span>{t('Delete GPO...', 'Excluir GPO...')}</span>
+                </button>
+              </>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Modal Vincular GPO Existente (padrão OPNServer: arrastável, sem backdrop escuro) */}
       {linkModalOpen && selectedContainer && (
         <div className={styles.modalOverlay}>
-          <div className={styles.modalBox} role="dialog" aria-label={t('Link GPO', 'Vincular GPO')}>
-            <div className={styles.modalTitle}>
-              {t('Select GPO to Link', 'Selecionar GPO para Vincular')} — {selectedContainer.kind === 'domain' ? domainName : selectedContainer.name}
+          <div
+            className={styles.modalBox}
+            role="dialog"
+            aria-label={t('Link GPO', 'Vincular GPO')}
+            style={{ left: `${dialogPos.x}px`, top: `${dialogPos.y}px` }}
+          >
+            <div
+              data-mmc-titlebar="true"
+              className={styles.modalTitle}
+              onPointerDown={(e) => {
+                if ((e.target as HTMLElement).closest('button')) return;
+                e.preventDefault();
+                setDialogDrag({ startX: e.clientX, startY: e.clientY, origX: dialogPos.x, origY: dialogPos.y });
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <GpmPolicyIcon />
+                <span>{t('Select GPO', 'Selecionar GPO')} — {selectedContainer.kind === 'domain' ? domainName : selectedContainer.name}</span>
+              </span>
+              <Button appearance="subtle" size="small" icon={<Dismiss16Regular />} aria-label={t('Close', 'Fechar')} disabled={linkBusy} onClick={() => setLinkModalOpen(false)} />
             </div>
             <div className={styles.modalContent}>
               <label htmlFor="opn-link-gpo-select">{t('Group Policy Object:', 'Objeto de Política de Grupo:')}</label>
@@ -1820,7 +2333,7 @@ export function GroupPolicyView() {
                 id="opn-link-gpo-select"
                 value={linkSelectedGuid}
                 onChange={(e) => setLinkSelectedGuid(e.target.value)}
-                style={winInputStyle}
+                className={styles.subInput}
               >
                 {availableGposToLink.map((g) => (
                   <option key={g.guid} value={g.guid}>
@@ -1834,13 +2347,13 @@ export function GroupPolicyView() {
                   checked={linkEnforced}
                   onChange={(e) => setLinkEnforced(e.target.checked)}
                 />
-                <span>{t('Enforced (cannot be blocked by child OUs)', 'Imposto / Enforced (não pode ser bloqueado por OUs filhas)')}</span>
+                <span>{t('Enforced', 'Imposto (Enforced)')}</span>
               </label>
             </div>
             <div className={styles.modalFooter}>
               <button
                 type="button"
-                style={winBtnStyle}
+                className={styles.winBtn}
                 disabled={!linkSelectedGuid || linkBusy}
                 onClick={() => void handleLinkGpoToSelectedContainer()}
               >
@@ -1848,7 +2361,7 @@ export function GroupPolicyView() {
               </button>
               <button
                 type="button"
-                style={winBtnStyle}
+                className={styles.winBtn}
                 disabled={linkBusy}
                 onClick={() => setLinkModalOpen(false)}
               >
@@ -1873,11 +2386,30 @@ export function GroupPolicyView() {
         }}
       />
 
-      {/* Modal Confirmar Exclusão de GPO */}
+      {/* Modal Confirmar Exclusão de GPO (padrão OPNServer: arrastável, sem backdrop escuro) */}
       {deleteTarget && (
         <div className={styles.modalOverlay}>
-          <div className={styles.modalBox} role="dialog" aria-label={t('Delete GPO', 'Excluir GPO')}>
-            <div className={styles.modalTitle}>{t('Confirm GPO Deletion', 'Confirmar Exclusão de GPO')}</div>
+          <div
+            className={styles.modalBox}
+            role="dialog"
+            aria-label={t('Delete GPO', 'Excluir GPO')}
+            style={{ left: `${dialogPos.x}px`, top: `${dialogPos.y}px` }}
+          >
+            <div
+              data-mmc-titlebar="true"
+              className={styles.modalTitle}
+              onPointerDown={(e) => {
+                if ((e.target as HTMLElement).closest('button')) return;
+                e.preventDefault();
+                setDialogDrag({ startX: e.clientX, startY: e.clientY, origX: dialogPos.x, origY: dialogPos.y });
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                <GpmPolicyIcon />
+                <span>{t('Confirm GPO Deletion', 'Confirmar Exclusão de GPO')}</span>
+              </span>
+              <Button appearance="subtle" size="small" icon={<Dismiss16Regular />} aria-label={t('Close', 'Fechar')} disabled={deleteSubmitting} onClick={() => setDeleteTarget(null)} />
+            </div>
             <div className={styles.modalContent}>
               <span>
                 {t(
@@ -1889,7 +2421,7 @@ export function GroupPolicyView() {
             <div className={styles.modalFooter}>
               <button
                 type="button"
-                style={{ ...winBtnStyle, borderColor: '#B91C1C', color: '#991B1B' }}
+                className={styles.winBtn}
                 disabled={deleteSubmitting}
                 onClick={() => void handleConfirmDeleteGpo()}
               >
@@ -1897,7 +2429,7 @@ export function GroupPolicyView() {
               </button>
               <button
                 type="button"
-                style={winBtnStyle}
+                className={styles.winBtn}
                 disabled={deleteSubmitting}
                 onClick={() => setDeleteTarget(null)}
               >

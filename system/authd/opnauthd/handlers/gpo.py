@@ -7,6 +7,8 @@ e `opnauthd.core.gpo_pol` (leitura/escrita atômica de `Registry.pol`, `GPT.INI`
 from __future__ import annotations
 
 import re
+import shutil
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -358,8 +360,21 @@ def _decode_managed_policies(domain_name: str, guid: str) -> dict[str, Any]:
     }
 
 
-def _ensure_sysvol_gpo_acls(gpo_dir: Path) -> None:
+def _ensure_sysvol_gpo_acls(gpo_dir: Path, *, reset_ntacl: bool = False) -> None:
     """Garante permissões consistentes no diretório da GPO no SYSVOL sem quebrar ACLs do AD."""
+    if reset_ntacl:
+        samba_bin = _resolve_samba_tool()
+        if samba_bin:
+            try:
+                runner.run(
+                    [samba_bin, "ntacl", "sysvolreset"],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+            except Exception:
+                pass
     try:
         runner.run(
             ["setfacl", "-R", "-m", "u:apiopnserver:rwx,g:opnadmin:rwx", str(gpo_dir)],
@@ -566,28 +581,79 @@ def _get_gpo_details(raw_guid: str) -> dict[str, Any]:
 
 
 def _create_gpo(raw_name: str) -> dict[str, Any]:
+    """Cria uma nova GPO nativamente em sam.ldb + SYSVOL como root (evita erro de permissão de -P)."""
+    gpo_dir: Path | None = None
     try:
         name = _validate_gpo_name(raw_name)
-        _, _, base_dn = _get_ad_domain_info()
+        domain_name, _, base_dn = _get_ad_domain_info()
         existing = _load_all_gpos(base_dn)
         if any(g["displayName"].lower() == name.lower() for g in existing):
             return {"ok": False, "status_code": 409, "error": f"Já existe uma GPO com o nome '{name}'."}
 
-        out = _run_samba_tool_gpo(["create", name])
-        m = _GUID_RE.search(out) or re.search(r"(\{[0-9A-Fa-f-]{36}\})", out)
-        created_guid = m.group(1).upper() if m else ""
+        guid = "{" + str(uuid.uuid4()).upper() + "}"
+        policies_dn = f"CN=Policies,CN=System,{base_dn}"
+        gpo_dn = f"CN={guid},{policies_dn}"
+        filesys_path = f"\\\\{domain_name}\\sysvol\\{domain_name}\\Policies\\{guid}"
+
+        # 1) Cria estrutura da GPO no SYSVOL
+        gpo_dir = _sysvol_gpo_dir(domain_name, guid)
+        (gpo_dir / "Machine").mkdir(parents=True, exist_ok=True)
+        (gpo_dir / "User").mkdir(parents=True, exist_ok=True)
+        write_gpt_ini_atomic(gpo_dir / "GPT.INI", 0)
+
+        # 2) Cria groupPolicyContainer + subcontêineres User e Machine em sam.ldb
+        ldif_blocks = [
+            "\n".join(
+                [
+                    _ldif_attr("dn", gpo_dn),
+                    "changetype: add",
+                    "objectClass: top",
+                    "objectClass: container",
+                    "objectClass: groupPolicyContainer",
+                    _ldif_attr("displayName", name),
+                    _ldif_attr("gPCFileSysPath", filesys_path),
+                    "flags: 0",
+                    "versionNumber: 0",
+                    "gPCFunctionalityVersion: 2",
+                    "",
+                ]
+            ),
+            "\n".join(
+                [
+                    _ldif_attr("dn", f"CN=User,{gpo_dn}"),
+                    "changetype: add",
+                    "objectClass: top",
+                    "objectClass: container",
+                    "",
+                ]
+            ),
+            "\n".join(
+                [
+                    _ldif_attr("dn", f"CN=Machine,{gpo_dn}"),
+                    "changetype: add",
+                    "objectClass: top",
+                    "objectClass: container",
+                    "",
+                ]
+            ),
+        ]
+        for block in ldif_blocks:
+            _run_ldbmodify(block)
+
+        # 3) Aplica ACLs NT oficiais no SYSVOL para leitura pelas estações Windows
+        _ensure_sysvol_gpo_acls(gpo_dir, reset_ntacl=True)
 
         gpos = _load_all_gpos(base_dn)
-        created = next(
-            (g for g in gpos if (created_guid and g["guid"] == created_guid) or g["displayName"].lower() == name.lower()),
-            None,
-        )
-        return {"ok": True, "gpo": created, "raw": out.strip()}
+        created = next((g for g in gpos if g["guid"] == guid), None)
+        return {"ok": True, "gpo": created}
     except Exception as exc:
+        if gpo_dir is not None and gpo_dir.exists():
+            shutil.rmtree(gpo_dir, ignore_errors=True)
         return {"ok": False, "error": str(exc)}
 
 
 def _delete_gpo(raw_guid: str) -> dict[str, Any]:
+    """Remove vínculos residuais, exclui groupPolicyContainer em sam.ldb e apaga pasta no SYSVOL."""
     try:
         guid = _normalize_guid(raw_guid)
         if guid in PROTECTED_GPO_GUIDS:
@@ -596,20 +662,36 @@ def _delete_gpo(raw_guid: str) -> dict[str, Any]:
                 "status_code": 403,
                 "error": "As GPOs padrão do Active Directory (Default Domain Policy e Default Domain Controllers Policy) são protegidas e não podem ser excluídas.",
             }
-        _, _, base_dn = _get_ad_domain_info()
+        domain_name, _, base_dn = _get_ad_domain_info()
         gpos = _load_all_gpos(base_dn)
         gpo_by_guid = {g["guid"]: g for g in gpos}
         if guid not in gpo_by_guid:
             return {"ok": False, "status_code": 404, "error": f"GPO {guid} não encontrada."}
 
-        # Remove vínculos residuais antes de excluir a GPO
+        # 1) Remove vínculos residuais em Domínio e OUs
         containers = _load_containers_with_links(base_dn, gpo_by_guid)
         for cont in containers:
             if any(lk["guid"] == guid for lk in cont["links"]):
                 remaining = [lk for lk in cont["links"] if lk["guid"] != guid]
                 _write_container_gplink(cont["dn"], remaining)
 
-        _run_samba_tool_gpo(["del", guid])
+        # 2) Remove filhos e o próprio groupPolicyContainer em sam.ldb
+        gpo_dn = str(gpo_by_guid[guid]["dn"])
+        sub_entries = _run_ldbsearch(["-b", gpo_dn, "(objectClass=*)", "dn"])
+        dns_to_delete = sorted(
+            [(e.get("dn") or [""])[0].strip() for e in sub_entries if (e.get("dn") or [""])[0].strip()],
+            key=lambda d: d.count(","),
+            reverse=True,
+        )
+        for dn_item in dns_to_delete:
+            ldif = "\n".join([_ldif_attr("dn", dn_item), "changetype: delete", ""])
+            _run_ldbmodify(ldif)
+
+        # 3) Remove diretório da GPO no SYSVOL
+        gpo_dir = _sysvol_gpo_dir(domain_name, guid)
+        if gpo_dir.is_dir():
+            shutil.rmtree(gpo_dir, ignore_errors=True)
+
         return {"ok": True, "guid": guid}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}

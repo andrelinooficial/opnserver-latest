@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import { Button, makeStyles } from '@fluentui/react-components';
+import { Dismiss16Regular } from '@fluentui/react-icons';
 import { useI18n } from '../../i18n/I18nContext';
 import {
   updateDomainPasswordPolicy,
@@ -20,30 +22,44 @@ export interface GpoPolicyEditorModalProps {
 
 const DRIVE_LETTERS = 'EFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
-const winBtnStyle: React.CSSProperties = {
-  minWidth: '84px',
-  height: '25px',
-  padding: '0 12px',
-  fontSize: '12px',
-  border: '1px solid #ADADAD',
-  backgroundColor: '#E1E1E1',
-  color: '#111827',
-  cursor: 'pointer',
-  whiteSpace: 'nowrap',
-};
+const useEditorStyles = makeStyles({
+  winBtn: {
+    minWidth: '74px',
+    height: '24px',
+    padding: '0 12px',
+    fontSize: '12px',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    border: '1px solid #adadad',
+    borderRadius: '2px',
+    backgroundColor: '#e1e1e1',
+    color: '#111827',
+    cursor: 'pointer',
+    whiteSpace: 'nowrap',
+    ':hover:not(:disabled)': {
+      backgroundColor: '#e5f1fb',
+      border: '1px solid #0078d7',
+    },
+    ':disabled': {
+      color: '#6b7280',
+      cursor: 'default',
+    },
+  },
+});
 
 const winInputStyle: React.CSSProperties = {
   width: '100%',
-  height: '26px',
-  padding: '2px 8px',
+  height: '24px',
+  padding: '2px 6px',
   fontSize: '12px',
-  border: '1px solid #8A8A8A',
-  backgroundColor: '#FFFFFF',
+  border: '1px solid #7a7a7a',
+  borderRadius: 0,
+  backgroundColor: '#ffffff',
   color: '#111827',
   boxSizing: 'border-box',
 };
 
 export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPolicyEditorModalProps) {
+  const styles = useEditorStyles();
   const { t } = useI18n();
   const [section, setSection] = useState<EditorSection>('restrictions');
   const [policies, setPolicies] = useState<GpoManagedPolicies | null>(null);
@@ -51,6 +67,8 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
   const [pwDirty, setPwDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pos, setPos] = useState({ x: 120, y: 60 });
+  const [drag, setDrag] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
   const isDefaultDomainPolicy =
     details?.gpo.guid.toUpperCase() === '{31B2F340-016D-11D2-945F-00C04FB984F9}';
@@ -63,8 +81,29 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
       setPwDirty(false);
       setErrorMsg(null);
       setSaving(false);
+      setPos({
+        x: Math.max(12, Math.round((window.innerWidth - 780) / 2)),
+        y: Math.max(24, Math.round((window.innerHeight - 540) / 2)),
+      });
     }
   }, [open, details, isDefaultDomainPolicy]);
+
+  useEffect(() => {
+    if (!drag) return;
+    const onMove = (e: PointerEvent) => {
+      setPos({
+        x: Math.max(8, Math.min(window.innerWidth - 240, drag.origX + (e.clientX - drag.startX))),
+        y: Math.max(8, Math.min(window.innerHeight - 80, drag.origY + (e.clientY - drag.startY))),
+      });
+    };
+    const onUp = () => setDrag(null);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [drag]);
 
   if (!open || !details || !policies) {
     return null;
@@ -138,10 +177,8 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
       style={{
         position: 'fixed',
         inset: 0,
-        backgroundColor: 'rgba(15, 23, 42, 0.38)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
+        backgroundColor: 'transparent',
+        pointerEvents: 'none',
         zIndex: 4200,
       }}
     >
@@ -149,47 +186,71 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
         role="dialog"
         aria-label={t('Group Policy Management Editor', 'Editor de Gerenciamento de Política de Grupo')}
         style={{
-          width: '820px',
-          maxWidth: '95vw',
-          height: '560px',
+          position: 'fixed',
+          left: `${pos.x}px`,
+          top: `${pos.y}px`,
+          pointerEvents: 'auto',
+          width: 'min(780px, calc(100vw - 24px))',
+          height: '540px',
           maxHeight: '90vh',
-          backgroundColor: '#FFFFFF',
-          border: '1px solid #8A8A8A',
-          boxShadow: '0 12px 34px rgba(0, 0, 0, 0.3)',
+          backgroundColor: '#f0f0f0',
+          border: '1px solid #8f8f8f',
+          borderRadius: 0,
+          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.25)',
           display: 'flex',
           flexDirection: 'column',
-          fontFamily: "'Segoe UI', system-ui, sans-serif",
+          fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+          fontSize: '12px',
+          color: '#111827',
         }}
       >
-        {/* Título */}
+        {/* Barra de Título arrastável padrão OPNServer */}
         <div
+          data-mmc-titlebar="true"
+          onPointerDown={(e) => {
+            if ((e.target as HTMLElement).closest('button')) return;
+            e.preventDefault();
+            setDrag({ startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y });
+          }}
           style={{
-            padding: '8px 12px',
-            backgroundColor: '#F3F4F6',
-            borderBottom: '1px solid #D1D5DB',
+            height: '30px',
+            padding: '0 4px 0 10px',
+            backgroundColor: '#f5f5f5',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            fontSize: '12.5px',
-            fontWeight: 600,
-            color: '#111827',
+            fontSize: '12px',
+            fontWeight: 400,
+            color: '#374151',
+            cursor: 'move',
+            userSelect: 'none',
           }}
         >
           <span>
             {t('Group Policy Editor', 'Editor de Política de Grupo')} — {details.gpo.displayName}
           </span>
-          <button
-            type="button"
-            onClick={onClose}
+          <Button
+            appearance="subtle"
+            size="small"
+            icon={<Dismiss16Regular />}
+            aria-label={t('Close', 'Fechar')}
             disabled={saving}
-            style={{ ...winBtnStyle, minWidth: '24px', height: '22px', padding: 0 }}
-          >
-            ×
-          </button>
+            onClick={onClose}
+          />
         </div>
 
-        {/* Corpo dividido */}
-        <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
+        {/* Corpo dividido dentro de moldura branca #ffffff */}
+        <div
+          style={{
+            flex: 1,
+            display: 'flex',
+            minHeight: 0,
+            overflow: 'hidden',
+            margin: '0 10px',
+            backgroundColor: '#ffffff',
+            border: '1px solid #d9d9d9',
+          }}
+        >
           {/* Navegação lateral */}
           <aside
             style={{
@@ -450,7 +511,7 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
                   <span style={{ fontWeight: 600, fontSize: '13px' }}>
                     {t('Network Drive Maps (Drives.xml — GPP)', 'Mapeamento de Unidades de Rede (Drives.xml — GPP)')}
                   </span>
-                  <button type="button" style={winBtnStyle} onClick={addDrive}>
+                  <button type="button" className={styles.winBtn} onClick={addDrive}>
                     + {t('Add drive', 'Adicionar unidade')}
                   </button>
                 </div>
@@ -502,7 +563,7 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
                         />
                         <button
                           type="button"
-                          style={{ ...winBtnStyle, minWidth: 'auto', padding: '0 8px', color: '#991B1B' }}
+                          className={styles.winBtn}
                           onClick={() => removeDrive(idx)}
                         >
                           {t('Remove', 'Remover')}
@@ -770,12 +831,11 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
           </main>
         </div>
 
-        {/* Rodapé */}
+        {/* Rodapé padrão OPNServer */}
         <div
           style={{
-            padding: '8px 14px',
-            backgroundColor: '#F3F4F6',
-            borderTop: '1px solid #D1D5DB',
+            padding: '10px',
+            backgroundColor: '#f0f0f0',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -790,13 +850,13 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
           <div style={{ display: 'flex', gap: '8px' }}>
             <button
               type="button"
-              style={{ ...winBtnStyle, borderColor: '#0078D4', fontWeight: 600 }}
+              className={styles.winBtn}
               disabled={saving}
               onClick={() => void handleSave()}
             >
-              {saving ? t('Saving...', 'Salvando...') : t('Save & Apply', 'Salvar e Aplicar')}
+              {saving ? t('Saving...', 'Salvando...') : 'OK'}
             </button>
-            <button type="button" style={winBtnStyle} disabled={saving} onClick={onClose}>
+            <button type="button" className={styles.winBtn} disabled={saving} onClick={onClose}>
               {t('Cancel', 'Cancelar')}
             </button>
           </div>
