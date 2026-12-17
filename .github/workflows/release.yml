@@ -1,0 +1,65 @@
+name: Build & Publish OPNServer Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versão da release (ex.: v1.0.0-beta.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    name: Build Ubuntu 26.04 Release Package
+    runs-on: ubuntu-latest
+    container:
+      image: ubuntu:26.04
+
+    steps:
+      - name: Instalar dependências de build no container Ubuntu 26.04
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git python3 python3-pip python3-venv shellcheck tar gzip
+
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Executar testes unitários do opnserver-authd
+        run: |
+          PYTHONPATH=system/authd python3 -m unittest discover -s system/authd/tests -v
+
+      - name: Construir pacote imutável da release + wheelhouse offline
+        id: build
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            VERSION="${{ inputs.version }}"
+          fi
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+          if [[ "${VERSION}" == *-* ]]; then
+            echo "prerelease=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "prerelease=false" >> "${GITHUB_OUTPUT}"
+          fi
+          bash scripts/build-release.sh "${VERSION}"
+
+      - name: Publicar artefatos no GitHub Releases
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.build.outputs.version }}
+          name: OPNServer ${{ steps.build.outputs.version }}
+          prerelease: ${{ steps.build.outputs.prerelease == 'true' }}
+          generate_release_notes: true
+          files: |
+            dist/opnserver-${{ steps.build.outputs.version }}.tar.gz
+            dist/SHA256SUMS
+            dist/manifest.json

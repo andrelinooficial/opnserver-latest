@@ -12,6 +12,7 @@ set -uo pipefail
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${PATH:-}"
 
 REPO_DIR="/opt/opnserver-latest"
+CURRENT_LINK="/opt/opnserver/current"
 BACKUP_ROOT="/var/www/backups"
 
 TIMESTAMP="$(date '+%Y-%m-%d_%H-%M-%S')"
@@ -104,8 +105,13 @@ for i in "${!BACKUPS[@]}"; do
 
     commit_info=""
     if [[ -f "${bkp_path}/manifest.txt" ]]; then
+        prev_v="$(grep '^prev_version=' "${bkp_path}/manifest.txt" | cut -d= -f2- || true)"
         prev_c="$(grep '^prev_commit=' "${bkp_path}/manifest.txt" | cut -d= -f2- || true)"
-        [[ -n "${prev_c}" && "${prev_c}" != "desconhecido" ]] && commit_info=" | commit: ${prev_c}"
+        if [[ -n "${prev_v}" && "${prev_v}" != "desconhecida" ]]; then
+            commit_info=" | versão: ${prev_v}"
+        elif [[ -n "${prev_c}" && "${prev_c}" != "desconhecido" ]]; then
+            commit_info=" | commit: ${prev_c}"
+        fi
     fi
 
     printf '  [%d] %s (%s%s)\n' "${idx}" "${bkp_name}" "${comp_str}" "${commit_info}"
@@ -196,8 +202,20 @@ else
     warn "Backup selecionado não contém html/index.html; frontend atual mantido."
 fi
 
-# 4.3 Restaurar Backend e Dependências Python (.venv)
-if [[ -d "${SELECTED_BACKUP}/backend/app" ]]; then
+# 4.3 Restaurar Release Atômica (/opt/opnserver/current) ou Backend Legado
+PREV_RELEASE_DIR=""
+if [[ -f "${SELECTED_BACKUP}/manifest.txt" ]]; then
+    PREV_RELEASE_DIR="$(grep '^prev_release=' "${SELECTED_BACKUP}/manifest.txt" | cut -d= -f2- || true)"
+fi
+
+if [[ -n "${PREV_RELEASE_DIR}" && -d "${PREV_RELEASE_DIR}/backend/app" ]]; then
+    log "Restaurando symlink atômico ${CURRENT_LINK} -> ${PREV_RELEASE_DIR}..."
+    ln -sfn "${PREV_RELEASE_DIR}" "${CURRENT_LINK}"
+    if [[ -f "${CURRENT_LINK}/scripts/opnserver-cli.sh" ]]; then
+        install -o root -g root -m 0755 "${CURRENT_LINK}/scripts/opnserver-cli.sh" "/usr/local/bin/opnserver"
+    fi
+    log "Release atômica restaurada com sucesso (sem depender de pip/PyPI)."
+elif [[ -d "${SELECTED_BACKUP}/backend/app" ]]; then
     log "Restaurando Backend em ${APP_DIR}..."
     rm -rf "${APP_DIR}/app"
     cp -a "${SELECTED_BACKUP}/backend/app" "${APP_DIR}/app"
@@ -300,14 +318,30 @@ if [[ "${PROBE_HOST}" == "0.0.0.0" ]]; then
     PROBE_HOST="127.0.0.1"
 fi
 
-if curl -fsS "http://${PROBE_HOST}:${LISTEN_PORT}/api/health" >/dev/null 2>&1; then
+log "Aguardando backend e proxy HTTPS responderem em /api/health (até 15s)..."
+HEALTH_LOCAL_OK=0
+HEALTH_HTTPS_OK=0
+for _ in $(seq 1 15); do
+    if [[ "${HEALTH_LOCAL_OK}" -eq 0 ]] && curl -fsS --max-time 3 "http://${PROBE_HOST}:${LISTEN_PORT}/api/health" >/dev/null 2>&1; then
+        HEALTH_LOCAL_OK=1
+    fi
+    if [[ "${HEALTH_HTTPS_OK}" -eq 0 ]] && curl -kfsS --max-time 3 "https://127.0.0.1:${HTTPS_PORT}/api/health" >/dev/null 2>&1; then
+        HEALTH_HTTPS_OK=1
+    fi
+    if [[ "${HEALTH_LOCAL_OK}" -eq 1 && "${HEALTH_HTTPS_OK}" -eq 1 ]]; then
+        break
+    fi
+    sleep 1
+done
+
+if [[ "${HEALTH_LOCAL_OK}" -eq 1 ]]; then
     log "Healthcheck Local (:${LISTEN_PORT}/api/health): OK"
 else
     log "[ERRO] Backend não respondeu em http://${PROBE_HOST}:${LISTEN_PORT}/api/health"
     HAS_ERROR=1
 fi
 
-if curl -kfsS "https://127.0.0.1:${HTTPS_PORT}/api/health" >/dev/null 2>&1; then
+if [[ "${HEALTH_HTTPS_OK}" -eq 1 ]]; then
     log "Healthcheck HTTPS (:${HTTPS_PORT}/api/health): OK"
 else
     log "[ERRO] Proxy HTTPS não respondeu em https://127.0.0.1:${HTTPS_PORT}/api/health"
