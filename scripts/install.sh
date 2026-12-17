@@ -605,20 +605,20 @@ step_2_prepare_identities_and_dirs() {
         useradd -m -g "${LOCAL_ADMIN_GROUP}" -s /bin/bash -c "OPNServer Local Administrator" "${LOCAL_ADMIN_USER}"
     fi
 
-    if [[ "${user_existed}" -eq 0 || "${OPT_RESET_ADMIN_PASSWORD}" -eq 1 ]]; then
+    if [[ "${IS_EXISTING_INSTALL}" -eq 0 || "${user_existed}" -eq 0 || "${OPT_RESET_ADMIN_PASSWORD}" -eq 1 ]]; then
         local new_pass
         new_pass="$(generate_initial_password)"
         printf '%s:%s\n' "${LOCAL_ADMIN_USER}" "${new_pass}" | chpasswd
         save_state LOCAL_ADMIN_PASS "${new_pass}"
         save_state ADMIN_PASSWORD_CHANGED 1
-        if [[ "${user_existed}" -eq 0 ]]; then
-            log "Senha inicial aleatória configurada em memória para '${LOCAL_ADMIN_USER}'."
-        else
+        if [[ "${OPT_RESET_ADMIN_PASSWORD}" -eq 1 ]]; then
             log "Senha do usuário '${LOCAL_ADMIN_USER}' redefinida conforme solicitado (--reset-admin-password)."
+        else
+            log "Senha temporária inicial gerada em memória para primeiro acesso do usuário '${LOCAL_ADMIN_USER}'."
         fi
     else
         save_state ADMIN_PASSWORD_CHANGED 0
-        log "Senha atual do usuário '${LOCAL_ADMIN_USER}' preservada (use --reset-admin-password para redefinir)."
+        log "Instalação anterior detectada: senha atual do usuário '${LOCAL_ADMIN_USER}' preservada (use --reset-admin-password para redefinir)."
     fi
 
     if id -nG "${LOCAL_ADMIN_USER}" | tr ' ' '\n' | grep -qx "sudo"; then
