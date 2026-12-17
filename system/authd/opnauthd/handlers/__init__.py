@@ -19,6 +19,7 @@ HANDLER_MODULES: tuple[str, ...] = (
     "opnauthd.handlers.ad_groups",
     "opnauthd.handlers.ad_computers",
     "opnauthd.handlers.dns",
+    "opnauthd.handlers.gpo",
     "opnauthd.handlers.fileserver_shares",
     "opnauthd.handlers.fileserver_acl",
 )

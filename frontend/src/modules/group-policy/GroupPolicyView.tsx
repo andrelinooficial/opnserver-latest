@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Button,
   Divider,
@@ -10,33 +10,44 @@ import {
   makeStyles,
 } from '@fluentui/react-components';
 import {
+  Add20Regular,
   ArrowClockwise20Regular,
   ArrowLeft20Regular,
-  ArrowRight20Regular,
   ChevronDown16Regular,
   ChevronRight16Regular,
+  Delete20Regular,
   PanelLeft20Regular,
-  QuestionCircle20Regular,
 } from '@fluentui/react-icons';
-import { fetchAdOverview } from '../../services/adService';
 import { useI18n } from '../../i18n/I18nContext';
+import { GpoPolicyEditorModal } from './GpoPolicyEditorModal';
+import {
+  createGpo,
+  deleteGpo,
+  deleteGpoLink,
+  fetchGpoDetails,
+  fetchGpoOverview,
+  reorderGpoLinks,
+  setGpoLink,
+  setGpoSecurityFiltering,
+  setGpoStatus,
+  setOuBlockInheritance,
+  type GpoContainer,
+  type GpoContainerLink,
+  type GpoDetailsResponse,
+  type GpoOverviewResponse,
+  type GpoStatusValue,
+  type GpoSummary,
+} from '../../services/gpoService';
 
-type GpoNodeId =
-  | 'root'
-  | 'forest'
-  | 'domains'
-  | 'domain'
-  | 'gpo-default-domain'
-  | 'ou-domain-controllers'
-  | 'gpo-default-dc'
-  | 'gpos-folder'
-  | 'wmi-filters'
-  | 'starter-gpos'
-  | 'sites'
-  | 'modeling'
-  | 'results';
+type SelectedNode =
+  | { kind: 'root' }
+  | { kind: 'forest' }
+  | { kind: 'domains' }
+  | { kind: 'container'; dn: string }
+  | { kind: 'gpos-folder' }
+  | { kind: 'gpo'; guid: string };
 
-type GpoTab = 'content' | 'scope' | 'details' | 'settings' | 'delegation';
+type GpoTab = 'content' | 'linked' | 'inheritance' | 'scope' | 'details' | 'settings';
 
 const useStyles = makeStyles({
   root: {
@@ -157,6 +168,33 @@ const useStyles = makeStyles({
     fontWeight: 700,
     color: '#111827',
     marginBottom: '8px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '8px',
+  },
+  banner: {
+    padding: '6px 10px',
+    marginBottom: '8px',
+    fontSize: '12px',
+    borderRadius: '2px',
+    border: '1px solid #D1D5DB',
+    backgroundColor: '#FFFFFF',
+    color: '#1F2937',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: '8px',
+  },
+  bannerError: {
+    border: '1px solid #FCA5A5',
+    backgroundColor: '#FEF2F2',
+    color: '#991B1B',
+  },
+  bannerSuccess: {
+    border: '1px solid #86EFAC',
+    backgroundColor: '#F0FDF4',
+    color: '#166534',
   },
   tabsRow: {
     display: 'flex',
@@ -215,7 +253,7 @@ const useStyles = makeStyles({
     zIndex: 1,
   },
   mmcTr: {
-    height: '22px',
+    height: '24px',
     cursor: 'default',
     ':hover': {
       backgroundColor: '#E5F3FF',
@@ -240,7 +278,18 @@ const useStyles = makeStyles({
     color: '#111827',
     display: 'flex',
     flexDirection: 'column',
-    gap: '8px',
+    gap: '10px',
+  },
+  propGrid: {
+    display: 'grid',
+    gridTemplateColumns: '185px 1fr',
+    gap: '6px 12px',
+    alignItems: 'center',
+    maxWidth: '680px',
+  },
+  propLabel: {
+    color: '#4B5563',
+    fontWeight: 500,
   },
   statusBar: {
     height: '22px',
@@ -254,7 +303,72 @@ const useStyles = makeStyles({
     fontSize: '11px',
     flexShrink: 0,
   },
+  modalOverlay: {
+    position: 'fixed',
+    inset: 0,
+    backgroundColor: 'rgba(15, 23, 42, 0.35)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 4000,
+  },
+  modalBox: {
+    width: '420px',
+    maxWidth: '92vw',
+    backgroundColor: '#FFFFFF',
+    border: '1px solid #8A8A8A',
+    boxShadow: '0 10px 28px rgba(0, 0, 0, 0.28)',
+    display: 'flex',
+    flexDirection: 'column',
+  },
+  modalTitle: {
+    padding: '8px 12px',
+    backgroundColor: '#F3F4F6',
+    borderBottom: '1px solid #D1D5DB',
+    fontSize: '12.5px',
+    fontWeight: 600,
+    color: '#111827',
+  },
+  modalContent: {
+    padding: '14px 16px',
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '10px',
+    fontSize: '12px',
+    color: '#111827',
+  },
+  modalFooter: {
+    padding: '8px 12px',
+    backgroundColor: '#F3F4F6',
+    borderTop: '1px solid #D1D5DB',
+    display: 'flex',
+    justifyContent: 'flex-end',
+    gap: '8px',
+  },
 });
+
+const winBtnStyle: React.CSSProperties = {
+  minWidth: '80px',
+  height: '24px',
+  padding: '0 12px',
+  fontSize: '12px',
+  border: '1px solid #ADADAD',
+  backgroundColor: '#E1E1E1',
+  color: '#111827',
+  cursor: 'pointer',
+  whiteSpace: 'nowrap',
+};
+
+const winInputStyle: React.CSSProperties = {
+  width: '100%',
+  height: '26px',
+  padding: '2px 8px',
+  fontSize: '12px',
+  border: '1px solid #8A8A8A',
+  backgroundColor: '#FFFFFF',
+  color: '#111827',
+  boxSizing: 'border-box',
+};
 
 function GpmRootIcon() {
   return (
@@ -278,7 +392,7 @@ function GpmForestIcon() {
   );
 }
 
-function GpmFolderIcon({ badge }: { badge?: 'wmi' | 'starter' | 'site' | 'ou' }) {
+function GpmFolderIcon({ badge }: { badge?: 'ou' | 'blocked' }) {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
       <path d="M1.5 3.5h4.8l1.2 1.5H14.5v8h-13z" fill="#F8D787" stroke="#C59B38" strokeWidth="1" />
@@ -286,22 +400,16 @@ function GpmFolderIcon({ badge }: { badge?: 'wmi' | 'starter' | 'site' | 'ou' })
       {badge === 'ou' && (
         <rect x="8.5" y="7.5" width="5.8" height="5.5" rx="0.5" fill="#FFFFFF" stroke="#1E40AF" strokeWidth="0.9" />
       )}
-      {badge === 'wmi' && (
-        <polygon points="9,8 14,8 12,10.5 12,13 11,13 11,10.5" fill="#374151" />
-      )}
-      {badge === 'starter' && (
-        <rect x="9" y="7.5" width="5" height="6" fill="#E5E7EB" stroke="#374151" strokeWidth="0.8" />
-      )}
-      {badge === 'site' && (
-        <rect x="9.5" y="7.5" width="4.5" height="5.5" fill="#60A5FA" stroke="#1E40AF" strokeWidth="0.8" />
+      {badge === 'blocked' && (
+        <circle cx="11.5" cy="10.5" r="3.2" fill="#2563EB" stroke="#FFFFFF" strokeWidth="0.8" />
       )}
     </svg>
   );
 }
 
-function GpmPolicyIcon() {
+function GpmPolicyIcon({ disabled }: { disabled?: boolean }) {
   return (
-    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0 }}>
+    <svg width="16" height="16" viewBox="0 0 16 16" style={{ flexShrink: 0, opacity: disabled ? 0.5 : 1 }}>
       <path d="M3 2h7l3 3v9H3z" fill="#FFFFFF" stroke="#4B5563" strokeWidth="1" />
       <line x1="5" y1="6.5" x2="11" y2="6.5" stroke="#2563EB" strokeWidth="1.2" />
       <line x1="5" y1="9" x2="10" y2="9" stroke="#6B7280" strokeWidth="1" />
@@ -310,39 +418,132 @@ function GpmPolicyIcon() {
   );
 }
 
+function formatAdTimestamp(raw: string): string {
+  if (!raw || raw.length < 14) return raw || '—';
+  // Formato GeneralizedTime LDAP: 20261217150000.0Z
+  const y = raw.slice(0, 4);
+  const m = raw.slice(4, 6);
+  const d = raw.slice(6, 8);
+  const hh = raw.slice(8, 10);
+  const mm = raw.slice(10, 12);
+  return `${d}/${m}/${y} ${hh}:${mm} UTC`;
+}
+
 export function GroupPolicyView() {
   const styles = useStyles();
   const { t } = useI18n();
-  const [domainName, setDomainName] = useState('opnserver.local');
-  const [selectedNode, setSelectedNode] = useState<GpoNodeId>('root');
+
+  const [overview, setOverview] = useState<GpoOverviewResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const [selectedNode, setSelectedNode] = useState<SelectedNode>({ kind: 'gpos-folder' });
   const [selectedRowKey, setSelectedRowKey] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<GpoTab>('content');
   const [treeVisible, setTreeVisible] = useState(true);
-  const [treeWidth, setTreeWidth] = useState(265);
+  const [treeWidth, setTreeWidth] = useState(275);
   const [resizing, setResizing] = useState<{ startX: number; startWidth: number } | null>(null);
 
   const [forestExpanded, setForestExpanded] = useState(true);
   const [domainsExpanded, setDomainsExpanded] = useState(true);
   const [domainExpanded, setDomainExpanded] = useState(true);
-  const [dcOuExpanded, setDcOuExpanded] = useState(false);
-  const [gposExpanded, setGposExpanded] = useState(false);
+  const [gposExpanded, setGposExpanded] = useState(true);
+  const [expandedOus, setExpandedOus] = useState<Record<string, boolean>>({});
+
+  const [gpoDetails, setGpoDetails] = useState<GpoDetailsResponse | null>(null);
+  const [detailsLoading, setDetailsLoading] = useState(false);
+
+  // Modais CRUD (Fase 2)
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newGpoName, setNewGpoName] = useState('');
+  const [createSubmitting, setCreateSubmitting] = useState(false);
+
+  const [deleteTarget, setDeleteTarget] = useState<GpoSummary | null>(null);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const [statusUpdating, setStatusUpdating] = useState(false);
+
+  // Fase 3: Vínculos, Precedência e Herança
+  const [linkModalOpen, setLinkModalOpen] = useState(false);
+  const [linkSelectedGuid, setLinkSelectedGuid] = useState('');
+  const [linkEnforced, setLinkEnforced] = useState(false);
+  const [linkBusy, setLinkBusy] = useState(false);
+
+  // Fase 4: Editor Simplificado de Políticas PME
+  const [editorOpen, setEditorOpen] = useState(false);
+
+  // Fase 5: Filtragem de Segurança
+  const [newTrusteeInput, setNewTrusteeInput] = useState('');
+  const [filteringBusy, setFilteringBusy] = useState(false);
+
+  const domainName = overview?.domain || '—';
+
+  const statusLabel = useCallback(
+    (status: string) => {
+      switch (status) {
+        case 'enabled':
+          return t('Enabled', 'Habilitada');
+        case 'user_disabled':
+          return t('User configuration settings disabled', 'Configurações de Usuário Desabilitadas');
+        case 'computer_disabled':
+          return t('Computer configuration settings disabled', 'Configurações de Computador Desabilitadas');
+        case 'disabled':
+          return t('All settings disabled', 'Desabilitada');
+        default:
+          return status;
+      }
+    },
+    [t]
+  );
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await fetchGpoOverview();
+      setOverview(res);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : t('Could not load Group Policy data from Samba AD DC.', 'Não foi possível carregar as GPOs do Samba AD DC.')
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [t]);
 
   useEffect(() => {
-    void fetchAdOverview()
-      .then((res) => {
-        if (res.domainName) {
-          setDomainName(res.domainName);
-        }
-      })
-      .catch(() => {
-        /* mantém padrão local */
-      });
-  }, []);
+    void loadOverview();
+  }, [loadOverview]);
+
+  const selectedGpoGuid = selectedNode.kind === 'gpo' ? selectedNode.guid : null;
+
+  const loadSelectedGpoDetails = useCallback(async (guid: string) => {
+    setDetailsLoading(true);
+    try {
+      const res = await fetchGpoDetails(guid);
+      setGpoDetails(res);
+    } catch (err) {
+      setGpoDetails(null);
+      setErrorMsg(err instanceof Error ? err.message : t('Failed to load GPO details.', 'Falha ao carregar detalhes da GPO.'));
+    } finally {
+      setDetailsLoading(false);
+    }
+  }, [t]);
+
+  useEffect(() => {
+    if (!selectedGpoGuid) {
+      setGpoDetails(null);
+      return;
+    }
+    void loadSelectedGpoDetails(selectedGpoGuid);
+  }, [selectedGpoGuid, loadSelectedGpoDetails]);
 
   useEffect(() => {
     if (!resizing) return;
     const onMove = (event: PointerEvent) => {
-      const next = Math.min(420, Math.max(190, resizing.startWidth + (event.clientX - resizing.startX)));
+      const next = Math.min(440, Math.max(190, resizing.startWidth + (event.clientX - resizing.startX)));
       setTreeWidth(next);
     };
     const onUp = () => setResizing(null);
@@ -354,151 +555,347 @@ export function GroupPolicyView() {
     };
   }, [resizing]);
 
-  const isGpoSelected =
-    selectedNode === 'gpo-default-domain' || selectedNode === 'gpo-default-dc';
+  const domainContainer = useMemo<GpoContainer | null>(
+    () => overview?.containers.find((c) => c.kind === 'domain') ?? null,
+    [overview]
+  );
 
-  const selectTreeNode = (id: GpoNodeId) => {
-    setSelectedNode(id);
+  const ouContainers = useMemo<GpoContainer[]>(
+    () => (overview?.containers.filter((c) => c.kind === 'ou') ?? []).sort((a, b) => a.name.localeCompare(b.name)),
+    [overview]
+  );
+
+  const selectedContainer = useMemo<GpoContainer | null>(() => {
+    if (selectedNode.kind !== 'container' || !overview) return null;
+    return overview.containers.find((c) => c.dn.toLowerCase() === selectedNode.dn.toLowerCase()) ?? null;
+  }, [selectedNode, overview]);
+
+  const selectedGpo = useMemo<GpoSummary | null>(() => {
+    if (!overview) return null;
+    if (selectedNode.kind === 'gpo') {
+      return overview.gpos.find((g) => g.guid === selectedNode.guid) ?? null;
+    }
+    if (selectedNode.kind === 'gpos-folder' && selectedRowKey) {
+      return overview.gpos.find((g) => g.guid === selectedRowKey) ?? null;
+    }
+    return null;
+  }, [selectedNode, selectedRowKey, overview]);
+
+  const selectNode = (node: SelectedNode) => {
+    setSelectedNode(node);
     setSelectedRowKey(null);
-    if (id === 'gpo-default-domain' || id === 'gpo-default-dc') {
+    setSuccessMsg(null);
+    if (node.kind === 'gpo') {
       setActiveTab('scope');
+    } else if (node.kind === 'container') {
+      setActiveTab('linked');
     } else {
       setActiveTab('content');
     }
   };
 
+  async function handleCreateGpo() {
+    const trimmed = newGpoName.trim();
+    if (!trimmed || createSubmitting) return;
+    setCreateSubmitting(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const res = await createGpo(trimmed);
+      setCreateOpen(false);
+      setNewGpoName('');
+      await loadOverview();
+      setSuccessMsg(t(`GPO "${trimmed}" created successfully.`, `GPO "${trimmed}" criada com sucesso.`));
+      if (res.gpo?.guid) {
+        selectNode({ kind: 'gpo', guid: res.gpo.guid });
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : t('Failed to create GPO.', 'Falha ao criar GPO.'));
+    } finally {
+      setCreateSubmitting(false);
+    }
+  }
+
+  async function handleConfirmDeleteGpo() {
+    if (!deleteTarget || deleteSubmitting) return;
+    setDeleteSubmitting(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await deleteGpo(deleteTarget.guid);
+      const deletedName = deleteTarget.displayName;
+      setDeleteTarget(null);
+      selectNode({ kind: 'gpos-folder' });
+      await loadOverview();
+      setSuccessMsg(t(`GPO "${deletedName}" deleted.`, `GPO "${deletedName}" excluída.`));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : t('Failed to delete GPO.', 'Falha ao excluir GPO.'));
+    } finally {
+      setDeleteSubmitting(false);
+    }
+  }
+
+  async function handleChangeGpoStatus(guid: string, nextStatus: GpoStatusValue) {
+    if (statusUpdating) return;
+    setStatusUpdating(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await setGpoStatus(guid, nextStatus);
+      await loadOverview();
+      await loadSelectedGpoDetails(guid);
+      setSuccessMsg(t('GPO status updated.', 'Status da GPO atualizado com sucesso.'));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : t('Failed to update GPO status.', 'Falha ao alterar status da GPO.'));
+    } finally {
+      setStatusUpdating(false);
+    }
+  }
+
+  // Fase 3: handlers de vínculos, precedência e herança
+  const availableGposToLink = useMemo(() => {
+    if (!overview || !selectedContainer) return [];
+    const alreadyLinked = new Set(selectedContainer.links.map((lk) => lk.guid));
+    return overview.gpos.filter((g) => !alreadyLinked.has(g.guid));
+  }, [overview, selectedContainer]);
+
+  async function handleLinkGpoToSelectedContainer() {
+    if (!selectedContainer || !linkSelectedGuid || linkBusy) return;
+    setLinkBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await setGpoLink({
+        guid: linkSelectedGuid,
+        containerDn: selectedContainer.dn,
+        enabled: true,
+        enforced: linkEnforced,
+      });
+      setLinkModalOpen(false);
+      setLinkSelectedGuid('');
+      setLinkEnforced(false);
+      await loadOverview();
+      setSuccessMsg(t('GPO linked successfully.', 'GPO vinculada com sucesso.'));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : t('Failed to link GPO.', 'Falha ao vincular GPO.'));
+    } finally {
+      setLinkBusy(false);
+    }
+  }
+
+  async function handleToggleLinkFlag(lk: GpoContainerLink, field: 'enabled' | 'enforced') {
+    if (!selectedContainer || linkBusy) return;
+    setLinkBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await setGpoLink({
+        guid: lk.guid,
+        containerDn: selectedContainer.dn,
+        enabled: field === 'enabled' ? !lk.enabled : lk.enabled,
+        enforced: field === 'enforced' ? !lk.enforced : lk.enforced,
+      });
+      await loadOverview();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : t('Failed to update GPO link.', 'Falha ao atualizar vínculo da GPO.'));
+    } finally {
+      setLinkBusy(false);
+    }
+  }
+
+  async function handleUnlinkGpo(lk: GpoContainerLink) {
+    if (!selectedContainer || linkBusy) return;
+    setLinkBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await deleteGpoLink({ guid: lk.guid, containerDn: selectedContainer.dn });
+      await loadOverview();
+      setSuccessMsg(t(`Unlinked "${lk.displayName}".`, `Vínculo de "${lk.displayName}" removido.`));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : t('Failed to unlink GPO.', 'Falha ao desvincular GPO.'));
+    } finally {
+      setLinkBusy(false);
+    }
+  }
+
+  async function handleMoveLink(index: number, direction: -1 | 1) {
+    if (!selectedContainer || linkBusy) return;
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= selectedContainer.links.length) return;
+    const nextOrder = selectedContainer.links.map((lk) => lk.guid);
+    const [moved] = nextOrder.splice(index, 1);
+    nextOrder.splice(targetIdx, 0, moved);
+    setLinkBusy(true);
+    setErrorMsg(null);
+    try {
+      await reorderGpoLinks(selectedContainer.dn, nextOrder);
+      await loadOverview();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : t('Failed to reorder GPO links.', 'Falha ao alterar precedência dos vínculos.'));
+    } finally {
+      setLinkBusy(false);
+    }
+  }
+
+  async function handleToggleBlockInheritance() {
+    if (!selectedContainer || selectedContainer.kind !== 'ou' || linkBusy) return;
+    setLinkBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const next = !selectedContainer.blockInheritance;
+      await setOuBlockInheritance(selectedContainer.dn, next);
+      await loadOverview();
+      setSuccessMsg(
+        next
+          ? t('Block Inheritance enabled on this OU.', 'Bloqueio de Herança ativado nesta OU.')
+          : t('Block Inheritance disabled on this OU.', 'Bloqueio de Herança desativado nesta OU.')
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : t('Failed to update Block Inheritance.', 'Falha ao alterar bloqueio de herança.'));
+    } finally {
+      setLinkBusy(false);
+    }
+  }
+
+  async function handleAddSecurityTrustee() {
+    const val = newTrusteeInput.trim();
+    if (!selectedGpo || !val || filteringBusy) return;
+    const current = (gpoDetails?.securityFiltering ?? [{ sid: 'AU', name: 'Authenticated Users' }]).map((x) => x.sid);
+    setFilteringBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await setGpoSecurityFiltering(selectedGpo.guid, [...current, val]);
+      setNewTrusteeInput('');
+      await loadSelectedGpoDetails(selectedGpo.guid);
+      setSuccessMsg(t(`Added "${val}" to Security Filtering.`, `"${val}" adicionado à Filtragem de Segurança.`));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : t('Failed to update Security Filtering.', 'Falha ao atualizar Filtragem de Segurança.'));
+    } finally {
+      setFilteringBusy(false);
+    }
+  }
+
+  async function handleRemoveSecurityTrustee(sidToRemove: string) {
+    if (!selectedGpo || filteringBusy) return;
+    const current = (gpoDetails?.securityFiltering ?? []).map((x) => x.sid).filter((s) => s !== sidToRemove);
+    if (current.length === 0) return;
+    setFilteringBusy(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      await setGpoSecurityFiltering(selectedGpo.guid, current);
+      await loadSelectedGpoDetails(selectedGpo.guid);
+      setSuccessMsg(t('Security Filtering updated.', 'Filtragem de Segurança atualizada.'));
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : t('Failed to update Security Filtering.', 'Falha ao atualizar Filtragem de Segurança.'));
+    } finally {
+      setFilteringBusy(false);
+    }
+  }
+
   const getHeadingTitle = () => {
-    switch (selectedNode) {
+    switch (selectedNode.kind) {
       case 'root':
         return t('Group Policy Management', 'Gerenciamento de Política de Grupo');
       case 'forest':
         return `${t('Forest', 'Floresta')}: ${domainName}`;
       case 'domains':
         return t('Domains', 'Domínios');
-      case 'domain':
-        return domainName;
-      case 'gpo-default-domain':
-        return 'Default Domain Policy';
-      case 'ou-domain-controllers':
-        return 'Domain Controllers';
-      case 'gpo-default-dc':
-        return 'Default Domain Controllers Policy';
+      case 'container':
+        return selectedContainer?.kind === 'domain' ? domainName : (selectedContainer?.name ?? selectedNode.dn);
       case 'gpos-folder':
         return t('Group Policy Objects', 'Objetos de Política de Grupo');
-      case 'wmi-filters':
-        return t('WMI Filters', 'Filtros WMI');
-      case 'starter-gpos':
-        return t('Starter GPOs', 'GPOs de Início');
-      case 'sites':
-        return 'Sites';
-      case 'modeling':
-        return t('Group Policy Modeling', 'Modelagem da Política de Grupo');
-      case 'results':
-        return t('Group Policy Results', 'Resultados da Política de Grupo');
+      case 'gpo':
+        return selectedGpo?.displayName ?? selectedNode.guid;
     }
   };
 
-  const renderContentRows = () => {
-    if (selectedNode === 'root') {
-      return [
-        {
-          key: 'forest-row',
-          icon: <GpmForestIcon />,
-          name: `${t('Forest', 'Floresta')}: ${domainName}`,
-          extra: t('Active Directory Forest', 'Floresta do Active Directory'),
-        },
-      ];
+  // Lista efetiva de herança para o contêiner selecionado (OU herda do Domínio se não bloquear herança)
+  const effectiveInheritance = useMemo(() => {
+    if (!selectedContainer) return [];
+    const list: Array<{ order: number; name: string; location: string; enforced: boolean; enabled: boolean; guid: string }> = [];
+    let ord = 1;
+    for (const lk of selectedContainer.links) {
+      if (!lk.enabled) continue;
+      list.push({
+        order: ord++,
+        name: lk.displayName,
+        location: selectedContainer.kind === 'domain' ? domainName : selectedContainer.name,
+        enforced: lk.enforced,
+        enabled: lk.enabled,
+        guid: lk.guid,
+      });
     }
-    if (selectedNode === 'forest') {
-      return [
-        {
-          key: 'domains',
-          icon: <GpmFolderIcon />,
-          name: t('Domains', 'Domínios'),
-          extra: t('Domains container', 'Contêiner de domínios'),
-        },
-        {
-          key: 'sites',
-          icon: <GpmFolderIcon badge="site" />,
-          name: 'Sites',
-          extra: t('Active Directory Sites', 'Sites do Active Directory'),
-        },
-        {
-          key: 'modeling',
-          icon: <GpmRootIcon />,
-          name: t('Group Policy Modeling', 'Modelagem da Política de Grupo'),
-          extra: t('RSoP Simulation', 'Simulação RSoP'),
-        },
-        {
-          key: 'results',
-          icon: <GpmRootIcon />,
-          name: t('Group Policy Results', 'Resultados da Política de Grupo'),
-          extra: t('Applied results', 'Resultados aplicados'),
-        },
-      ];
+    if (selectedContainer.kind === 'ou' && domainContainer) {
+      for (const dlk of domainContainer.links) {
+        if (!dlk.enabled) continue;
+        if (selectedContainer.blockInheritance && !dlk.enforced) continue;
+        list.push({
+          order: ord++,
+          name: dlk.displayName,
+          location: domainName,
+          enforced: dlk.enforced,
+          enabled: dlk.enabled,
+          guid: dlk.guid,
+        });
+      }
     }
-    if (selectedNode === 'domains') {
-      return [
-        {
-          key: 'domain',
-          icon: <GpmForestIcon />,
-          name: domainName,
-          extra: t('Samba 4 AD DC Domain', 'Domínio Samba 4 AD DC'),
-        },
-      ];
-    }
-    if (selectedNode === 'domain') {
-      return [
-        {
-          key: 'gpo-ddp',
-          icon: <GpmPolicyIcon />,
-          name: 'Default Domain Policy',
-          extra: t('Linked GPO (Enabled)', 'GPO vinculada (Habilitado)'),
-        },
-        {
-          key: 'ou-dc',
-          icon: <GpmFolderIcon badge="ou" />,
-          name: 'Domain Controllers',
-          extra: t('Organizational Unit', 'Unidade Organizacional'),
-        },
-        {
-          key: 'gpos',
-          icon: <GpmFolderIcon />,
-          name: t('Group Policy Objects', 'Objetos de Política de Grupo'),
-          extra: t('GPOs repository', 'Repositório de GPOs'),
-        },
-      ];
-    }
-    if (selectedNode === 'ou-domain-controllers') {
-      return [
-        {
-          key: 'gpo-ddcp',
-          icon: <GpmPolicyIcon />,
-          name: 'Default Domain Controllers Policy',
-          extra: t('Linked GPO (Enabled)', 'GPO vinculada (Habilitado)'),
-        },
-      ];
-    }
-    if (selectedNode === 'gpos-folder') {
-      return [
-        {
-          key: 'gpo-ddp',
-          icon: <GpmPolicyIcon />,
-          name: 'Default Domain Policy',
-          extra: t('Enabled', 'Ativo'),
-        },
-        {
-          key: 'gpo-ddcp',
-          icon: <GpmPolicyIcon />,
-          name: 'Default Domain Controllers Policy',
-          extra: t('Enabled', 'Ativo'),
-        },
-      ];
-    }
-    return [];
-  };
+    return list;
+  }, [selectedContainer, domainContainer, domainName]);
 
-  const rows = renderContentRows();
+  const gpoActiveSummary = useMemo(() => {
+    if (!gpoDetails) return [];
+    const items: Array<{ category: string; setting: string; value: string }> = [];
+    const p = gpoDetails.policies;
+    if (p.restrictions.disableCmd) items.push({ category: t('Restrictions', 'Restrições'), setting: 'Prompt de Comando (CMD)', value: t('Blocked', 'Bloqueado') });
+    if (p.restrictions.disableRegedit) items.push({ category: t('Restrictions', 'Restrições'), setting: 'Editor de Registro (regedit)', value: t('Blocked', 'Bloqueado') });
+    if (p.restrictions.disableControlPanel) items.push({ category: t('Restrictions', 'Restrições'), setting: 'Painel de Controle / Configurações', value: t('Blocked', 'Bloqueado') });
+    if (p.restrictions.disableTaskManager) items.push({ category: t('Restrictions', 'Restrições'), setting: 'Gerenciador de Tarefas', value: t('Blocked', 'Bloqueado') });
+    if (p.restrictions.blockRemovableStorage) items.push({ category: t('Restrictions', 'Restrições'), setting: 'Armazenamento Removível (USB)', value: t('Blocked', 'Bloqueado') });
+    if (p.logonSecurity.legalNoticeCaption || p.logonSecurity.legalNoticeText) {
+      items.push({ category: t('Logon Security', 'Segurança de Logon'), setting: 'Aviso legal pré-logon', value: p.logonSecurity.legalNoticeCaption || t('Configured', 'Configurado') });
+    }
+    if (p.logonSecurity.cachedLogonsCount !== null) {
+      items.push({ category: t('Logon Security', 'Segurança de Logon'), setting: 'Logons offline em cache', value: String(p.logonSecurity.cachedLogonsCount) });
+    }
+    if (p.logonSecurity.screenLockTimeoutSec !== null) {
+      items.push({ category: t('Logon Security', 'Segurança de Logon'), setting: 'Bloqueio automático de tela', value: `${p.logonSecurity.screenLockTimeoutSec}s` });
+    }
+    if (p.logonSecurity.wallpaperPath) {
+      items.push({ category: t('Logon Security', 'Segurança de Logon'), setting: 'Papel de parede corporativo', value: p.logonSecurity.wallpaperPath });
+    }
+    if (p.networkAndUpdates.noAutoRebootWithLoggedOnUsers) {
+      items.push({ category: t('Windows Update', 'Windows Update'), setting: 'Sem reinício automático com usuário logado', value: t('Enabled', 'Habilitado') });
+    }
+    if (p.networkAndUpdates.proxyEnabled && p.networkAndUpdates.proxyServer) {
+      items.push({ category: t('Proxy', 'Proxy'), setting: 'Proxy corporativo', value: p.networkAndUpdates.proxyServer });
+    }
+    for (const dm of p.driveMaps) {
+      items.push({ category: t('Drive Maps', 'Unidades de Rede'), setting: `${dm.letter}: (${dm.label || 'SMB'})`, value: dm.path });
+    }
+    if (gpoDetails.domainPasswordPolicy) {
+      const pw = gpoDetails.domainPasswordPolicy;
+      items.push({
+        category: t('Password Policy', 'Política de Senha'),
+        setting: t('Complexity / Min length / History', 'Complexidade / Tamanho mín. / Histórico'),
+        value: `${pw.complexity === 'on' ? t('On', 'Ativa') : t('Off', 'Inativa')} • ${pw.minPwdLength} chars • hist ${pw.historyLength}`,
+      });
+      items.push({
+        category: t('Account Lockout', 'Bloqueio de Conta'),
+        setting: t('Threshold / Duration / Reset', 'Tentativas / Duração / Reset'),
+        value:
+          pw.accountLockoutThreshold > 0
+            ? `${pw.accountLockoutThreshold}x • ${pw.accountLockoutDuration} min • reset ${pw.resetAccountLockoutAfter} min`
+            : t('Disabled (0)', 'Desativado (0)'),
+      });
+    }
+    return items;
+  }, [gpoDetails, t]);
+
+  const canDeleteSelectedGpo = Boolean(selectedGpo && !selectedGpo.isProtected);
 
   return (
     <div className={styles.root}>
@@ -512,7 +909,7 @@ export function GroupPolicyView() {
           </MenuTrigger>
           <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
-              <MenuItem onClick={() => selectTreeNode('root')}>
+              <MenuItem onClick={() => void loadOverview()}>
                 {t('Refresh console', 'Atualizar console')}
               </MenuItem>
             </MenuList>
@@ -526,11 +923,41 @@ export function GroupPolicyView() {
           </MenuTrigger>
           <MenuPopover className="opn-mmc-menu-popover">
             <MenuList>
-              <MenuItem disabled>
+              <MenuItem
+                onClick={() => {
+                  setNewGpoName('');
+                  setCreateOpen(true);
+                }}
+              >
                 {t('New Group Policy Object...', 'Novo Objeto de Política de Grupo...')}
               </MenuItem>
-              <MenuItem disabled>
-                {t('Link an Existing GPO...', 'Vincular um GPO Existente...')}
+              <MenuItem
+                disabled={!selectedContainer || availableGposToLink.length === 0}
+                onClick={() => {
+                  if (availableGposToLink.length > 0) {
+                    setLinkSelectedGuid(availableGposToLink[0].guid);
+                    setLinkEnforced(false);
+                    setLinkModalOpen(true);
+                  }
+                }}
+              >
+                {t('Link an Existing GPO...', 'Vincular uma GPO Existente...')}
+              </MenuItem>
+              <MenuItem
+                disabled={!selectedGpo || !gpoDetails || selectedNode.kind !== 'gpo'}
+                onClick={() => setEditorOpen(true)}
+              >
+                {t('Edit Policies...', 'Editar Políticas...')}
+              </MenuItem>
+              <MenuItem
+                disabled={!canDeleteSelectedGpo}
+                onClick={() => {
+                  if (selectedGpo && !selectedGpo.isProtected) {
+                    setDeleteTarget(selectedGpo);
+                  }
+                }}
+              >
+                {t('Delete GPO...', 'Excluir GPO...')}
               </MenuItem>
             </MenuList>
           </MenuPopover>
@@ -542,12 +969,6 @@ export function GroupPolicyView() {
         >
           {t('View', 'Exibir')}
         </Button>
-        <Button appearance="subtle" className={styles.menuBarBtn}>
-          {t('Window', 'Janela')}
-        </Button>
-        <Button appearance="subtle" className={styles.menuBarBtn}>
-          {t('Help', 'Ajuda')}
-        </Button>
       </div>
 
       {/* Barra de Ferramentas MMC */}
@@ -557,16 +978,9 @@ export function GroupPolicyView() {
           appearance="subtle"
           className={styles.toolbarBtn}
           icon={<ArrowLeft20Regular style={{ color: '#2563EB' }} />}
+          title={t('Back to GPOs', 'Voltar para Objetos de Política de Grupo')}
           aria-label={t('Back', 'Voltar')}
-          onClick={() => selectTreeNode('root')}
-        />
-        <Button
-          size="small"
-          appearance="subtle"
-          className={styles.toolbarBtn}
-          icon={<ArrowRight20Regular />}
-          aria-label={t('Forward', 'Avançar')}
-          disabled
+          onClick={() => selectNode({ kind: 'gpos-folder' })}
         />
         <Divider vertical style={{ height: '18px', margin: '0 3px' }} />
         <Button
@@ -585,16 +999,37 @@ export function GroupPolicyView() {
           icon={<ArrowClockwise20Regular style={{ color: '#16A34A' }} />}
           title={t('Refresh', 'Atualizar')}
           aria-label={t('Refresh', 'Atualizar')}
-          onClick={() => selectTreeNode(selectedNode)}
+          onClick={() => {
+            void loadOverview();
+            if (selectedGpoGuid) void loadSelectedGpoDetails(selectedGpoGuid);
+          }}
         />
         <Divider vertical style={{ height: '18px', margin: '0 3px' }} />
         <Button
           size="small"
           appearance="subtle"
           className={styles.toolbarBtn}
-          icon={<QuestionCircle20Regular style={{ color: '#2563EB' }} />}
-          title={t('Help', 'Ajuda')}
-          aria-label={t('Help', 'Ajuda')}
+          icon={<Add20Regular style={{ color: '#2563EB' }} />}
+          title={t('New Group Policy Object', 'Novo Objeto de Política de Grupo')}
+          aria-label={t('New GPO', 'Nova GPO')}
+          onClick={() => {
+            setNewGpoName('');
+            setCreateOpen(true);
+          }}
+        />
+        <Button
+          size="small"
+          appearance="subtle"
+          className={styles.toolbarBtn}
+          icon={<Delete20Regular style={{ color: canDeleteSelectedGpo ? '#DC2626' : '#9CA3AF' }} />}
+          title={t('Delete selected GPO', 'Excluir GPO selecionada')}
+          aria-label={t('Delete GPO', 'Excluir GPO')}
+          disabled={!canDeleteSelectedGpo}
+          onClick={() => {
+            if (selectedGpo && !selectedGpo.isProtected) {
+              setDeleteTarget(selectedGpo);
+            }
+          }}
         />
       </div>
 
@@ -605,10 +1040,8 @@ export function GroupPolicyView() {
             <aside className={styles.treePane} style={{ width: `${treeWidth}px` }}>
               <button
                 type="button"
-                className={`${styles.treeRow} ${
-                  selectedNode === 'root' ? styles.treeRowActive : ''
-                }`}
-                onClick={() => selectTreeNode('root')}
+                className={`${styles.treeRow} ${selectedNode.kind === 'root' ? styles.treeRowActive : ''}`}
+                onClick={() => selectNode({ kind: 'root' })}
               >
                 <GpmRootIcon />
                 <span>{t('Group Policy Management', 'Gerenciamento de Política de Grupo')}</span>
@@ -617,13 +1050,11 @@ export function GroupPolicyView() {
               {/* Floresta */}
               <button
                 type="button"
-                className={`${styles.treeRow} ${
-                  selectedNode === 'forest' ? styles.treeRowActive : ''
-                }`}
+                className={`${styles.treeRow} ${selectedNode.kind === 'forest' ? styles.treeRowActive : ''}`}
                 style={{ paddingLeft: '14px' }}
                 onClick={() => {
                   setForestExpanded((prev) => !prev);
-                  selectTreeNode('forest');
+                  selectNode({ kind: 'forest' });
                 }}
               >
                 <span className={styles.treeChevron}>
@@ -638,13 +1069,11 @@ export function GroupPolicyView() {
                   {/* Domínios */}
                   <button
                     type="button"
-                    className={`${styles.treeRow} ${
-                      selectedNode === 'domains' ? styles.treeRowActive : ''
-                    }`}
+                    className={`${styles.treeRow} ${selectedNode.kind === 'domains' ? styles.treeRowActive : ''}`}
                     style={{ paddingLeft: '28px' }}
                     onClick={() => {
                       setDomainsExpanded((prev) => !prev);
-                      selectTreeNode('domains');
+                      selectNode({ kind: 'domains' });
                     }}
                   >
                     <span className={styles.treeChevron}>
@@ -654,17 +1083,20 @@ export function GroupPolicyView() {
                     <span>{t('Domains', 'Domínios')}</span>
                   </button>
 
-                  {domainsExpanded && (
+                  {domainsExpanded && domainContainer && (
                     <>
+                      {/* Domínio Raiz */}
                       <button
                         type="button"
                         className={`${styles.treeRow} ${
-                          selectedNode === 'domain' ? styles.treeRowActive : ''
+                          selectedNode.kind === 'container' && selectedNode.dn === domainContainer.dn
+                            ? styles.treeRowActive
+                            : ''
                         }`}
                         style={{ paddingLeft: '42px' }}
                         onClick={() => {
                           setDomainExpanded((prev) => !prev);
-                          selectTreeNode('domain');
+                          selectNode({ kind: 'container', dn: domainContainer.dn });
                         }}
                       >
                         <span className={styles.treeChevron}>
@@ -676,61 +1108,81 @@ export function GroupPolicyView() {
 
                       {domainExpanded && (
                         <>
-                          <button
-                            type="button"
-                            className={`${styles.treeRow} ${
-                              selectedNode === 'gpo-default-domain' ? styles.treeRowActive : ''
-                            }`}
-                            style={{ paddingLeft: '62px' }}
-                            onClick={() => selectTreeNode('gpo-default-domain')}
-                          >
-                            <span className={styles.treeChevron} />
-                            <GpmPolicyIcon />
-                            <span>Default Domain Policy</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            className={`${styles.treeRow} ${
-                              selectedNode === 'ou-domain-controllers' ? styles.treeRowActive : ''
-                            }`}
-                            style={{ paddingLeft: '58px' }}
-                            onClick={() => {
-                              setDcOuExpanded((prev) => !prev);
-                              selectTreeNode('ou-domain-controllers');
-                            }}
-                          >
-                            <span className={styles.treeChevron}>
-                              {dcOuExpanded ? <ChevronDown16Regular /> : <ChevronRight16Regular />}
-                            </span>
-                            <GpmFolderIcon badge="ou" />
-                            <span>Domain Controllers</span>
-                          </button>
-
-                          {dcOuExpanded && (
+                          {/* GPOs vinculadas diretamente à raiz do domínio */}
+                          {domainContainer.links.map((lk) => (
                             <button
+                              key={`dom-link-${lk.guid}`}
                               type="button"
                               className={`${styles.treeRow} ${
-                                selectedNode === 'gpo-default-dc' ? styles.treeRowActive : ''
+                                selectedNode.kind === 'gpo' && selectedNode.guid === lk.guid ? styles.treeRowActive : ''
                               }`}
-                              style={{ paddingLeft: '78px' }}
-                              onClick={() => selectTreeNode('gpo-default-dc')}
+                              style={{ paddingLeft: '62px' }}
+                              onClick={() => selectNode({ kind: 'gpo', guid: lk.guid })}
                             >
                               <span className={styles.treeChevron} />
-                              <GpmPolicyIcon />
-                              <span>Default Domain Controllers Policy</span>
+                              <GpmPolicyIcon disabled={!lk.enabled || lk.gpoStatus === 'disabled'} />
+                              <span>{lk.displayName}</span>
                             </button>
-                          )}
+                          ))}
 
+                          {/* OUs reais do Active Directory */}
+                          {ouContainers.map((ou) => {
+                            const isExp = Boolean(expandedOus[ou.dn]);
+                            return (
+                              <div key={ou.dn}>
+                                <button
+                                  type="button"
+                                  className={`${styles.treeRow} ${
+                                    selectedNode.kind === 'container' && selectedNode.dn === ou.dn
+                                      ? styles.treeRowActive
+                                      : ''
+                                  }`}
+                                  style={{ paddingLeft: '58px' }}
+                                  onClick={() => {
+                                    setExpandedOus((prev) => ({ ...prev, [ou.dn]: !prev[ou.dn] }));
+                                    selectNode({ kind: 'container', dn: ou.dn });
+                                  }}
+                                >
+                                  <span className={styles.treeChevron}>
+                                    {ou.links.length > 0 ? (
+                                      isExp ? <ChevronDown16Regular /> : <ChevronRight16Regular />
+                                    ) : null}
+                                  </span>
+                                  <GpmFolderIcon badge={ou.blockInheritance ? 'blocked' : 'ou'} />
+                                  <span>{ou.name}</span>
+                                </button>
+                                {isExp &&
+                                  ou.links.map((lk) => (
+                                    <button
+                                      key={`ou-link-${ou.dn}-${lk.guid}`}
+                                      type="button"
+                                      className={`${styles.treeRow} ${
+                                        selectedNode.kind === 'gpo' && selectedNode.guid === lk.guid
+                                          ? styles.treeRowActive
+                                          : ''
+                                      }`}
+                                      style={{ paddingLeft: '78px' }}
+                                      onClick={() => selectNode({ kind: 'gpo', guid: lk.guid })}
+                                    >
+                                      <span className={styles.treeChevron} />
+                                      <GpmPolicyIcon disabled={!lk.enabled || lk.gpoStatus === 'disabled'} />
+                                      <span>{lk.displayName}</span>
+                                    </button>
+                                  ))}
+                              </div>
+                            );
+                          })}
+
+                          {/* Pasta Objetos de Política de Grupo */}
                           <button
                             type="button"
                             className={`${styles.treeRow} ${
-                              selectedNode === 'gpos-folder' ? styles.treeRowActive : ''
+                              selectedNode.kind === 'gpos-folder' ? styles.treeRowActive : ''
                             }`}
                             style={{ paddingLeft: '58px' }}
                             onClick={() => {
                               setGposExpanded((prev) => !prev);
-                              selectTreeNode('gpos-folder');
+                              selectNode({ kind: 'gpos-folder' });
                             }}
                           >
                             <span className={styles.treeChevron}>
@@ -740,109 +1192,28 @@ export function GroupPolicyView() {
                             <span>{t('Group Policy Objects', 'Objetos de Política de Grupo')}</span>
                           </button>
 
-                          {gposExpanded && (
-                            <>
+                          {gposExpanded &&
+                            (overview?.gpos ?? []).map((gpo) => (
                               <button
+                                key={`gpo-item-${gpo.guid}`}
                                 type="button"
                                 className={`${styles.treeRow} ${
-                                  selectedNode === 'gpo-default-domain' ? styles.treeRowActive : ''
+                                  selectedNode.kind === 'gpo' && selectedNode.guid === gpo.guid
+                                    ? styles.treeRowActive
+                                    : ''
                                 }`}
                                 style={{ paddingLeft: '78px' }}
-                                onClick={() => selectTreeNode('gpo-default-domain')}
+                                onClick={() => selectNode({ kind: 'gpo', guid: gpo.guid })}
                               >
                                 <span className={styles.treeChevron} />
-                                <GpmPolicyIcon />
-                                <span>Default Domain Policy</span>
+                                <GpmPolicyIcon disabled={gpo.status === 'disabled'} />
+                                <span>{gpo.displayName}</span>
                               </button>
-                              <button
-                                type="button"
-                                className={`${styles.treeRow} ${
-                                  selectedNode === 'gpo-default-dc' ? styles.treeRowActive : ''
-                                }`}
-                                style={{ paddingLeft: '78px' }}
-                                onClick={() => selectTreeNode('gpo-default-dc')}
-                              >
-                                <span className={styles.treeChevron} />
-                                <GpmPolicyIcon />
-                                <span>Default Domain Controllers Policy</span>
-                              </button>
-                            </>
-                          )}
-
-                          <button
-                            type="button"
-                            className={`${styles.treeRow} ${
-                              selectedNode === 'wmi-filters' ? styles.treeRowActive : ''
-                            }`}
-                            style={{ paddingLeft: '58px' }}
-                            onClick={() => selectTreeNode('wmi-filters')}
-                          >
-                            <span className={styles.treeChevron}>
-                              <ChevronRight16Regular />
-                            </span>
-                            <GpmFolderIcon badge="wmi" />
-                            <span>{t('WMI Filters', 'Filtros WMI')}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            className={`${styles.treeRow} ${
-                              selectedNode === 'starter-gpos' ? styles.treeRowActive : ''
-                            }`}
-                            style={{ paddingLeft: '58px' }}
-                            onClick={() => selectTreeNode('starter-gpos')}
-                          >
-                            <span className={styles.treeChevron}>
-                              <ChevronRight16Regular />
-                            </span>
-                            <GpmFolderIcon badge="starter" />
-                            <span>{t('Starter GPOs', 'GPOs de Início')}</span>
-                          </button>
+                            ))}
                         </>
                       )}
                     </>
                   )}
-
-                  {/* Sites */}
-                  <button
-                    type="button"
-                    className={`${styles.treeRow} ${
-                      selectedNode === 'sites' ? styles.treeRowActive : ''
-                    }`}
-                    style={{ paddingLeft: '28px' }}
-                    onClick={() => selectTreeNode('sites')}
-                  >
-                    <span className={styles.treeChevron}>
-                      <ChevronRight16Regular />
-                    </span>
-                    <GpmFolderIcon badge="site" />
-                    <span>Sites</span>
-                  </button>
-
-                  {/* Modelagem e Resultados */}
-                  <button
-                    type="button"
-                    className={`${styles.treeRow} ${
-                      selectedNode === 'modeling' ? styles.treeRowActive : ''
-                    }`}
-                    style={{ paddingLeft: '42px' }}
-                    onClick={() => selectTreeNode('modeling')}
-                  >
-                    <GpmRootIcon />
-                    <span>{t('Group Policy Modeling', 'Modelagem da Política de Grupo')}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    className={`${styles.treeRow} ${
-                      selectedNode === 'results' ? styles.treeRowActive : ''
-                    }`}
-                    style={{ paddingLeft: '42px' }}
-                    onClick={() => selectTreeNode('results')}
-                  >
-                    <GpmRootIcon />
-                    <span>{t('Group Policy Results', 'Resultados da Política de Grupo')}</span>
-                  </button>
                 </>
               )}
             </aside>
@@ -859,139 +1230,524 @@ export function GroupPolicyView() {
           </>
         )}
 
-        {/* Painel direito estilo Windows GPMC */}
+        {/* Painel direito estilo Windows Server GPMC */}
         <main className={styles.contentPane}>
-          <div className={styles.contentHeading}>{getHeadingTitle()}</div>
+          <div className={styles.contentHeading}>
+            <span>{getHeadingTitle()}</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {selectedNode.kind === 'gpo' && selectedGpo && (
+                <button
+                  type="button"
+                  style={{ ...winBtnStyle, borderColor: '#0078D4', fontWeight: 600 }}
+                  disabled={!gpoDetails || detailsLoading}
+                  onClick={() => setEditorOpen(true)}
+                >
+                  {t('Edit Policies...', 'Editar Políticas...')}
+                </button>
+              )}
+              {selectedNode.kind === 'gpos-folder' && (
+                <button
+                  type="button"
+                  style={winBtnStyle}
+                  onClick={() => {
+                    setNewGpoName('');
+                    setCreateOpen(true);
+                  }}
+                >
+                  {t('New GPO...', 'Nova GPO...')}
+                </button>
+              )}
+              {selectedContainer && (
+                <>
+                  <button
+                    type="button"
+                    style={winBtnStyle}
+                    disabled={linkBusy || availableGposToLink.length === 0}
+                    onClick={() => {
+                      if (availableGposToLink.length > 0) {
+                        setLinkSelectedGuid(availableGposToLink[0].guid);
+                        setLinkEnforced(false);
+                        setLinkModalOpen(true);
+                      }
+                    }}
+                  >
+                    {t('Link GPO...', 'Vincular GPO...')}
+                  </button>
+                  {selectedContainer.kind === 'ou' && (
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        fontSize: '12px',
+                        fontWeight: 400,
+                        color: '#1F2937',
+                        cursor: 'pointer',
+                        userSelect: 'none',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedContainer.blockInheritance}
+                        disabled={linkBusy}
+                        onChange={() => void handleToggleBlockInheritance()}
+                      />
+                      <span>{t('Block Inheritance', 'Bloquear Herança')}</span>
+                    </label>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
 
+          {errorMsg && (
+            <div className={`${styles.banner} ${styles.bannerError}`}>
+              <span>{errorMsg}</span>
+              <button type="button" style={{ ...winBtnStyle, minWidth: 'auto', height: '20px' }} onClick={() => setErrorMsg(null)}>
+                ×
+              </button>
+            </div>
+          )}
+
+          {successMsg && (
+            <div className={`${styles.banner} ${styles.bannerSuccess}`}>
+              <span>{successMsg}</span>
+              <button type="button" style={{ ...winBtnStyle, minWidth: 'auto', height: '20px' }} onClick={() => setSuccessMsg(null)}>
+                ×
+              </button>
+            </div>
+          )}
+
+          {/* Abas conforme tipo de nó selecionado */}
           <div className={styles.tabsRow}>
-            {isGpoSelected ? (
+            {selectedNode.kind === 'gpo' ? (
               <>
                 <button
                   type="button"
-                  className={`${styles.tabBtn} ${
-                    activeTab === 'scope' ? styles.tabBtnActive : ''
-                  }`}
+                  className={`${styles.tabBtn} ${activeTab === 'scope' ? styles.tabBtnActive : ''}`}
                   onClick={() => setActiveTab('scope')}
                 >
                   {t('Scope', 'Escopo')}
                 </button>
                 <button
                   type="button"
-                  className={`${styles.tabBtn} ${
-                    activeTab === 'details' ? styles.tabBtnActive : ''
-                  }`}
+                  className={`${styles.tabBtn} ${activeTab === 'details' ? styles.tabBtnActive : ''}`}
                   onClick={() => setActiveTab('details')}
                 >
                   {t('Details', 'Detalhes')}
                 </button>
                 <button
                   type="button"
-                  className={`${styles.tabBtn} ${
-                    activeTab === 'settings' ? styles.tabBtnActive : ''
-                  }`}
+                  className={`${styles.tabBtn} ${activeTab === 'settings' ? styles.tabBtnActive : ''}`}
                   onClick={() => setActiveTab('settings')}
                 >
                   {t('Settings', 'Configurações')}
                 </button>
+              </>
+            ) : selectedNode.kind === 'container' ? (
+              <>
                 <button
                   type="button"
-                  className={`${styles.tabBtn} ${
-                    activeTab === 'delegation' ? styles.tabBtnActive : ''
-                  }`}
-                  onClick={() => setActiveTab('delegation')}
+                  className={`${styles.tabBtn} ${activeTab === 'linked' ? styles.tabBtnActive : ''}`}
+                  onClick={() => setActiveTab('linked')}
                 >
-                  {t('Delegation', 'Delegação')}
+                  {t('Linked Group Policy Objects', 'Objetos Vinculados')}
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.tabBtn} ${activeTab === 'inheritance' ? styles.tabBtnActive : ''}`}
+                  onClick={() => setActiveTab('inheritance')}
+                >
+                  {t('Group Policy Inheritance', 'Herança de Política de Grupo')}
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                className={`${styles.tabBtn} ${styles.tabBtnActive}`}
-              >
+              <button type="button" className={`${styles.tabBtn} ${styles.tabBtnActive}`}>
                 {t('Contents', 'Conteúdo')}
               </button>
             )}
           </div>
 
           <div className={styles.tabSurface}>
-            {!isGpoSelected ? (
+            {loading && !overview ? (
+              <div className={styles.detailsBody}>
+                <span>{t('Loading Group Policy Objects from Samba 4 AD DC...', 'Carregando Objetos de Política de Grupo do Samba 4 AD DC...')}</span>
+              </div>
+            ) : selectedNode.kind === 'gpos-folder' ? (
               <table className={styles.mmcTable}>
                 <thead>
                   <tr>
-                    <th className={styles.mmcTh} style={{ width: '48%' }}>
-                      {t('Name', 'Nome')}
-                    </th>
-                    <th className={styles.mmcTh} style={{ width: '52%' }}>
-                      {t('Description', 'Descrição')}
-                    </th>
+                    <th className={styles.mmcTh} style={{ width: '32%' }}>{t('Name', 'Nome')}</th>
+                    <th className={styles.mmcTh} style={{ width: '28%' }}>GUID</th>
+                    <th className={styles.mmcTh} style={{ width: '20%' }}>{t('Status', 'Status')}</th>
+                    <th className={styles.mmcTh} style={{ width: '10%' }}>{t('Version', 'Versão')}</th>
+                    <th className={styles.mmcTh} style={{ width: '10%' }}>{t('Modified', 'Alterada')}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((row) => (
+                  {(overview?.gpos ?? []).map((gpo) => (
                     <tr
-                      key={row.key}
-                      className={`${styles.mmcTr} ${
-                        selectedRowKey === row.key ? styles.mmcTrSelected : ''
-                      }`}
-                      onClick={() => setSelectedRowKey(row.key)}
+                      key={gpo.guid}
+                      className={`${styles.mmcTr} ${selectedRowKey === gpo.guid ? styles.mmcTrSelected : ''}`}
+                      onClick={() => setSelectedRowKey(gpo.guid)}
+                      onDoubleClick={() => selectNode({ kind: 'gpo', guid: gpo.guid })}
                     >
                       <td className={styles.mmcTd}>
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                          {row.icon}
-                          <span>{row.name}</span>
+                          <GpmPolicyIcon disabled={gpo.status === 'disabled'} />
+                          <span>{gpo.displayName}</span>
                         </span>
                       </td>
-                      <td className={styles.mmcTd}>{row.extra}</td>
+                      <td className={styles.mmcTd} style={{ fontFamily: 'monospace', fontSize: '11px' }}>{gpo.guid}</td>
+                      <td className={styles.mmcTd}>{statusLabel(gpo.status)}</td>
+                      <td className={styles.mmcTd}>{`U:${gpo.userVersion} / C:${gpo.machineVersion}`}</td>
+                      <td className={styles.mmcTd}>{formatAdTimestamp(gpo.whenChanged)}</td>
                     </tr>
                   ))}
-                  {rows.length === 0 && (
-                    <tr>
-                      <td
-                        colSpan={2}
-                        style={{ padding: '10px 12px', color: '#6B7280', fontSize: '12px' }}
-                      >
-                        {t(
-                          'No items displayed in this container. Samba 4 AD DC GPO integration will be connected in the next steps.',
-                          'Nenhum item exibido neste contêiner. A integração com GPOs do Samba 4 AD DC será conectada nas próximas etapas.'
-                        )}
-                      </td>
-                    </tr>
-                  )}
                 </tbody>
               </table>
-            ) : (
-              <div className={styles.detailsBody}>
-                <strong>{getHeadingTitle()}</strong>
-                <span>{t('Domain', 'Domínio')}: {domainName}</span>
-                <span>
-                  {t('Current tab', 'Aba atual')}:{' '}
-                  {activeTab === 'scope'
-                    ? t(
-                        'Scope (Links and Security Filtering)',
-                        'Escopo (Links e Filtragem de Segurança)'
-                      )
-                    : activeTab === 'details'
-                      ? t(
-                          'Details (Status, Version, and Owner)',
-                          'Detalhes (Status, Versão e Proprietário)'
-                        )
-                      : activeTab === 'settings'
-                        ? t(
-                            'Settings (Computer and User Policies)',
-                            'Configurações (Políticas de Computador e Usuário)'
-                          )
-                        : t(
-                            'Delegation (GPO Permissions)',
-                            'Delegação (Permissões do GPO)'
-                          )}
-                </span>
-                <span style={{ color: '#6B7280' }}>
-                  {t(
-                    'Reading and editing GPOs via samba-tool gpo will be integrated in the next step.',
-                    'Leitura e edição real de GPOs via samba-tool gpo será integrada na próxima etapa.'
+            ) : selectedNode.kind === 'container' && selectedContainer ? (
+              activeTab === 'linked' ? (
+                <table className={styles.mmcTable}>
+                  <thead>
+                    <tr>
+                      <th className={styles.mmcTh} style={{ width: '9%' }}>{t('Order', 'Ordem')}</th>
+                      <th className={styles.mmcTh} style={{ width: '33%' }}>{t('Group Policy Object', 'Objeto de Política de Grupo')}</th>
+                      <th className={styles.mmcTh} style={{ width: '11%' }}>{t('Enforced', 'Imposto')}</th>
+                      <th className={styles.mmcTh} style={{ width: '13%' }}>{t('Link Enabled', 'Vínculo Ativo')}</th>
+                      <th className={styles.mmcTh} style={{ width: '15%' }}>{t('GPO Status', 'Status')}</th>
+                      <th className={styles.mmcTh} style={{ width: '19%' }}>{t('Actions', 'Ações')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {selectedContainer.links.map((lk, idx) => (
+                      <tr
+                        key={lk.guid}
+                        className={`${styles.mmcTr} ${selectedRowKey === lk.guid ? styles.mmcTrSelected : ''}`}
+                        onClick={() => setSelectedRowKey(lk.guid)}
+                        onDoubleClick={() => selectNode({ kind: 'gpo', guid: lk.guid })}
+                      >
+                        <td className={styles.mmcTd}>{lk.order}</td>
+                        <td className={styles.mmcTd}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <GpmPolicyIcon disabled={!lk.enabled || lk.gpoStatus === 'disabled'} />
+                            <span>{lk.displayName}</span>
+                          </span>
+                        </td>
+                        <td className={styles.mmcTd}>
+                          <input
+                            type="checkbox"
+                            checked={lk.enforced}
+                            disabled={linkBusy}
+                            aria-label={t('Enforced', 'Imposto')}
+                            onChange={() => void handleToggleLinkFlag(lk, 'enforced')}
+                          />
+                        </td>
+                        <td className={styles.mmcTd}>
+                          <input
+                            type="checkbox"
+                            checked={lk.enabled}
+                            disabled={linkBusy}
+                            aria-label={t('Link Enabled', 'Vínculo Ativo')}
+                            onChange={() => void handleToggleLinkFlag(lk, 'enabled')}
+                          />
+                        </td>
+                        <td className={styles.mmcTd}>{statusLabel(lk.gpoStatus)}</td>
+                        <td className={styles.mmcTd}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                            <button
+                              type="button"
+                              title={t('Move Up', 'Mover para cima')}
+                              disabled={linkBusy || idx === 0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleMoveLink(idx, -1);
+                              }}
+                              style={{ ...winBtnStyle, minWidth: '22px', height: '20px', padding: '0 4px' }}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              title={t('Move Down', 'Mover para baixo')}
+                              disabled={linkBusy || idx === selectedContainer.links.length - 1}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleMoveLink(idx, 1);
+                              }}
+                              style={{ ...winBtnStyle, minWidth: '22px', height: '20px', padding: '0 4px' }}
+                            >
+                              ↓
+                            </button>
+                            <button
+                              type="button"
+                              title={t('Unlink GPO', 'Desvincular GPO')}
+                              disabled={linkBusy}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleUnlinkGpo(lk);
+                              }}
+                              style={{ ...winBtnStyle, minWidth: 'auto', height: '20px', padding: '0 6px', fontSize: '11px' }}
+                            >
+                              {t('Unlink', 'Desvincular')}
+                            </button>
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                    {selectedContainer.links.length === 0 && (
+                      <tr>
+                        <td colSpan={6} style={{ padding: '12px', color: '#6B7280' }}>
+                          {t('No GPOs linked to this container. Click "Link GPO..." to attach one.', 'Nenhuma GPO vinculada a este contêiner. Clique em "Vincular GPO..." para associar uma.')}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              ) : (
+                <table className={styles.mmcTable}>
+                  <thead>
+                    <tr>
+                      <th className={styles.mmcTh} style={{ width: '12%' }}>{t('Precedence', 'Precedência')}</th>
+                      <th className={styles.mmcTh} style={{ width: '42%' }}>{t('Name', 'Nome')}</th>
+                      <th className={styles.mmcTh} style={{ width: '30%' }}>{t('Location', 'Local de Vínculo')}</th>
+                      <th className={styles.mmcTh} style={{ width: '16%' }}>{t('Enforced', 'Imposto')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {effectiveInheritance.map((item) => (
+                      <tr
+                        key={`${item.location}-${item.guid}`}
+                        className={styles.mmcTr}
+                        onDoubleClick={() => selectNode({ kind: 'gpo', guid: item.guid })}
+                      >
+                        <td className={styles.mmcTd}>{item.order}</td>
+                        <td className={styles.mmcTd}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <GpmPolicyIcon />
+                            <span>{item.name}</span>
+                          </span>
+                        </td>
+                        <td className={styles.mmcTd}>{item.location}</td>
+                        <td className={styles.mmcTd}>{item.enforced ? t('Yes', 'Sim') : t('No', 'Não')}</td>
+                      </tr>
+                    ))}
+                    {effectiveInheritance.length === 0 && (
+                      <tr>
+                        <td colSpan={4} style={{ padding: '12px', color: '#6B7280' }}>
+                          {t('No inherited GPOs apply to this container.', 'Nenhuma GPO herdada se aplica a este contêiner.')}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              )
+            ) : selectedNode.kind === 'gpo' && selectedGpo ? (
+              activeTab === 'scope' ? (
+                <div className={styles.detailsBody}>
+                  <div style={{ fontWeight: 600 }}>{t('Links — Display all locations where this GPO is linked:', 'Vínculos — Locais onde esta GPO está vinculada:')}</div>
+                  <table className={styles.mmcTable} style={{ border: '1px solid #E5E7EB' }}>
+                    <thead>
+                      <tr>
+                        <th className={styles.mmcTh} style={{ width: '45%' }}>{t('Location', 'Local')}</th>
+                        <th className={styles.mmcTh} style={{ width: '18%' }}>{t('Enforced', 'Imposto')}</th>
+                        <th className={styles.mmcTh} style={{ width: '18%' }}>{t('Link Enabled', 'Vínculo Ativo')}</th>
+                        <th className={styles.mmcTh} style={{ width: '19%' }}>{t('Path (DN)', 'Caminho (DN)')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(gpoDetails?.linkedTo ?? []).map((loc) => (
+                        <tr key={loc.containerDn} className={styles.mmcTr}>
+                          <td className={styles.mmcTd}>{loc.containerKind === 'domain' ? domainName : loc.containerName}</td>
+                          <td className={styles.mmcTd}>{loc.enforced ? t('Yes', 'Sim') : t('No', 'Não')}</td>
+                          <td className={styles.mmcTd}>{loc.enabled ? t('Yes', 'Sim') : t('No', 'Não')}</td>
+                          <td className={styles.mmcTd} style={{ fontFamily: 'monospace', fontSize: '11px' }}>{loc.containerDn}</td>
+                        </tr>
+                      ))}
+                      {!detailsLoading && (gpoDetails?.linkedTo ?? []).length === 0 && (
+                        <tr>
+                          <td colSpan={4} style={{ padding: '10px', color: '#6B7280' }}>
+                            {t('This GPO is not linked to any Domain or OU yet.', 'Esta GPO ainda não está vinculada ao Domínio ou a nenhuma OU.')}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+
+                  {/* Filtragem de Segurança (Fase 5) */}
+                  <div style={{ fontWeight: 600, marginTop: '8px' }}>
+                    {t(
+                      'Security Filtering — The settings in this GPO can only apply to the following groups, users, and computers:',
+                      'Filtragem de Segurança — Esta GPO será aplicada somente aos grupos, usuários ou computadores abaixo:'
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center', maxWidth: '540px' }}>
+                    <input
+                      type="text"
+                      placeholder={t('AD group or user (e.g. Authenticated Users, Financeiro)', 'Grupo ou usuário do AD (ex.: Authenticated Users, Financeiro)')}
+                      value={newTrusteeInput}
+                      disabled={filteringBusy}
+                      onChange={(e) => setNewTrusteeInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleAddSecurityTrustee();
+                      }}
+                      style={winInputStyle}
+                    />
+                    <button
+                      type="button"
+                      style={winBtnStyle}
+                      disabled={!newTrusteeInput.trim() || filteringBusy}
+                      onClick={() => void handleAddSecurityTrustee()}
+                    >
+                      {t('Add', 'Adicionar')}
+                    </button>
+                  </div>
+                  <table className={styles.mmcTable} style={{ border: '1px solid #E5E7EB', maxWidth: '540px' }}>
+                    <thead>
+                      <tr>
+                        <th className={styles.mmcTh} style={{ width: '55%' }}>{t('Name', 'Nome')}</th>
+                        <th className={styles.mmcTh} style={{ width: '28%' }}>SID</th>
+                        <th className={styles.mmcTh} style={{ width: '17%' }}>{t('Action', 'Ação')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(gpoDetails?.securityFiltering ?? [{ sid: 'AU', name: 'Authenticated Users' }]).map((tr, _, arr) => (
+                        <tr key={tr.sid} className={styles.mmcTr}>
+                          <td className={styles.mmcTd}>{tr.name}</td>
+                          <td className={styles.mmcTd} style={{ fontFamily: 'monospace', fontSize: '11px' }}>{tr.sid}</td>
+                          <td className={styles.mmcTd}>
+                            <button
+                              type="button"
+                              disabled={filteringBusy || arr.length <= 1}
+                              onClick={() => void handleRemoveSecurityTrustee(tr.sid)}
+                              style={{ ...winBtnStyle, minWidth: 'auto', height: '20px', padding: '0 6px', fontSize: '11px' }}
+                            >
+                              {t('Remove', 'Remover')}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : activeTab === 'details' ? (
+                <div className={styles.detailsBody}>
+                  <div className={styles.propGrid}>
+                    <span className={styles.propLabel}>{t('Domain:', 'Domínio:')}</span>
+                    <span>{domainName}</span>
+
+                    <span className={styles.propLabel}>{t('Unique ID (GUID):', 'ID Único (GUID):')}</span>
+                    <span style={{ fontFamily: 'monospace' }}>{selectedGpo.guid}</span>
+
+                    <span className={styles.propLabel}>{t('Created:', 'Criada em:')}</span>
+                    <span>{formatAdTimestamp(selectedGpo.whenCreated)}</span>
+
+                    <span className={styles.propLabel}>{t('Modified:', 'Modificada em:')}</span>
+                    <span>{formatAdTimestamp(selectedGpo.whenChanged)}</span>
+
+                    <span className={styles.propLabel}>{t('User version:', 'Versão de Usuário:')}</span>
+                    <span>{selectedGpo.userVersion} (AD / SYSVOL)</span>
+
+                    <span className={styles.propLabel}>{t('Computer version:', 'Versão de Computador:')}</span>
+                    <span>{selectedGpo.machineVersion} (AD / SYSVOL)</span>
+
+                    <span className={styles.propLabel}>{t('SYSVOL Path:', 'Caminho SYSVOL:')}</span>
+                    <span style={{ fontFamily: 'monospace', fontSize: '11px' }}>{selectedGpo.fileSysPath || '—'}</span>
+
+                    <span className={styles.propLabel}>{t('GPO Status:', 'Status da GPO:')}</span>
+                    <select
+                      value={selectedGpo.status}
+                      disabled={statusUpdating}
+                      onChange={(e) => void handleChangeGpoStatus(selectedGpo.guid, e.target.value as GpoStatusValue)}
+                      style={{ ...winInputStyle, maxWidth: '300px' }}
+                    >
+                      <option value="enabled">{statusLabel('enabled')}</option>
+                      <option value="user_disabled">{statusLabel('user_disabled')}</option>
+                      <option value="computer_disabled">{statusLabel('computer_disabled')}</option>
+                      {!selectedGpo.isProtected && <option value="disabled">{statusLabel('disabled')}</option>}
+                    </select>
+                  </div>
+
+                  {selectedGpo.isProtected && (
+                    <div style={{ fontSize: '11.5px', color: '#1E40AF', backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', padding: '6px 10px', maxWidth: '680px' }}>
+                      {t(
+                        'Critical Active Directory default GPO: deletion and full disablement are protected.',
+                        'GPO padrão crítica do Active Directory: exclusão e desabilitação total estão bloqueadas por segurança.'
+                      )}
+                    </div>
                   )}
-                </span>
-              </div>
+                </div>
+              ) : (
+                <div className={styles.detailsBody}>
+                  {detailsLoading ? (
+                    <span>{t('Reading SYSVOL settings...', 'Lendo diretivas do SYSVOL...')}</span>
+                  ) : gpoActiveSummary.length === 0 ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', alignItems: 'flex-start' }}>
+                      <span style={{ color: '#6B7280' }}>
+                        {t(
+                          'No managed policies configured in this GPO yet.',
+                          'Nenhuma diretiva gerenciada configurada nesta GPO ainda.'
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        style={winBtnStyle}
+                        disabled={!gpoDetails}
+                        onClick={() => setEditorOpen(true)}
+                      >
+                        {t('Edit Policies...', 'Editar Políticas...')}
+                      </button>
+                    </div>
+                  ) : (
+                    <table className={styles.mmcTable} style={{ border: '1px solid #E5E7EB' }}>
+                      <thead>
+                        <tr>
+                          <th className={styles.mmcTh} style={{ width: '26%' }}>{t('Category', 'Categoria')}</th>
+                          <th className={styles.mmcTh} style={{ width: '40%' }}>{t('Policy', 'Diretiva')}</th>
+                          <th className={styles.mmcTh} style={{ width: '34%' }}>{t('Value', 'Valor')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {gpoActiveSummary.map((row, idx) => (
+                          <tr key={`${row.category}-${row.setting}-${idx}`} className={styles.mmcTr}>
+                            <td className={styles.mmcTd}>{row.category}</td>
+                            <td className={styles.mmcTd}>{row.setting}</td>
+                            <td className={styles.mmcTd}>{row.value}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
+              )
+            ) : (
+              <table className={styles.mmcTable}>
+                <thead>
+                  <tr>
+                    <th className={styles.mmcTh} style={{ width: '48%' }}>{t('Name', 'Nome')}</th>
+                    <th className={styles.mmcTh} style={{ width: '52%' }}>{t('Description', 'Descrição')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    className={styles.mmcTr}
+                    onDoubleClick={() => domainContainer && selectNode({ kind: 'container', dn: domainContainer.dn })}
+                  >
+                    <td className={styles.mmcTd}>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <GpmForestIcon />
+                        <span>{domainName}</span>
+                      </span>
+                    </td>
+                    <td className={styles.mmcTd}>
+                      {t(
+                        `Samba 4 AD DC Domain (${overview?.gpos.length ?? 0} GPOs, ${ouContainers.length} OUs)`,
+                        `Domínio Samba 4 AD DC (${overview?.gpos.length ?? 0} GPOs, ${ouContainers.length} OUs)`
+                      )}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
             )}
           </div>
         </main>
@@ -999,14 +1755,158 @@ export function GroupPolicyView() {
 
       <div className={styles.statusBar}>
         <span>
-          {isGpoSelected
-            ? t('GPO selected', 'GPO selecionado')
-            : `${rows.length} ${rows.length === 1 ? t('object', 'objeto') : t('objects', 'objetos')}`}
+          {overview
+            ? `${overview.gpos.length} GPO(s) • ${ouContainers.length} OU(s)`
+            : t('Loading...', 'Carregando...')}
         </span>
         <span>
           {t('Group Policy Management', 'Gerenciamento de Política de Grupo')} • {domainName}
         </span>
       </div>
+
+      {/* Modal Criar Nova GPO */}
+      {createOpen && (
+        <div className={styles.modalOverlay}>
+          <div className={styles.modalBox} role="dialog" aria-label={t('New GPO', 'Nova GPO')}>
+            <div className={styles.modalTitle}>{t('New Group Policy Object', 'Novo Objeto de Política de Grupo')}</div>
+            <div className={styles.modalContent}>
+              <label htmlFor="opn-new-gpo-name">{t('Name:', 'Nome:')}</label>
+              <input
+                id="opn-new-gpo-name"
+                type="text"
+                autoFocus
+                maxLength={120}
+                placeholder={t('e.g. GPO - Workstation Restrictions', 'Ex.: GPO - Restricoes de Estacao')}
+                value={newGpoName}
+                onChange={(e) => setNewGpoName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void handleCreateGpo();
+                }}
+                style={winInputStyle}
+              />
+            </div>
+            <div className={styles.modalFooter}>
+              <button
+                type="button"
+                style={winBtnStyle}
+                disabled={!newGpoName.trim() || createSubmitting}
+                onClick={() => void handleCreateGpo()}
+              >
+                {createSubmitting ? t('Creating...', 'Criando...') : 'OK'}
+              </button>
+              <button
+                type="button"
+                style={winBtnStyle}
+                disabled={createSubmitting}
+                onClick={() => setCreateOpen(false)}
+              >
+                {t('Cancel', 'Cancelar')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Vincular GPO Existente (Fase 3) */}
+      {linkModalOpen && selectedContainer && (
+        <div className={styles.modalOverlay}>
+          <div className={styles.modalBox} role="dialog" aria-label={t('Link GPO', 'Vincular GPO')}>
+            <div className={styles.modalTitle}>
+              {t('Select GPO to Link', 'Selecionar GPO para Vincular')} — {selectedContainer.kind === 'domain' ? domainName : selectedContainer.name}
+            </div>
+            <div className={styles.modalContent}>
+              <label htmlFor="opn-link-gpo-select">{t('Group Policy Object:', 'Objeto de Política de Grupo:')}</label>
+              <select
+                id="opn-link-gpo-select"
+                value={linkSelectedGuid}
+                onChange={(e) => setLinkSelectedGuid(e.target.value)}
+                style={winInputStyle}
+              >
+                {availableGposToLink.map((g) => (
+                  <option key={g.guid} value={g.guid}>
+                    {g.displayName}
+                  </option>
+                ))}
+              </select>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={linkEnforced}
+                  onChange={(e) => setLinkEnforced(e.target.checked)}
+                />
+                <span>{t('Enforced (cannot be blocked by child OUs)', 'Imposto / Enforced (não pode ser bloqueado por OUs filhas)')}</span>
+              </label>
+            </div>
+            <div className={styles.modalFooter}>
+              <button
+                type="button"
+                style={winBtnStyle}
+                disabled={!linkSelectedGuid || linkBusy}
+                onClick={() => void handleLinkGpoToSelectedContainer()}
+              >
+                {linkBusy ? t('Linking...', 'Vinculando...') : 'OK'}
+              </button>
+              <button
+                type="button"
+                style={winBtnStyle}
+                disabled={linkBusy}
+                onClick={() => setLinkModalOpen(false)}
+              >
+                {t('Cancel', 'Cancelar')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Editor de Políticas PME (Fase 4) */}
+      <GpoPolicyEditorModal
+        open={editorOpen}
+        details={gpoDetails}
+        onClose={() => setEditorOpen(false)}
+        onSaved={(msg) => {
+          setSuccessMsg(msg);
+          void loadOverview();
+          if (selectedGpoGuid) {
+            void loadSelectedGpoDetails(selectedGpoGuid);
+          }
+        }}
+      />
+
+      {/* Modal Confirmar Exclusão de GPO */}
+      {deleteTarget && (
+        <div className={styles.modalOverlay}>
+          <div className={styles.modalBox} role="dialog" aria-label={t('Delete GPO', 'Excluir GPO')}>
+            <div className={styles.modalTitle}>{t('Confirm GPO Deletion', 'Confirmar Exclusão de GPO')}</div>
+            <div className={styles.modalContent}>
+              <span>
+                {t(
+                  `Are you sure you want to permanently delete "${deleteTarget.displayName}" (${deleteTarget.guid})? Any existing links to Domain/OUs will also be removed.`,
+                  `Tem certeza que deseja excluir permanentemente a GPO "${deleteTarget.displayName}" (${deleteTarget.guid})? Todos os vínculos existentes em Domínio/OUs também serão removidos.`
+                )}
+              </span>
+            </div>
+            <div className={styles.modalFooter}>
+              <button
+                type="button"
+                style={{ ...winBtnStyle, borderColor: '#B91C1C', color: '#991B1B' }}
+                disabled={deleteSubmitting}
+                onClick={() => void handleConfirmDeleteGpo()}
+              >
+                {deleteSubmitting ? t('Deleting...', 'Excluindo...') : t('Delete', 'Excluir')}
+              </button>
+              <button
+                type="button"
+                style={winBtnStyle}
+                disabled={deleteSubmitting}
+                onClick={() => setDeleteTarget(null)}
+              >
+                {t('Cancel', 'Cancelar')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

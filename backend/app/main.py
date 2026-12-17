@@ -12,6 +12,7 @@ from app.api.auth import router as auth_router
 from app.api.dns import router as dns_router
 from app.api.explorer import router as explorer_router
 from app.api.fileserver import router as fileserver_router
+from app.api.gpo import router as gpo_router
 from app.api.health import router as health_router
 from app.api.monitoring import router as monitoring_router
 from app.api.network import router as network_router
@@ -85,6 +86,7 @@ app.include_router(monitoring_router, prefix="/api")
 # Módulos principais V1 (AD, DNS, DHCP, Fileserver e Rede)
 app.include_router(ad_router, prefix="/api")
 app.include_router(dns_router, prefix="/api")
+app.include_router(gpo_router, prefix="/api")
 app.include_router(fileserver_router, prefix="/api")
 app.include_router(network_router, prefix="/api")
 app.include_router(roles_router, prefix="/api")
