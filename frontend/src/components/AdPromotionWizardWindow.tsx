@@ -138,6 +138,10 @@ export function AdPromotionWizardWindow({
   const [promoteStarting, setPromoteStarting] = useState(false);
   const [promoteError, setPromoteError] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
+  const onPromotedRef = useRef(onPromoted);
+  onPromotedRef.current = onPromoted;
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const [position, setPosition] = useState({ x: 110, y: 42 });
   const dragRef = useRef<{
@@ -147,69 +151,66 @@ export function AdPromotionWizardWindow({
     originY: number;
   } | null>(null);
 
-  const attachToPromoteJob = useCallback(
-    async (jobId: string) => {
-      setPromoteStarting(true);
-      setPromoteError(null);
-      setStep('install');
-      try {
-        const firstStatus = await fetchAdPromoteStatus(jobId);
-        setPromoteJob(firstStatus);
+  const attachToPromoteJob = useCallback(async (jobId: string) => {
+    setPromoteStarting(true);
+    setPromoteError(null);
+    setStep('install');
+    try {
+      const firstStatus = await fetchAdPromoteStatus(jobId);
+      setPromoteJob(firstStatus);
 
-        if (firstStatus.status === 'completed' || firstStatus.status === 'error') {
-          setPromoteStarting(false);
-          if (firstStatus.status === 'completed') {
-            onPromoted?.();
-          } else if (firstStatus.error) {
-            setPromoteError(firstStatus.error);
-          }
-          return;
+      if (firstStatus.status === 'completed' || firstStatus.status === 'error') {
+        setPromoteStarting(false);
+        if (firstStatus.status === 'completed') {
+          onPromotedRef.current?.();
+        } else if (firstStatus.error) {
+          setPromoteError(firstStatus.error);
         }
+        return;
+      }
 
-        if (pollRef.current !== null) {
-          window.clearInterval(pollRef.current);
-        }
-        pollRef.current = window.setInterval(() => {
-          void fetchAdPromoteStatus(jobId)
-            .then((statusRes) => {
-              setPromoteJob(statusRes);
-              if (statusRes.status === 'completed' || statusRes.status === 'error') {
-                if (pollRef.current !== null) {
-                  window.clearInterval(pollRef.current);
-                  pollRef.current = null;
-                }
-                setPromoteStarting(false);
-                if (statusRes.status === 'completed') {
-                  onPromoted?.();
-                } else if (statusRes.error) {
-                  setPromoteError(statusRes.error);
-                }
-              }
-            })
-            .catch((err) => {
+      if (pollRef.current !== null) {
+        window.clearInterval(pollRef.current);
+      }
+      pollRef.current = window.setInterval(() => {
+        void fetchAdPromoteStatus(jobId)
+          .then((statusRes) => {
+            setPromoteJob(statusRes);
+            if (statusRes.status === 'completed' || statusRes.status === 'error') {
               if (pollRef.current !== null) {
                 window.clearInterval(pollRef.current);
                 pollRef.current = null;
               }
               setPromoteStarting(false);
-              setPromoteError(
-                err instanceof Error
-                  ? err.message
-                  : t('Failed to track AD promotion.', 'Falha ao acompanhar a promoção do AD.')
-              );
-            });
-        }, 900);
-      } catch (err) {
-        setPromoteStarting(false);
-        setPromoteError(
-          err instanceof Error
-            ? err.message
-            : t('Failed to track AD promotion.', 'Falha ao acompanhar a promoção do AD.')
-        );
-      }
-    },
-    [onPromoted, t]
-  );
+              if (statusRes.status === 'completed') {
+                onPromotedRef.current?.();
+              } else if (statusRes.error) {
+                setPromoteError(statusRes.error);
+              }
+            }
+          })
+          .catch((err) => {
+            if (pollRef.current !== null) {
+              window.clearInterval(pollRef.current);
+              pollRef.current = null;
+            }
+            setPromoteStarting(false);
+            setPromoteError(
+              err instanceof Error
+                ? err.message
+                : tRef.current('Failed to track AD promotion.', 'Falha ao acompanhar a promoção do AD.')
+            );
+          });
+      }, 900);
+    } catch (err) {
+      setPromoteStarting(false);
+      setPromoteError(
+        err instanceof Error
+          ? err.message
+          : tRef.current('Failed to track AD promotion.', 'Falha ao acompanhar a promoção do AD.')
+      );
+    }
+  }, []);
 
   useEffect(() => {
     if (open && canPromote) {
