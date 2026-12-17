@@ -40,7 +40,7 @@ export async function applyNetworkIpv4Config(
   payload: NetworkIpv4Payload
 ) {
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+  const timeoutId = window.setTimeout(() => controller.abort(), 25000);
   try {
     return await apiRequest<{
       rollbackTimeoutSeconds: number;
@@ -101,7 +101,7 @@ export function prepareNetworkIpv4Config(
 
 export async function applyPreparedNetworkIpv4(prepareToken: string) {
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 8000);
+  const timeoutId = window.setTimeout(() => controller.abort(), 25000);
   try {
     return await apiRequest<{
       ok: boolean;

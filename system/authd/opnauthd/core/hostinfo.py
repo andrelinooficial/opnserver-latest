@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import os
 import socket
 from pathlib import Path
 
@@ -40,6 +41,29 @@ def _read_samba_realm() -> str:
     except OSError:
         pass
     return ""
+
+
+def _detect_primary_default_iface() -> str | None:
+    """Retorna o nome da interface associada à rota IPv4 padrão, se existir."""
+    try:
+        route_res = runner.run(
+            ["ip", "-4", "route", "show", "default"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        for line in (route_res.stdout or "").splitlines():
+            tokens = line.split()
+            if "dev" in tokens:
+                idx = tokens.index("dev")
+                if idx + 1 < len(tokens):
+                    dev = tokens[idx + 1].strip()
+                    if dev and dev != "lo":
+                        return dev
+    except Exception:
+        pass
+    return None
 
 
 def _detect_primary_global_ipv4() -> str | None:
@@ -109,7 +133,7 @@ def _read_existing_managed_static_ip() -> str | None:
 
 
 def _sync_etc_hosts(hostname: str, static_ip: str | None) -> None:
-    """Sincroniza /etc/hosts mantendo o IP real + FQDN/hostname para requisitos do Samba 4 AD DC."""
+    """Sincroniza /etc/hosts atomicamente mantendo 127.0.0.1 localhost e IP real + FQDN/hostname."""
     hosts_path = Path("/etc/hosts")
     if not hosts_path.exists():
         return
@@ -120,16 +144,18 @@ def _sync_etc_hosts(hostname: str, static_ip: str | None) -> None:
 
     lines = hosts_path.read_text(encoding="utf-8", errors="replace").splitlines()
     updated_lines: list[str] = []
+    found_127_0_0_1 = False
     found_127_0_1_1 = False
 
     for line in lines:
         if _HOSTS_MANAGED_TAG in line:
             continue
         stripped = line.strip()
-        is_127_0_1_1 = bool(
-            stripped and not stripped.startswith("#") and stripped.split()[0] == "127.0.1.1"
-        )
-        if is_127_0_1_1:
+        first_token = stripped.split()[0] if (stripped and not stripped.startswith("#")) else ""
+        if first_token == "127.0.0.1":
+            found_127_0_0_1 = True
+            updated_lines.append(line)
+        elif first_token == "127.0.1.1":
             if static_ip:
                 # Com IP estático real, evita resolver o próprio hostname para 127.0.1.1 (requisito Samba AD)
                 continue
@@ -138,10 +164,26 @@ def _sync_etc_hosts(hostname: str, static_ip: str | None) -> None:
         else:
             updated_lines.append(line)
 
+    if not found_127_0_0_1:
+        updated_lines.insert(0, "127.0.0.1\tlocalhost")
+
     if static_ip:
         host_tokens = f"{fqdn} {short_name}" if fqdn else short_name
         updated_lines.append(f"{static_ip}\t{host_tokens}\t{_HOSTS_MANAGED_TAG}")
     elif not found_127_0_1_1:
         updated_lines.append(f"127.0.1.1\t{short_name}")
 
-    hosts_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+    raw_content = "\n".join(updated_lines) + "\n"
+    tmp_path = hosts_path.parent / ".hosts.opnserver.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        fh.write(raw_content)
+        fh.flush()
+        try:
+            os.fsync(fh.fileno())
+        except OSError:
+            pass
+    try:
+        os.chmod(tmp_path, 0o644)
+    except OSError:
+        pass
+    os.replace(tmp_path, hosts_path)

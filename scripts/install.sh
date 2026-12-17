@@ -509,11 +509,13 @@ step_1_install_dependencies() {
         openssl
         python3
         python3-venv
+        python3-yaml
         sqlite3
         libsqlite3-0
         acl
         bash-completion
         iputils-ping
+        iputils-arping
         tar
         gzip
     )

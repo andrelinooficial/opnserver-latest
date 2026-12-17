@@ -32,17 +32,22 @@ ALLOWED_BINARIES: frozenset[str] = frozenset(
         "hostname",
         "hostnamectl",
         "systemctl",
-        # Rede / Netplan / Conectividade
+        # Rede / Netplan / Conectividade / TLS / Firewall
         "ip",
         "netplan",
         "networkctl",
         "ping",
+        "arping",
+        "openssl",
+        "nginx",
+        "ufw",
         # Gerenciamento de pacotes (Roles)
         "apt-get",
         "dpkg-query",
         "debconf-set-selections",
         # Samba AD / LDB / DNS
         "samba-tool",
+        "samba_dnsupdate",
         "ldbsearch",
         "ldbmodify",
         "ldbdel",

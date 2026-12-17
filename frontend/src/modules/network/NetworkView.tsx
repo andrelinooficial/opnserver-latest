@@ -22,6 +22,7 @@ import {
   Settings20Regular,
 } from '@fluentui/react-icons';
 import { ApiError } from '../../services/apiClient';
+import { NETWORK_ROLLBACK_EVENT } from '../../components/NetworkRollbackBanner';
 import {
   applyPreparedNetworkIpv4,
   cancelPreparedNetworkIpv4,
@@ -900,6 +901,16 @@ export function NetworkView() {
     });
   }
 
+  function isValidContiguousSubnetMask(value: string): boolean {
+    if (!isValidIpv4(value)) return false;
+    const parts = value.trim().split('.').map(Number);
+    const mask =
+      (((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0);
+    if (mask === 0 || mask > 0xfffffffc) return false;
+    const inv = (~mask) >>> 0;
+    return ((inv + 1) & inv) === 0;
+  }
+
   async function handleSaveIpv4() {
     if (!adapterPropsTarget) {
       return;
@@ -911,12 +922,20 @@ export function NetworkView() {
         setIpv4Error('Informe um Endereço IPv4 válido (ex.: 192.168.1.10).');
         return;
       }
-      if (!isValidIpv4(subnetMask)) {
-        setIpv4Error('Informe uma Máscara de sub-rede válida (ex.: 255.255.255.0).');
+      if (!isValidContiguousSubnetMask(subnetMask)) {
+        setIpv4Error(
+          'Informe uma Máscara de sub-rede contígua válida entre /1 e /30 (ex.: 255.255.255.0).'
+        );
         return;
       }
       if (gateway.trim() && !isValidIpv4(gateway)) {
         setIpv4Error('Informe um Gateway padrão IPv4 válido ou deixe em branco.');
+        return;
+      }
+      if (gateway.trim() && !dnsPrimary.trim() && !dnsSecondary.trim()) {
+        setIpv4Error(
+          'Informe ao menos um Servidor DNS preferencial ao configurar IP estático com gateway (ex.: 1.1.1.1 ou o DNS da rede).'
+        );
         return;
       }
     }
@@ -995,19 +1014,23 @@ export function NetworkView() {
           remainingSeconds: res.rollbackTimeoutSeconds,
         });
         setTopDialog('confirm');
+        window.dispatchEvent(new Event(NETWORK_ROLLBACK_EVENT));
       } else {
         setStatusMessage(res.detail);
       }
       await loadInterfaces();
     } catch (err) {
-      const isValidationError =
-        err instanceof ApiError && err.status >= 400 && err.status < 500;
-      if (isValidationError) {
+      // Qualquer resposta HTTP de erro (4xx ou 5xx) significa que o backend respondeu
+      // e não deve haver redirecionamento cego para o novo IP.
+      if (err instanceof ApiError) {
         setStatusMessage(err.message);
         setPreparedPlan(null);
+        await loadInterfaces();
         return;
       }
 
+      // Somente em falha de transporte (socket derrubado pela troca de IP em andamento)
+      // redireciona o navegador para o novo endereço, onde o banner global pedirá confirmação.
       if (shouldRedirect && targetUrl) {
         setPreparedPlan((prev) =>
           prev ? { ...prev, applying: false, redirectingTo: targetUrl } : null
@@ -1017,7 +1040,9 @@ export function NetworkView() {
         }, 1800);
       } else {
         setPreparedPlan(null);
-        setStatusMessage(`Configuração de rede aplicada em '${summary.interface}'.`);
+        setStatusMessage(
+          `Conexão interrompida durante a alteração em '${summary.interface}'. Verifique o status atual da interface.`
+        );
         await loadInterfaces();
       }
     }
@@ -1454,6 +1479,12 @@ export function NetworkView() {
                       onChange={() => {
                         setIpMode('static');
                         setDnsAuto(false);
+                        if (!dnsPrimary && adapterPropsTarget?.dnsPrimary) {
+                          setDnsPrimary(adapterPropsTarget.dnsPrimary);
+                        }
+                        if (!dnsSecondary && adapterPropsTarget?.dnsSecondary) {
+                          setDnsSecondary(adapterPropsTarget.dnsSecondary);
+                        }
                       }}
                     />
                     <span>{t('Use the following IP address:', 'Usar o seguinte endereço IP:')}</span>
