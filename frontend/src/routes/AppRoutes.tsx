@@ -3,7 +3,6 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { DashboardPage } from '../pages/DashboardPage';
 import { LoginPage } from '../pages/LoginPage';
-import { NetworkRollbackBanner } from '../components/NetworkRollbackBanner';
 
 export function AppRoutes() {
   const {
@@ -40,12 +39,9 @@ export function AppRoutes() {
   }
 
   return (
-    <>
-      <NetworkRollbackBanner />
-      <Routes>
-        <Route path="/" element={<DashboardPage />} />
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </>
+    <Routes>
+      <Route path="/" element={<DashboardPage />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   );
 }

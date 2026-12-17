@@ -22,7 +22,6 @@ import {
   Settings20Regular,
 } from '@fluentui/react-icons';
 import { ApiError } from '../../services/apiClient';
-import { NETWORK_ROLLBACK_EVENT } from '../../components/NetworkRollbackBanner';
 import {
   applyPreparedNetworkIpv4,
   cancelPreparedNetworkIpv4,
@@ -356,6 +355,7 @@ const useStyles = makeStyles({
     borderRadius: '2px',
     color: '#111827',
     cursor: 'pointer',
+    whiteSpace: 'nowrap',
     ':hover': {
       backgroundColor: '#e5f1fb',
       borderTopColor: '#0078d7',
@@ -1014,7 +1014,6 @@ export function NetworkView() {
           remainingSeconds: res.rollbackTimeoutSeconds,
         });
         setTopDialog('confirm');
-        window.dispatchEvent(new Event(NETWORK_ROLLBACK_EVENT));
       } else {
         setStatusMessage(res.detail);
       }
@@ -1902,22 +1901,6 @@ export function NetworkView() {
           </div>
 
           <div className={styles.winFooter}>
-            {pendingConfirm?.targetIp &&
-              pendingConfirm.targetIp !== window.location.hostname && (
-                <button
-                  type="button"
-                  className={`${styles.winBtn} ${pendingConfirm.connectionLost ? styles.winBtnPrimary : ''}`}
-                  disabled={confirmBusy}
-                  onClick={() => {
-                    const port = window.location.port ? `:${window.location.port}` : '';
-                    window.location.assign(
-                      `${window.location.protocol}//${pendingConfirm.targetIp}${port}/`
-                    );
-                  }}
-                >
-                  Acessar novo IP ({pendingConfirm.targetIp})
-                </button>
-              )}
             {!pendingConfirm?.connectionLost && (
               <button
                 type="button"
@@ -1925,7 +1908,7 @@ export function NetworkView() {
                 disabled={confirmBusy}
                 onClick={() => void handleConfirmChanges()}
               >
-                {confirmBusy ? 'Confirmando...' : 'Manter alterações'}
+                {confirmBusy ? 'Confirmando...' : 'Manter'}
               </button>
             )}
             <button
@@ -1934,7 +1917,7 @@ export function NetworkView() {
               disabled={confirmBusy}
               onClick={() => void handleRevertNow()}
             >
-              Reverter agora
+              Reverter
             </button>
           </div>
         </div>

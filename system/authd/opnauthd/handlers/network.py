@@ -838,23 +838,24 @@ def _commit_netplan_plan(plan: dict, backup_dir: Path) -> dict:
         return {"ok": False, "detail": f"Erro ao aplicar configuração Netplan: {exc}. Configuração anterior restaurada."}
 
     target_ip = ip_addr_str if mode == "static" else ""
-    confirm_token = _schedule_network_rollback(
-        iface,
-        backup_dir,
-        target_file,
-        renderer,
-        target_ip=target_ip,
-    )
+    _clear_persisted_rollback()
+    threading.Thread(
+        target=_run_post_confirm_tasks,
+        args=(iface, target_ip),
+        name="opnauthd-net-post-apply",
+        daemon=True,
+    ).start()
+
     msg = (
-        f"IPv4 estático ({ip_addr_str}/{prefix_len}) aplicado em '{iface}'. Confirme em até {ROLLBACK_TIMEOUT_SECONDS}s."
+        f"IPv4 estático ({ip_addr_str}/{prefix_len}) aplicado e validado em '{iface}'."
         if mode == "static"
-        else f"IPv4 em modo DHCP aplicado em '{iface}'. Confirme em até {ROLLBACK_TIMEOUT_SECONDS}s."
+        else f"IPv4 em modo DHCP aplicado e validado em '{iface}'."
     )
     return {
         "ok": True,
         "detail": msg,
-        "confirmToken": confirm_token,
-        "rollbackTimeoutSeconds": ROLLBACK_TIMEOUT_SECONDS,
+        "confirmToken": "",
+        "rollbackTimeoutSeconds": 0,
         "targetIp": target_ip,
     }
 
