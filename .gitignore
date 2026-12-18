@@ -27,10 +27,10 @@ env/
 *.key
 
 # Documentação, skills de IA e testes (mantidos apenas localmente)
+.agents/
 .agent/
 docs/
 tests/
-
 
 # Sistema operacional e editores
 .DS_Store

@@ -2376,6 +2376,7 @@ export function GroupPolicyView() {
       <GpoPolicyEditorModal
         open={editorOpen}
         details={gpoDetails}
+        domainName={overview?.domain}
         onClose={() => setEditorOpen(false)}
         onSaved={(msg) => {
           setSuccessMsg(msg);

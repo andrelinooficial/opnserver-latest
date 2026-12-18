@@ -1,6 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, makeStyles } from '@fluentui/react-components';
-import { Dismiss16Regular } from '@fluentui/react-icons';
+import {
+  ArrowLeft16Regular,
+  ArrowRight16Regular,
+  ArrowUp16Regular,
+  ChevronDown16Regular,
+  ChevronRight16Regular,
+  Dismiss16Regular,
+  Maximize16Regular,
+  PanelLeft16Regular,
+  Search16Regular,
+  SquareMultiple16Regular,
+} from '@fluentui/react-icons';
 import { useI18n } from '../../i18n/I18nContext';
 import {
   updateDomainPasswordPolicy,
@@ -11,13 +22,73 @@ import {
   type GpoManagedPolicies,
 } from '../../services/gpoService';
 
-type EditorSection = 'restrictions' | 'logon' | 'drives' | 'network' | 'password';
-
 export interface GpoPolicyEditorModalProps {
   open: boolean;
   details: GpoDetailsResponse | null;
+  domainName?: string;
   onClose: () => void;
   onSaved: (message: string) => void;
+}
+
+type TreeNodeId =
+  | 'root'
+  | 'computer'
+  | 'computer-policies'
+  | 'computer-win-settings'
+  | 'computer-account-policies'
+  | 'computer-logon-security'
+  | 'computer-admin-templates'
+  | 'computer-removable-storage'
+  | 'computer-windows-update'
+  | 'computer-preferences'
+  | 'user'
+  | 'user-policies'
+  | 'user-admin-templates'
+  | 'user-desktop'
+  | 'user-control-panel'
+  | 'user-network-proxy'
+  | 'user-preferences'
+  | 'user-win-settings'
+  | 'user-drive-maps';
+
+type PolicyItemId =
+  | 'account-password'
+  | 'legal-notice'
+  | 'cached-logons'
+  | 'usb-block'
+  | 'wu-no-auto-reboot'
+  | 'desktop-wallpaper'
+  | 'screen-lock'
+  | 'disable-cmd'
+  | 'disable-regedit'
+  | 'disable-control-panel'
+  | 'disable-task-manager'
+  | 'corporate-proxy'
+  | 'drive-maps';
+
+type PolicyTriState = 'not_configured' | 'enabled' | 'disabled';
+
+type IconKind = 'gpo' | 'computer' | 'user' | 'folder' | 'policy';
+
+interface EditorTreeNode {
+  id: TreeNodeId;
+  parentId: TreeNodeId | null;
+  label: string;
+  description: string;
+  icon: IconKind;
+  isLeaf?: boolean;
+  scope?: 'computer' | 'user';
+  children?: TreeNodeId[];
+  hidden?: boolean;
+}
+
+interface PolicyCatalogEntry {
+  id: PolicyItemId;
+  nodeId: TreeNodeId;
+  scope: 'computer' | 'user';
+  title: string;
+  help: string;
+  keywords: string;
 }
 
 const DRIVE_LETTERS = 'EFGHIJKLMNOPQRSTUVWXYZ'.split('');
@@ -44,6 +115,122 @@ const useEditorStyles = makeStyles({
       cursor: 'default',
     },
   },
+  menuBtn: {
+    height: '20px',
+    padding: '0 8px',
+    fontSize: '12px',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    border: '1px solid transparent',
+    borderRadius: '2px',
+    backgroundColor: 'transparent',
+    color: '#111827',
+    cursor: 'pointer',
+    ':hover': {
+      backgroundColor: '#e5f3ff',
+      border: '1px solid #99d1ff',
+    },
+  },
+  toolBtn: {
+    width: '24px',
+    height: '22px',
+    padding: 0,
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    border: '1px solid transparent',
+    borderRadius: '2px',
+    backgroundColor: 'transparent',
+    color: '#374151',
+    cursor: 'pointer',
+    ':hover:not(:disabled)': {
+      backgroundColor: '#e5f3ff',
+      border: '1px solid #99d1ff',
+    },
+    ':disabled': {
+      opacity: 0.4,
+      cursor: 'default',
+    },
+  },
+  treeRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '4px',
+    height: '22px',
+    padding: '0 6px',
+    border: '1px solid transparent',
+    borderRadius: '2px',
+    backgroundColor: 'transparent',
+    color: '#111827',
+    fontSize: '12px',
+    cursor: 'pointer',
+    width: '100%',
+    textAlign: 'left',
+    whiteSpace: 'nowrap',
+    ':hover': {
+      backgroundColor: '#e5f3ff',
+    },
+  },
+  treeRowActive: {
+    backgroundColor: '#cce8ff',
+    border: '1px solid #99d1ff',
+    ':hover': {
+      backgroundColor: '#cce8ff',
+    },
+  },
+  listRow: {
+    display: 'grid',
+    alignItems: 'center',
+    padding: '3px 10px',
+    fontSize: '12px',
+    color: '#111827',
+    border: '1px solid transparent',
+    cursor: 'default',
+    userSelect: 'none',
+    ':hover': {
+      backgroundColor: '#e5f3ff',
+    },
+  },
+  listRowActive: {
+    backgroundColor: '#cce8ff',
+    border: '1px solid #99d1ff',
+    ':hover': {
+      backgroundColor: '#cce8ff',
+    },
+  },
+  bottomTab: {
+    height: '21px',
+    padding: '0 12px',
+    fontSize: '11.5px',
+    border: '1px solid #b8bcc2',
+    borderTop: 'none',
+    backgroundColor: '#eceef1',
+    color: '#374151',
+    cursor: 'pointer',
+    borderBottomLeftRadius: '2px',
+    borderBottomRightRadius: '2px',
+  },
+  bottomTabActive: {
+    backgroundColor: '#ffffff',
+    color: '#111827',
+    fontWeight: 600,
+    position: 'relative',
+    top: '-1px',
+    borderTop: '1px solid #ffffff',
+  },
+  editLink: {
+    padding: 0,
+    border: 'none',
+    backgroundColor: 'transparent',
+    color: '#0066cc',
+    fontSize: '12px',
+    cursor: 'pointer',
+    textAlign: 'left',
+    textDecoration: 'underline',
+    fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+    ':hover': {
+      color: '#004499',
+    },
+  },
 });
 
 const winInputStyle: React.CSSProperties = {
@@ -56,43 +243,141 @@ const winInputStyle: React.CSSProperties = {
   backgroundColor: '#ffffff',
   color: '#111827',
   boxSizing: 'border-box',
+  fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
 };
 
-export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPolicyEditorModalProps) {
+/** Ícones minimalistas no padrão OPNServer / Windows Server MMC */
+function EditorIcon({ kind, size = 16 }: { kind: IconKind; size?: number }) {
+  switch (kind) {
+    case 'gpo':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
+          <path d="M3 2h7l3 3v9H3z" fill="#FFFFFF" stroke="#4B5563" strokeWidth="1" />
+          <line x1="5" y1="6.5" x2="11" y2="6.5" stroke="#2563EB" strokeWidth="1.2" />
+          <line x1="5" y1="9" x2="10" y2="9" stroke="#6B7280" strokeWidth="1" />
+          <circle cx="11.5" cy="11.5" r="2.6" fill="#FACC15" stroke="#854D0E" strokeWidth="0.9" />
+        </svg>
+      );
+    case 'computer':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
+          <rect x="1.5" y="2" width="13" height="9" rx="1" fill="#3B82F6" stroke="#1E3A8A" strokeWidth="1" />
+          <rect x="3" y="3.5" width="10" height="6" fill="#93C5FD" />
+          <path d="M6 11H10L10.8 13.5H5.2L6 11Z" fill="#94A3B8" stroke="#475569" strokeWidth="0.9" />
+          <line x1="4" y1="14" x2="12" y2="14" stroke="#334155" strokeWidth="1.2" />
+        </svg>
+      );
+    case 'user':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
+          <circle cx="8" cy="5" r="2.8" fill="#60A5FA" stroke="#1D4ED8" strokeWidth="1" />
+          <path d="M3 13.8C3 11.2 5.2 9.5 8 9.5C10.8 9.5 13 11.2 13 13.8V14.5H3V13.8Z" fill="#60A5FA" stroke="#1D4ED8" strokeWidth="1" />
+        </svg>
+      );
+    case 'folder':
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
+          <path d="M1.5 3.5h4.8l1.2 1.5H14.5v8h-13z" fill="#F8D787" stroke="#C59B38" strokeWidth="1" />
+          <path d="M1.5 5.2h13v7.8h-13z" fill="#F8D787" stroke="#C59B38" strokeWidth="1" />
+        </svg>
+      );
+    case 'policy':
+    default:
+      return (
+        <svg width={size} height={size} viewBox="0 0 16 16" fill="none" style={{ flexShrink: 0 }}>
+          <rect x="2.5" y="1.5" width="11" height="13" rx="0.8" fill="#FFFFFF" stroke="#64748B" strokeWidth="1" />
+          <line x1="4.8" y1="5" x2="11.2" y2="5" stroke="#2563EB" strokeWidth="1.1" />
+          <line x1="4.8" y1="7.8" x2="11.2" y2="7.8" stroke="#64748B" strokeWidth="1" />
+          <line x1="4.8" y1="10.6" x2="9.2" y2="10.6" stroke="#64748B" strokeWidth="1" />
+        </svg>
+      );
+  }
+}
+
+export function GpoPolicyEditorModal({
+  open,
+  details,
+  domainName,
+  onClose,
+  onSaved,
+}: GpoPolicyEditorModalProps) {
   const styles = useEditorStyles();
   const { t } = useI18n();
-  const [section, setSection] = useState<EditorSection>('restrictions');
+
+  const [selectedNode, setSelectedNode] = useState<TreeNodeId>('root');
+  const [navHistory, setNavHistory] = useState<TreeNodeId[]>(['root']);
+  const [navIndex, setNavIndex] = useState(0);
+  const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({
+    root: true,
+    computer: true,
+    user: true,
+  });
+  const [showTreePane, setShowTreePane] = useState(true);
+  const [treeWidth, setTreeWidth] = useState(268);
+  const [viewTab, setViewTab] = useState<'extended' | 'standard'>('extended');
+  const [selectedRightFolder, setSelectedRightFolder] = useState<TreeNodeId | null>(null);
+  const [selectedPolicyId, setSelectedPolicyId] = useState<PolicyItemId | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [maximized, setMaximized] = useState(false);
+
   const [policies, setPolicies] = useState<GpoManagedPolicies | null>(null);
   const [pwPolicy, setPwPolicy] = useState<DomainPasswordPolicy | null>(null);
   const [pwDirty, setPwDirty] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [disabledFlags, setDisabledFlags] = useState<Partial<Record<PolicyItemId, boolean>>>({});
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [pos, setPos] = useState({ x: 120, y: 60 });
+  const [pos, setPos] = useState({ x: 80, y: 40 });
   const [drag, setDrag] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+
+  // Estado da subjanela de edição de uma diretiva (Não configurado / Habilitado / Desativado)
+  const [editingPolicyId, setEditingPolicyId] = useState<PolicyItemId | null>(null);
+  const [draftState, setDraftState] = useState<PolicyTriState>('not_configured');
+  const [draftLegalCaption, setDraftLegalCaption] = useState('');
+  const [draftLegalText, setDraftLegalText] = useState('');
+  const [draftCachedLogons, setDraftCachedLogons] = useState<string>('10');
+  const [draftWallpaper, setDraftWallpaper] = useState('');
+  const [draftScreenTimeout, setDraftScreenTimeout] = useState<string>('600');
+  const [draftProxyServer, setDraftProxyServer] = useState('');
+  const [draftProxyOverride, setDraftProxyOverride] = useState('');
+  const [draftDrives, setDraftDrives] = useState<DriveMapItem[]>([]);
+  const [draftPwPolicy, setDraftPwPolicy] = useState<DomainPasswordPolicy | null>(null);
+  const [subPos, setSubPos] = useState({ x: 200, y: 90 });
+  const [subDrag, setSubDrag] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
   const isDefaultDomainPolicy =
     details?.gpo.guid.toUpperCase() === '{31B2F340-016D-11D2-945F-00C04FB984F9}';
 
   useEffect(() => {
     if (open && details) {
-      setSection(isDefaultDomainPolicy && details.domainPasswordPolicy ? 'password' : 'restrictions');
+      setSelectedNode('root');
+      setNavHistory(['root']);
+      setNavIndex(0);
+      setExpandedNodes({ root: true, computer: true, user: true });
+      setSelectedRightFolder(null);
+      setSelectedPolicyId(null);
+      setEditingPolicyId(null);
+      setSearchQuery('');
+      setMaximized(false);
       setPolicies(JSON.parse(JSON.stringify(details.policies)) as GpoManagedPolicies);
       setPwPolicy(details.domainPasswordPolicy ? { ...details.domainPasswordPolicy } : null);
       setPwDirty(false);
+      setDirty(false);
+      setDisabledFlags({});
       setErrorMsg(null);
       setSaving(false);
       setPos({
-        x: Math.max(12, Math.round((window.innerWidth - 780) / 2)),
-        y: Math.max(24, Math.round((window.innerHeight - 540) / 2)),
+        x: Math.max(12, Math.round((window.innerWidth - 920) / 2)),
+        y: Math.max(16, Math.round((window.innerHeight - 600) / 2)),
       });
     }
-  }, [open, details, isDefaultDomainPolicy]);
+  }, [open, details]);
 
   useEffect(() => {
     if (!drag) return;
     const onMove = (e: PointerEvent) => {
       setPos({
-        x: Math.max(8, Math.min(window.innerWidth - 240, drag.origX + (e.clientX - drag.startX))),
+        x: Math.max(8, Math.min(window.innerWidth - 260, drag.origX + (e.clientX - drag.startX))),
         y: Math.max(8, Math.min(window.innerHeight - 80, drag.origY + (e.clientY - drag.startY))),
       });
     };
@@ -105,41 +390,757 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
     };
   }, [drag]);
 
+  useEffect(() => {
+    if (!subDrag) return;
+    const onMove = (e: PointerEvent) => {
+      setSubPos({
+        x: Math.max(8, Math.min(window.innerWidth - 260, subDrag.origX + (e.clientX - subDrag.startX))),
+        y: Math.max(8, Math.min(window.innerHeight - 80, subDrag.origY + (e.clientY - subDrag.startY))),
+      });
+    };
+    const onUp = () => setSubDrag(null);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [subDrag]);
+
+  const navigateTo = useCallback(
+    (nodeId: TreeNodeId) => {
+      setSelectedNode(nodeId);
+      setSelectedRightFolder(null);
+      setSelectedPolicyId(null);
+      setSearchQuery('');
+      setNavHistory((prev) => {
+        const sliced = prev.slice(0, navIndex + 1);
+        if (sliced[sliced.length - 1] === nodeId) return sliced;
+        return [...sliced, nodeId];
+      });
+      setNavIndex((prev) => prev + 1);
+    },
+    [navIndex]
+  );
+
+  const gpoDisplayTitle = useMemo(() => {
+    if (!details) return '';
+    const dom = (domainName || '').trim().toUpperCase();
+    return dom ? `${details.gpo.displayName} [${dom}]` : details.gpo.displayName;
+  }, [details, domainName]);
+
+  const treeNodes = useMemo<Record<TreeNodeId, EditorTreeNode>>(() => {
+    const showAccountPolicies = Boolean(isDefaultDomainPolicy && pwPolicy);
+    return {
+      root: {
+        id: 'root',
+        parentId: null,
+        label: gpoDisplayTitle || t('Group Policy Object', 'Objeto de Política de Grupo'),
+        description: t(
+          'Select Computer Configuration or User Configuration to manage policies applied to Windows 10/11 workstations in this domain.',
+          'Selecione Configuração do Computador ou Configuração do Usuário para gerenciar diretivas aplicadas às estações Windows 10/11 neste domínio.'
+        ),
+        icon: 'gpo',
+        children: ['computer', 'user'],
+      },
+      computer: {
+        id: 'computer',
+        parentId: 'root',
+        label: t('Computer Configuration', 'Configuração do Computador'),
+        description: t(
+          'Policies applied when the Windows workstation starts up, regardless of which user logs on.',
+          'Diretivas aplicadas na inicialização da estação Windows, independentemente do usuário que fizer logon.'
+        ),
+        icon: 'computer',
+        scope: 'computer',
+        children: ['computer-policies', 'computer-preferences'],
+      },
+      'computer-policies': {
+        id: 'computer-policies',
+        parentId: 'computer',
+        label: t('Policies', 'Políticas'),
+        description: t(
+          'Enforced computer-level policies stored in Machine/Registry.pol and Active Directory.',
+          'Políticas obrigatórias em nível de computador armazenadas em Machine/Registry.pol e no Active Directory.'
+        ),
+        icon: 'folder',
+        scope: 'computer',
+        children: ['computer-win-settings', 'computer-admin-templates'],
+      },
+      'computer-win-settings': {
+        id: 'computer-win-settings',
+        parentId: 'computer-policies',
+        label: t('Windows Settings', 'Configurações do Windows'),
+        description: t(
+          'Security settings, pre-logon legal notices, cached offline logons and domain account policies.',
+          'Configurações de segurança, aviso legal pré-logon, cache de logons offline e políticas de conta do domínio.'
+        ),
+        icon: 'folder',
+        scope: 'computer',
+        children: showAccountPolicies
+          ? ['computer-account-policies', 'computer-logon-security']
+          : ['computer-logon-security'],
+      },
+      'computer-account-policies': {
+        id: 'computer-account-policies',
+        parentId: 'computer-win-settings',
+        label: t('Account Policies', 'Políticas de Conta'),
+        description: t(
+          'Domain-wide password complexity, minimum length, history, age and account lockout thresholds.',
+          'Complexidade de senha, tamanho mínimo, histórico, idade e bloqueio de conta aplicados a todo o domínio.'
+        ),
+        icon: 'folder',
+        scope: 'computer',
+        isLeaf: true,
+        hidden: !showAccountPolicies,
+      },
+      'computer-logon-security': {
+        id: 'computer-logon-security',
+        parentId: 'computer-win-settings',
+        label: t('Security Options & Interactive Logon', 'Opções de Segurança e Logon Interativo'),
+        description: t(
+          'Configure pre-logon legal notice banner and cached offline domain logons on Windows workstations.',
+          'Configure o aviso legal exibido antes do login e o limite de logons em cache offline nas estações Windows.'
+        ),
+        icon: 'folder',
+        scope: 'computer',
+        isLeaf: true,
+      },
+      'computer-admin-templates': {
+        id: 'computer-admin-templates',
+        parentId: 'computer-policies',
+        label: t('Administrative Templates', 'Modelos Administrativos'),
+        description: t(
+          'Registry-based computer policies for Windows Update and removable USB storage.',
+          'Políticas de computador baseadas em registro para Windows Update e armazenamento removível USB.'
+        ),
+        icon: 'folder',
+        scope: 'computer',
+        children: ['computer-removable-storage', 'computer-windows-update'],
+      },
+      'computer-removable-storage': {
+        id: 'computer-removable-storage',
+        parentId: 'computer-admin-templates',
+        label: t('Removable Storage Access (USB)', 'Acesso a Armazenamento Removível (USB)'),
+        description: t(
+          'Restrict read/write access to USB flash drives and removable storage media on domain workstations.',
+          'Restringe o acesso de leitura e gravação a pen drives USB e mídias removíveis nas estações do domínio.'
+        ),
+        icon: 'folder',
+        scope: 'computer',
+        isLeaf: true,
+      },
+      'computer-windows-update': {
+        id: 'computer-windows-update',
+        parentId: 'computer-admin-templates',
+        label: t('Windows Update', 'Windows Update'),
+        description: t(
+          'Control automatic workstation restart behavior after scheduled Windows Update installations.',
+          'Controla o comportamento de reinicialização automática após instalações agendadas do Windows Update.'
+        ),
+        icon: 'folder',
+        scope: 'computer',
+        isLeaf: true,
+      },
+      'computer-preferences': {
+        id: 'computer-preferences',
+        parentId: 'computer',
+        label: t('Preferences', 'Preferências'),
+        description: t(
+          'Computer-level Group Policy Preferences.',
+          'Preferências de Política de Grupo de Computador.'
+        ),
+        icon: 'folder',
+        scope: 'computer',
+        isLeaf: true,
+      },
+      user: {
+        id: 'user',
+        parentId: 'root',
+        label: t('User Configuration', 'Configuração do Usuário'),
+        description: t(
+          'Policies and Preferences applied when a domain user logs on to a Windows 10/11 workstation.',
+          'Políticas e Preferências aplicadas quando um usuário do domínio faz logon em uma estação Windows 10/11.'
+        ),
+        icon: 'user',
+        scope: 'user',
+        children: ['user-policies', 'user-preferences'],
+      },
+      'user-policies': {
+        id: 'user-policies',
+        parentId: 'user',
+        label: t('Policies', 'Políticas'),
+        description: t(
+          'Enforced user-level policies stored in User/Registry.pol.',
+          'Políticas obrigatórias em nível de usuário armazenadas em User/Registry.pol.'
+        ),
+        icon: 'folder',
+        scope: 'user',
+        children: ['user-admin-templates'],
+      },
+      'user-admin-templates': {
+        id: 'user-admin-templates',
+        parentId: 'user-policies',
+        label: t('Administrative Templates', 'Modelos Administrativos'),
+        description: t(
+          'Desktop standardization, workstation restrictions and corporate proxy settings.',
+          'Padronização da área de trabalho, restrições de estação e proxy corporativo.'
+        ),
+        icon: 'folder',
+        scope: 'user',
+        children: ['user-desktop', 'user-control-panel', 'user-network-proxy'],
+      },
+      'user-desktop': {
+        id: 'user-desktop',
+        parentId: 'user-admin-templates',
+        label: t('Desktop', 'Área de Trabalho'),
+        description: t(
+          'Standardize the corporate desktop wallpaper and enforce automatic screen lock timeout on inactivity.',
+          'Padronize o papel de parede corporativo e imponha o bloqueio automático de tela por inatividade.'
+        ),
+        icon: 'folder',
+        scope: 'user',
+        isLeaf: true,
+      },
+      'user-control-panel': {
+        id: 'user-control-panel',
+        parentId: 'user-admin-templates',
+        label: t('Control Panel & System', 'Painel de Controle e Sistema'),
+        description: t(
+          'Block Command Prompt (CMD), Registry Editor (regedit), Control Panel and Task Manager for domain users.',
+          'Bloqueie Prompt de Comando (CMD), Editor de Registro (regedit), Painel de Controle e Gerenciador de Tarefas.'
+        ),
+        icon: 'folder',
+        scope: 'user',
+        isLeaf: true,
+      },
+      'user-network-proxy': {
+        id: 'user-network-proxy',
+        parentId: 'user-admin-templates',
+        label: t('Network & Proxy', 'Rede e Proxy'),
+        description: t(
+          'Configure HTTP/HTTPS proxy server and bypass exceptions for user web traffic.',
+          'Configure o servidor proxy HTTP/HTTPS e a lista de exceções para o tráfego web dos usuários.'
+        ),
+        icon: 'folder',
+        scope: 'user',
+        isLeaf: true,
+      },
+      'user-preferences': {
+        id: 'user-preferences',
+        parentId: 'user',
+        label: t('Preferences', 'Preferências'),
+        description: t(
+          'Group Policy Preferences applied to the user session.',
+          'Preferências de Política de Grupo aplicadas na sessão do usuário.'
+        ),
+        icon: 'folder',
+        scope: 'user',
+        children: ['user-win-settings'],
+      },
+      'user-win-settings': {
+        id: 'user-win-settings',
+        parentId: 'user-preferences',
+        label: t('Windows Settings', 'Configurações do Windows'),
+        description: t(
+          'User session environment preferences such as SMB Network Drive Maps.',
+          'Preferências de ambiente da sessão do usuário, como Mapeamentos de Unidade de Rede SMB.'
+        ),
+        icon: 'folder',
+        scope: 'user',
+        children: ['user-drive-maps'],
+      },
+      'user-drive-maps': {
+        id: 'user-drive-maps',
+        parentId: 'user-win-settings',
+        label: t('Drive Maps', 'Mapeamentos de Unidade'),
+        description: t(
+          'Automatically map SMB shared folders to drive letters (E:–Z:) at Windows logon.',
+          'Mapeie pastas compartilhadas SMB automaticamente em letras de unidade (E:–Z:) no logon do Windows.'
+        ),
+        icon: 'folder',
+        scope: 'user',
+        isLeaf: true,
+      },
+    };
+  }, [gpoDisplayTitle, isDefaultDomainPolicy, pwPolicy, t]);
+
+  // Catálogo unificado de todas as diretivas suportadas na V1
+  const policyCatalog = useMemo<PolicyCatalogEntry[]>(() => {
+    const list: PolicyCatalogEntry[] = [];
+    if (isDefaultDomainPolicy && pwPolicy) {
+      list.push({
+        id: 'account-password',
+        nodeId: 'computer-account-policies',
+        scope: 'computer',
+        title: t('Password Policy & Account Lockout Policy', 'Política de Senha e Bloqueio de Conta'),
+        help: t(
+          'Configures domain-wide password complexity, minimum length, password history, age limits and account lockout thresholds in Active Directory (Default Domain Policy).',
+          'Configura complexidade de senha, tamanho mínimo, histórico, validade e limites de bloqueio de conta em todo o domínio Active Directory (Default Domain Policy).'
+        ),
+        keywords: 'senha password lockout complexidade bloqueio conta',
+      });
+    }
+    list.push(
+      {
+        id: 'legal-notice',
+        nodeId: 'computer-logon-security',
+        scope: 'computer',
+        title: t(
+          'Interactive logon: Message title and text for users attempting to log on',
+          'Logon interativo: Título e mensagem de aviso legal pré-logon'
+        ),
+        help: t(
+          'Displays a custom legal notice dialog box with title and message before users sign in to Windows 10/11 workstations.',
+          'Exibe uma janela de aviso legal personalizada com título e mensagem antes que os usuários façam login nas estações Windows 10/11.'
+        ),
+        keywords: 'aviso legal pre logon banner legalnoticecaption legalnoticetext',
+      },
+      {
+        id: 'cached-logons',
+        nodeId: 'computer-logon-security',
+        scope: 'computer',
+        title: t(
+          'Interactive logon: Number of previous logons to cache',
+          'Logon interativo: Número de logons anteriores em cache offline'
+        ),
+        help: t(
+          'Controls how many domain user credentials Windows caches locally to allow sign-in when the domain controller is unavailable (0 to 50).',
+          'Define quantas credenciais de domínio o Windows armazena em cache local para permitir logon caso o controlador de domínio esteja indisponível (0 a 50).'
+        ),
+        keywords: 'cache logon offline cachedlogonscount',
+      },
+      {
+        id: 'usb-block',
+        nodeId: 'computer-removable-storage',
+        scope: 'computer',
+        title: t(
+          'All Removable Storage classes: Deny all access (USB Drives)',
+          'Todas as classes de Armazenamento Removível: Negar todo o acesso (Pen Drives USB)'
+        ),
+        help: t(
+          'Denies read and write access to removable storage devices such as USB flash drives on domain workstations (applied to Machine and User Registry.pol).',
+          'Bloqueia leitura e gravação em dispositivos de armazenamento removível como pen drives USB nas estações do domínio (aplicado em Machine e User Registry.pol).'
+        ),
+        keywords: 'usb pendrive pen drive removivel storage deny_all',
+      },
+      {
+        id: 'wu-no-auto-reboot',
+        nodeId: 'computer-windows-update',
+        scope: 'computer',
+        title: t(
+          'No auto-restart with logged on users for scheduled automatic updates',
+          'Não reiniciar automaticamente com usuários conectados para atualizações agendadas'
+        ),
+        help: t(
+          'Prevents Windows Update from automatically restarting the workstation while a user is signed in.',
+          'Impede que o Windows Update reinicie automaticamente a estação enquanto houver um usuário conectado.'
+        ),
+        keywords: 'windows update restart reiniciar noautoreboot',
+      },
+      {
+        id: 'desktop-wallpaper',
+        nodeId: 'user-desktop',
+        scope: 'user',
+        title: t('Desktop Wallpaper', 'Papel de Parede da Área de Trabalho'),
+        help: t(
+          'Specifies a corporate desktop wallpaper image from a network UNC path (such as NETLOGON) and prevents users from changing it.',
+          'Define uma imagem corporativa de papel de parede a partir de um caminho de rede UNC (como o compartilhamento NETLOGON) e impede alterações pelo usuário.'
+        ),
+        keywords: 'wallpaper papel de parede fundo desktop area de trabalho',
+      },
+      {
+        id: 'screen-lock',
+        nodeId: 'user-desktop',
+        scope: 'user',
+        title: t(
+          'Screen saver timeout and password protect on resume',
+          'Bloqueio automático de tela por inatividade (exigir senha)'
+        ),
+        help: t(
+          'Automatically locks the user desktop after the specified inactivity period (60 to 86400 seconds) and requires the user password on resume.',
+          'Bloqueia automaticamente a tela do usuário após o tempo de inatividade informado (60 a 86400 segundos) e exige senha ao retornar.'
+        ),
+        keywords: 'tela screen lock saver bloqueio inatividade timeout',
+      },
+      {
+        id: 'disable-cmd',
+        nodeId: 'user-control-panel',
+        scope: 'user',
+        title: t('Prevent access to the command prompt (CMD)', 'Impedir acesso ao Prompt de Comando (CMD)'),
+        help: t(
+          'Prevents domain users from running the interactive command prompt (cmd.exe) and batch scripts.',
+          'Impede que usuários do domínio executem o Prompt de Comando (cmd.exe) e scripts em lote.'
+        ),
+        keywords: 'cmd prompt comando terminal disablecmd',
+      },
+      {
+        id: 'disable-regedit',
+        nodeId: 'user-control-panel',
+        scope: 'user',
+        title: t(
+          'Prevent access to registry editing tools (regedit)',
+          'Impedir acesso às ferramentas de edição do Registro (regedit)'
+        ),
+        help: t(
+          'Disables Windows Registry Editor (regedit.exe) for domain users.',
+          'Desabilita o Editor de Registro do Windows (regedit.exe) para os usuários do domínio.'
+        ),
+        keywords: 'regedit registro registry disableregistrytools',
+      },
+      {
+        id: 'disable-control-panel',
+        nodeId: 'user-control-panel',
+        scope: 'user',
+        title: t(
+          'Prohibit access to Control Panel and PC settings',
+          'Proibir acesso ao Painel de Controle e Configurações do PC'
+        ),
+        help: t(
+          'Hides and blocks access to the Windows Control Panel and modern Settings application.',
+          'Oculta e bloqueia o acesso ao Painel de Controle e ao aplicativo Configurações do Windows.'
+        ),
+        keywords: 'painel controle control panel settings nocontrolpanel',
+      },
+      {
+        id: 'disable-task-manager',
+        nodeId: 'user-control-panel',
+        scope: 'user',
+        title: t('Remove Task Manager', 'Remover Gerenciador de Tarefas'),
+        help: t(
+          'Prevents users from starting Windows Task Manager (Ctrl+Shift+Esc or Ctrl+Alt+Del).',
+          'Impede que os usuários abram o Gerenciador de Tarefas do Windows (Ctrl+Shift+Esc ou Ctrl+Alt+Del).'
+        ),
+        keywords: 'task manager gerenciador tarefas taskmgr disabletaskmgr',
+      },
+      {
+        id: 'corporate-proxy',
+        nodeId: 'user-network-proxy',
+        scope: 'user',
+        title: t('Corporate HTTP/HTTPS Proxy', 'Proxy Corporativo HTTP/HTTPS'),
+        help: t(
+          'Configures a corporate proxy server (host:port) and bypass exception list for user web traffic.',
+          'Configura um servidor proxy corporativo (host:porta) e lista de exceções para o tráfego web dos usuários.'
+        ),
+        keywords: 'proxy http https internet rede network',
+      },
+      {
+        id: 'drive-maps',
+        nodeId: 'user-drive-maps',
+        scope: 'user',
+        title: t('Network Drive Maps (SMB Shares)', 'Mapeamento de Unidades de Rede (SMB)'),
+        help: t(
+          'Maps SMB shared folders automatically to drive letters (E:–Z:) at Windows logon via User/Preferences/Drives/Drives.xml.',
+          'Mapeia pastas compartilhadas SMB automaticamente para letras de unidade (E:–Z:) no logon do Windows via User/Preferences/Drives/Drives.xml.'
+        ),
+        keywords: 'drive map unidade rede mapeamento smb pasta compartilhada drives.xml',
+      }
+    );
+    return list;
+  }, [isDefaultDomainPolicy, pwPolicy, t]);
+
+  const getPolicyState = useCallback(
+    (id: PolicyItemId): PolicyTriState => {
+      if (!policies) return 'not_configured';
+      let isEnabled = false;
+      switch (id) {
+        case 'account-password':
+          isEnabled = Boolean(isDefaultDomainPolicy && pwPolicy);
+          break;
+        case 'legal-notice':
+          isEnabled = Boolean(
+            policies.logonSecurity.legalNoticeCaption.trim() || policies.logonSecurity.legalNoticeText.trim()
+          );
+          break;
+        case 'cached-logons':
+          isEnabled = policies.logonSecurity.cachedLogonsCount !== null;
+          break;
+        case 'usb-block':
+          isEnabled = policies.restrictions.blockRemovableStorage;
+          break;
+        case 'wu-no-auto-reboot':
+          isEnabled = policies.networkAndUpdates.noAutoRebootWithLoggedOnUsers;
+          break;
+        case 'desktop-wallpaper':
+          isEnabled = Boolean(policies.logonSecurity.wallpaperPath.trim());
+          break;
+        case 'screen-lock':
+          isEnabled = policies.logonSecurity.screenLockTimeoutSec !== null;
+          break;
+        case 'disable-cmd':
+          isEnabled = policies.restrictions.disableCmd;
+          break;
+        case 'disable-regedit':
+          isEnabled = policies.restrictions.disableRegedit;
+          break;
+        case 'disable-control-panel':
+          isEnabled = policies.restrictions.disableControlPanel;
+          break;
+        case 'disable-task-manager':
+          isEnabled = policies.restrictions.disableTaskManager;
+          break;
+        case 'corporate-proxy':
+          isEnabled = policies.networkAndUpdates.proxyEnabled;
+          break;
+        case 'drive-maps':
+          isEnabled = policies.driveMaps.length > 0;
+          break;
+      }
+      if (isEnabled) return 'enabled';
+      return disabledFlags[id] ? 'disabled' : 'not_configured';
+    },
+    [policies, isDefaultDomainPolicy, pwPolicy, disabledFlags]
+  );
+
+  const getPolicyComment = useCallback(
+    (id: PolicyItemId): string => {
+      if (!policies) return t('No', 'Não');
+      switch (id) {
+        case 'account-password':
+          return pwPolicy ? `${t('Min', 'Mín')}: ${pwPolicy.minPwdLength} | ${t('Lockout', 'Bloqueio')}: ${pwPolicy.accountLockoutThreshold}` : t('No', 'Não');
+        case 'legal-notice':
+          return policies.logonSecurity.legalNoticeCaption.trim() || t('No', 'Não');
+        case 'cached-logons':
+          return policies.logonSecurity.cachedLogonsCount !== null ? `${policies.logonSecurity.cachedLogonsCount}` : t('No', 'Não');
+        case 'desktop-wallpaper':
+          return policies.logonSecurity.wallpaperPath.trim() || t('No', 'Não');
+        case 'screen-lock':
+          return policies.logonSecurity.screenLockTimeoutSec !== null ? `${policies.logonSecurity.screenLockTimeoutSec}s` : t('No', 'Não');
+        case 'corporate-proxy':
+          return policies.networkAndUpdates.proxyEnabled && policies.networkAndUpdates.proxyServer.trim()
+            ? policies.networkAndUpdates.proxyServer.trim()
+            : t('No', 'Não');
+        case 'drive-maps':
+          return policies.driveMaps.length > 0
+            ? policies.driveMaps.map((d) => `${d.letter}:`).join(', ')
+            : t('No', 'Não');
+        default:
+          return t('No', 'Não');
+      }
+    },
+    [policies, pwPolicy, t]
+  );
+
+  const openPolicyDialog = useCallback(
+    (id: PolicyItemId) => {
+      if (!policies) return;
+      setEditingPolicyId(id);
+      setDraftState(getPolicyState(id));
+      setDraftLegalCaption(policies.logonSecurity.legalNoticeCaption);
+      setDraftLegalText(policies.logonSecurity.legalNoticeText);
+      setDraftCachedLogons(
+        policies.logonSecurity.cachedLogonsCount !== null ? String(policies.logonSecurity.cachedLogonsCount) : '10'
+      );
+      setDraftWallpaper(policies.logonSecurity.wallpaperPath);
+      setDraftScreenTimeout(
+        policies.logonSecurity.screenLockTimeoutSec !== null ? String(policies.logonSecurity.screenLockTimeoutSec) : '600'
+      );
+      setDraftProxyServer(policies.networkAndUpdates.proxyServer);
+      setDraftProxyOverride(policies.networkAndUpdates.proxyOverride);
+      setDraftDrives(policies.driveMaps.map((d) => ({ ...d })));
+      setDraftPwPolicy(pwPolicy ? { ...pwPolicy } : null);
+      setSubPos({
+        x: Math.max(24, Math.round((window.innerWidth - 540) / 2)),
+        y: Math.max(32, Math.round((window.innerHeight - 420) / 2)),
+      });
+    },
+    [policies, pwPolicy, getPolicyState]
+  );
+
+  const applyPolicyDialogDraft = useCallback(
+    (closeDialog: boolean) => {
+      if (!editingPolicyId || !policies) return;
+      const enabled = draftState === 'enabled';
+      setDisabledFlags((prev) => ({
+        ...prev,
+        [editingPolicyId]: draftState === 'disabled',
+      }));
+
+      if (editingPolicyId === 'account-password') {
+        if (enabled && draftPwPolicy) {
+          setPwPolicy({ ...draftPwPolicy });
+          setPwDirty(true);
+          setDirty(true);
+        }
+      } else {
+        setPolicies((prev) => {
+          if (!prev) return prev;
+          const next: GpoManagedPolicies = {
+            ...prev,
+            restrictions: { ...prev.restrictions },
+            logonSecurity: { ...prev.logonSecurity },
+            networkAndUpdates: { ...prev.networkAndUpdates },
+            driveMaps: prev.driveMaps.map((d) => ({ ...d })),
+          };
+          switch (editingPolicyId) {
+            case 'legal-notice':
+              next.logonSecurity.legalNoticeCaption = enabled ? draftLegalCaption.trim() : '';
+              next.logonSecurity.legalNoticeText = enabled ? draftLegalText.trim() : '';
+              break;
+            case 'cached-logons': {
+              const num = Number(draftCachedLogons);
+              next.logonSecurity.cachedLogonsCount =
+                enabled && !Number.isNaN(num) ? Math.max(0, Math.min(50, num)) : null;
+              break;
+            }
+            case 'usb-block':
+              next.restrictions.blockRemovableStorage = enabled;
+              break;
+            case 'wu-no-auto-reboot':
+              next.networkAndUpdates.noAutoRebootWithLoggedOnUsers = enabled;
+              break;
+            case 'desktop-wallpaper':
+              next.logonSecurity.wallpaperPath = enabled ? draftWallpaper.trim() : '';
+              break;
+            case 'screen-lock': {
+              const sec = Number(draftScreenTimeout);
+              next.logonSecurity.screenLockTimeoutSec =
+                enabled && !Number.isNaN(sec) ? Math.max(60, Math.min(86400, sec)) : null;
+              break;
+            }
+            case 'disable-cmd':
+              next.restrictions.disableCmd = enabled;
+              break;
+            case 'disable-regedit':
+              next.restrictions.disableRegedit = enabled;
+              break;
+            case 'disable-control-panel':
+              next.restrictions.disableControlPanel = enabled;
+              break;
+            case 'disable-task-manager':
+              next.restrictions.disableTaskManager = enabled;
+              break;
+            case 'corporate-proxy':
+              next.networkAndUpdates.proxyEnabled = enabled;
+              next.networkAndUpdates.proxyServer = enabled ? draftProxyServer.trim() : '';
+              next.networkAndUpdates.proxyOverride = enabled ? draftProxyOverride.trim() : '';
+              break;
+            case 'drive-maps':
+              next.driveMaps = enabled ? draftDrives.map((d) => ({ ...d })) : [];
+              break;
+          }
+          return next;
+        });
+        setDirty(true);
+      }
+
+      if (closeDialog) {
+        setEditingPolicyId(null);
+      }
+    },
+    [
+      editingPolicyId,
+      policies,
+      draftState,
+      draftPwPolicy,
+      draftLegalCaption,
+      draftLegalText,
+      draftCachedLogons,
+      draftWallpaper,
+      draftScreenTimeout,
+      draftProxyServer,
+      draftProxyOverride,
+      draftDrives,
+    ]
+  );
+
+  const activeCountByNode = useMemo<Record<TreeNodeId, number>>(() => {
+    const counts: Record<TreeNodeId, number> = {
+      root: 0,
+      computer: 0,
+      'computer-policies': 0,
+      'computer-win-settings': 0,
+      'computer-account-policies': 0,
+      'computer-logon-security': 0,
+      'computer-admin-templates': 0,
+      'computer-removable-storage': 0,
+      'computer-windows-update': 0,
+      'computer-preferences': 0,
+      user: 0,
+      'user-policies': 0,
+      'user-admin-templates': 0,
+      'user-desktop': 0,
+      'user-control-panel': 0,
+      'user-network-proxy': 0,
+      'user-preferences': 0,
+      'user-win-settings': 0,
+      'user-drive-maps': 0,
+    };
+    policyCatalog.forEach((entry) => {
+      if (getPolicyState(entry.id) === 'enabled') {
+        let cur: TreeNodeId | null = entry.nodeId;
+        while (cur) {
+          counts[cur] = (counts[cur] ?? 0) + 1;
+          cur = treeNodes[cur]?.parentId ?? null;
+        }
+      }
+    });
+    return counts;
+  }, [policyCatalog, getPolicyState, treeNodes]);
+
+  const filteredSearch = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return policyCatalog.filter(
+      (item) => item.title.toLowerCase().includes(q) || item.keywords.toLowerCase().includes(q)
+    );
+  }, [searchQuery, policyCatalog]);
+
+  const leafPolicies = useMemo(
+    () => (searchQuery.trim() ? filteredSearch : policyCatalog.filter((p) => p.nodeId === selectedNode)),
+    [searchQuery, filteredSearch, policyCatalog, selectedNode]
+  );
+
   if (!open || !details || !policies) {
     return null;
   }
 
-  const updateDrive = (idx: number, patch: Partial<DriveMapItem>) => {
-    setPolicies((prev) => {
-      if (!prev) return prev;
-      const nextDrives = prev.driveMaps.map((item, i) => (i === idx ? { ...item, ...patch } : item));
-      return { ...prev, driveMaps: nextDrives };
-    });
+  const currentNode = treeNodes[selectedNode] ?? treeNodes.root;
+  const canGoBack = navIndex > 0;
+  const canGoForward = navIndex < navHistory.length - 1;
+  const canGoUp = currentNode.parentId !== null;
+
+  const handleGoBack = () => {
+    if (!canGoBack) return;
+    const nextIdx = navIndex - 1;
+    setNavIndex(nextIdx);
+    setSelectedNode(navHistory[nextIdx]);
+    setSelectedRightFolder(null);
+    setSelectedPolicyId(null);
   };
 
-  const addDrive = () => {
-    setPolicies((prev) => {
-      if (!prev) return prev;
-      const used = new Set(prev.driveMaps.map((d) => d.letter.toUpperCase()));
-      const nextLetter = DRIVE_LETTERS.find((l) => !used.has(l)) ?? 'Z';
-      return {
-        ...prev,
-        driveMaps: [
-          ...prev.driveMaps,
-          { letter: nextLetter, path: '\\\\servidor\\compartilhamento', label: '', reconnect: true, action: 'U' },
-        ],
-      };
-    });
+  const handleGoForward = () => {
+    if (!canGoForward) return;
+    const nextIdx = navIndex + 1;
+    setNavIndex(nextIdx);
+    setSelectedNode(navHistory[nextIdx]);
+    setSelectedRightFolder(null);
+    setSelectedPolicyId(null);
   };
 
-  const removeDrive = (idx: number) => {
-    setPolicies((prev) => {
-      if (!prev) return prev;
-      return { ...prev, driveMaps: prev.driveMaps.filter((_, i) => i !== idx) };
-    });
+  const handleGoUp = () => {
+    if (currentNode.parentId) {
+      navigateTo(currentNode.parentId);
+    }
   };
 
-  async function handleSave() {
+  const toggleExpand = (nodeId: TreeNodeId) => {
+    setExpandedNodes((prev) => ({ ...prev, [nodeId]: !prev[nodeId] }));
+  };
+
+  const expandAll = () => {
+    const next: Record<string, boolean> = {};
+    (Object.keys(treeNodes) as TreeNodeId[]).forEach((k) => {
+      next[k] = true;
+    });
+    setExpandedNodes(next);
+  };
+
+  const collapseAll = () => {
+    setExpandedNodes({ root: true, computer: true, user: true });
+  };
+
+  async function handleSave(closeAfter: boolean) {
     if (!details || !policies || saving) return;
     setSaving(true);
     setErrorMsg(null);
@@ -147,14 +1148,18 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
       const res = await updateGpoPolicies(details.gpo.guid, policies);
       if (isDefaultDomainPolicy && pwPolicy && pwDirty) {
         await updateDomainPasswordPolicy(pwPolicy);
+        setPwDirty(false);
       }
+      setDirty(false);
       onSaved(
         t(
           `Policies saved to SYSVOL (v${res.userVersion}/${res.machineVersion}). Run "gpupdate /force" on Windows workstations.`,
           `Diretivas salvas no SYSVOL (v${res.userVersion}/${res.machineVersion}). Execute "gpupdate /force" nas estações Windows.`
         )
       );
-      onClose();
+      if (closeAfter) {
+        onClose();
+      }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : t('Failed to save GPO policies.', 'Falha ao salvar diretivas da GPO.'));
     } finally {
@@ -162,15 +1167,74 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
     }
   }
 
-  const navItems: Array<{ id: EditorSection; label: string }> = [
-    ...(isDefaultDomainPolicy && pwPolicy
-      ? [{ id: 'password' as EditorSection, label: t('Password & Lockout Policy', 'Senhas e Bloqueio de Conta') }]
-      : []),
-    { id: 'restrictions', label: t('Workstation Restrictions', 'Restrições de Estação') },
-    { id: 'logon', label: t('Logon & Screen Security', 'Segurança de Logon e Tela') },
-    { id: 'drives', label: t('Network Drive Maps', 'Unidades de Rede (Drive Maps)') },
-    { id: 'network', label: t('Windows Update & Proxy', 'Windows Update e Proxy') },
-  ];
+  const formatStateLabel = (state: PolicyTriState) => {
+    if (state === 'enabled') return t('Enabled', 'Habilitado');
+    if (state === 'disabled') return t('Disabled', 'Desativado');
+    return t('Not configured', 'Não configurado');
+  };
+
+  const renderTree = (nodeId: TreeNodeId, depth: number): React.ReactNode => {
+    const node = treeNodes[nodeId];
+    if (!node || node.hidden) return null;
+    const visibleChildren = (node.children ?? []).filter((cid) => !treeNodes[cid]?.hidden);
+    const hasChildren = visibleChildren.length > 0;
+    const isExpanded = Boolean(expandedNodes[nodeId]);
+    const isActive = selectedNode === nodeId && !searchQuery.trim();
+
+    return (
+      <div key={nodeId}>
+        <button
+          type="button"
+          className={`${styles.treeRow} ${isActive ? styles.treeRowActive : ''}`}
+          style={{ paddingLeft: `${depth * 14 + 4}px` }}
+          onClick={() => navigateTo(nodeId)}
+          onDoubleClick={() => {
+            if (hasChildren) toggleExpand(nodeId);
+          }}
+        >
+          <span
+            onClick={(e) => {
+              if (!hasChildren) return;
+              e.stopPropagation();
+              toggleExpand(nodeId);
+            }}
+            style={{
+              width: '14px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#6b7280',
+              flexShrink: 0,
+            }}
+          >
+            {hasChildren ? (isExpanded ? <ChevronDown16Regular /> : <ChevronRight16Regular />) : null}
+          </span>
+          <EditorIcon kind={node.icon} size={15} />
+          <span
+            style={{
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              fontWeight: depth === 0 || isActive ? 600 : 400,
+              flex: 1,
+            }}
+          >
+            {node.label}
+          </span>
+        </button>
+        {hasChildren && isExpanded && visibleChildren.map((cid) => renderTree(cid, depth + 1))}
+      </div>
+    );
+  };
+
+  const visibleChildNodes = (currentNode.children ?? [])
+    .map((cid) => treeNodes[cid])
+    .filter((n): n is EditorTreeNode => Boolean(n && !n.hidden));
+
+  const inspectedChildNode = selectedRightFolder ? treeNodes[selectedRightFolder] : null;
+  const inspectedPolicy = selectedPolicyId ? policyCatalog.find((p) => p.id === selectedPolicyId) ?? null : null;
+  const editingPolicy = editingPolicyId ? policyCatalog.find((p) => p.id === editingPolicyId) ?? null : null;
+
+  const isPolicyListMode = Boolean(searchQuery.trim() || currentNode.isLeaf);
 
   return (
     <div
@@ -182,17 +1246,17 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
         zIndex: 4200,
       }}
     >
+      {/* Janela Principal: Group Policy Management Editor */}
       <div
         role="dialog"
         aria-label={t('Group Policy Management Editor', 'Editor de Gerenciamento de Política de Grupo')}
         style={{
           position: 'fixed',
-          left: `${pos.x}px`,
-          top: `${pos.y}px`,
+          left: maximized ? '12px' : `${pos.x}px`,
+          top: maximized ? '12px' : `${pos.y}px`,
           pointerEvents: 'auto',
-          width: 'min(780px, calc(100vw - 24px))',
-          height: '540px',
-          maxHeight: '90vh',
+          width: maximized ? 'calc(100vw - 24px)' : 'min(920px, calc(100vw - 24px))',
+          height: maximized ? 'calc(100vh - 56px)' : 'min(600px, calc(100vh - 48px))',
           backgroundColor: '#f0f0f0',
           border: '1px solid #8f8f8f',
           borderRadius: 0,
@@ -204,111 +1268,224 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
           color: '#111827',
         }}
       >
-        {/* Barra de Título arrastável padrão OPNServer */}
+        {/* Barra de Título */}
         <div
           data-mmc-titlebar="true"
           onPointerDown={(e) => {
-            if ((e.target as HTMLElement).closest('button')) return;
+            if (maximized || (e.target as HTMLElement).closest('button')) return;
             e.preventDefault();
             setDrag({ startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y });
           }}
+          onDoubleClick={() => setMaximized((prev) => !prev)}
           style={{
             height: '30px',
-            padding: '0 4px 0 10px',
+            padding: '0 4px 0 8px',
             backgroundColor: '#f5f5f5',
+            borderBottom: '1px solid #e5e7eb',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
             fontSize: '12px',
             fontWeight: 400,
-            color: '#374151',
-            cursor: 'move',
+            color: '#111827',
+            cursor: maximized ? 'default' : 'move',
             userSelect: 'none',
+            flexShrink: 0,
           }}
         >
-          <span>
-            {t('Group Policy Editor', 'Editor de Política de Grupo')} — {details.gpo.displayName}
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            <EditorIcon kind="gpo" size={16} />
+            <span>
+              {t('Group Policy Management Editor', 'Editor de Gerenciamento de Política de Grupo')} — {details.gpo.displayName}
+            </span>
           </span>
-          <Button
-            appearance="subtle"
-            size="small"
-            icon={<Dismiss16Regular />}
-            aria-label={t('Close', 'Fechar')}
-            disabled={saving}
-            onClick={onClose}
-          />
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
+            <Button
+              appearance="subtle"
+              size="small"
+              icon={maximized ? <SquareMultiple16Regular /> : <Maximize16Regular />}
+              aria-label={maximized ? t('Restore', 'Restaurar') : t('Maximize', 'Maximizar')}
+              onClick={() => setMaximized((prev) => !prev)}
+            />
+            <Button
+              appearance="subtle"
+              size="small"
+              icon={<Dismiss16Regular />}
+              aria-label={t('Close', 'Fechar')}
+              disabled={saving}
+              onClick={onClose}
+            />
+          </span>
         </div>
 
-        {/* Corpo dividido dentro de moldura branca #ffffff */}
+        {/* Barra de Menu MMC */}
         <div
           style={{
-            flex: 1,
-            display: 'flex',
-            minHeight: 0,
-            overflow: 'hidden',
-            margin: '0 10px',
+            height: '24px',
+            padding: '0 6px',
             backgroundColor: '#ffffff',
-            border: '1px solid #d9d9d9',
+            borderBottom: '1px solid #e5e7eb',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '2px',
+            flexShrink: 0,
           }}
         >
-          {/* Navegação lateral */}
-          <aside
-            style={{
-              width: '225px',
-              backgroundColor: '#F8FAFC',
-              borderRight: '1px solid #D1D5DB',
-              padding: '8px 6px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '3px',
-              flexShrink: 0,
-            }}
-          >
-            {navItems.map((item) => {
-              const active = section === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setSection(item.id)}
-                  style={{
-                    textAlign: 'left',
-                    padding: '7px 10px',
-                    fontSize: '12px',
-                    borderRadius: '2px',
-                    border: active ? '1px solid #99D1FF' : '1px solid transparent',
-                    backgroundColor: active ? '#CCE8FF' : 'transparent',
-                    color: '#111827',
-                    fontWeight: active ? 600 : 400,
-                    cursor: 'pointer',
-                  }}
-                >
-                  {item.label}
-                </button>
-              );
-            })}
-          </aside>
+          <button type="button" className={styles.menuBtn} onClick={() => void handleSave(false)} disabled={saving}>
+            {t('File', 'Arquivo')}
+          </button>
+          <button type="button" className={styles.menuBtn} onClick={expandAll}>
+            {t('Expand All', 'Expandir Tudo')}
+          </button>
+          <button type="button" className={styles.menuBtn} onClick={collapseAll}>
+            {t('Collapse All', 'Recolher Tudo')}
+          </button>
+          <button type="button" className={styles.menuBtn} onClick={() => setShowTreePane((prev) => !prev)}>
+            {t('View', 'Exibir')}
+          </button>
+        </div>
 
-          {/* Formulário da seção */}
-          <main
-            style={{
-              flex: 1,
-              padding: '14px 18px',
-              overflowY: 'auto',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '12px',
-              fontSize: '12px',
-              color: '#111827',
-            }}
-          >
+        {/* Barra de Ferramentas MMC + Pesquisa */}
+        <div
+          style={{
+            height: '30px',
+            padding: '0 8px',
+            backgroundColor: '#f5f6f7',
+            borderBottom: '1px solid #d1d5db',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            flexShrink: 0,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
+            <button type="button" className={styles.toolBtn} disabled={!canGoBack} title={t('Back', 'Voltar')} onClick={handleGoBack}>
+              <ArrowLeft16Regular />
+            </button>
+            <button type="button" className={styles.toolBtn} disabled={!canGoForward} title={t('Forward', 'Avançar')} onClick={handleGoForward}>
+              <ArrowRight16Regular />
+            </button>
+            <button type="button" className={styles.toolBtn} disabled={!canGoUp} title={t('Up One Level', 'Um Nível Acima')} onClick={handleGoUp}>
+              <ArrowUp16Regular />
+            </button>
+            <div style={{ width: '1px', height: '16px', backgroundColor: '#d1d5db', margin: '0 4px' }} />
+            <button
+              type="button"
+              className={styles.toolBtn}
+              title={t('Show/Hide Console Tree', 'Mostrar/Ocultar Árvore do Console')}
+              onClick={() => setShowTreePane((prev) => !prev)}
+              style={showTreePane ? { backgroundColor: '#e5f3ff', border: '1px solid #99d1ff' } : undefined}
+            >
+              <PanelLeft16Regular />
+            </button>
+          </div>
+
+          <div style={{ position: 'relative', width: '240px', maxWidth: '45%' }}>
+            <Search16Regular
+              style={{
+                position: 'absolute',
+                left: '6px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                color: '#6b7280',
+                pointerEvents: 'none',
+              }}
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t('Find policy (e.g. wallpaper, USB, proxy)...', 'Buscar diretiva (ex.: papel, USB, proxy)...')}
+              style={{
+                ...winInputStyle,
+                height: '22px',
+                paddingLeft: '24px',
+                fontSize: '11.5px',
+              }}
+            />
+          </div>
+        </div>
+
+        {/* Corpo Principal MMC */}
+        <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden', backgroundColor: '#ffffff' }}>
+          {showTreePane && (
+            <>
+              <aside
+                style={{
+                  width: `${treeWidth}px`,
+                  minWidth: '180px',
+                  maxWidth: '420px',
+                  backgroundColor: '#ffffff',
+                  borderRight: '1px solid #d1d5db',
+                  padding: '4px 2px',
+                  overflowY: 'auto',
+                  overflowX: 'auto',
+                  flexShrink: 0,
+                }}
+              >
+                {renderTree('root', 0)}
+              </aside>
+              <div
+                title={t('Drag to resize', 'Arraste para redimensionar')}
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  const startX = e.clientX;
+                  const origW = treeWidth;
+                  const onMove = (ev: PointerEvent) => {
+                    setTreeWidth(Math.max(180, Math.min(420, origW + (ev.clientX - startX))));
+                  };
+                  const onUp = () => {
+                    window.removeEventListener('pointermove', onMove);
+                    window.removeEventListener('pointerup', onUp);
+                  };
+                  window.addEventListener('pointermove', onMove);
+                  window.addEventListener('pointerup', onUp);
+                }}
+                style={{
+                  width: '4px',
+                  cursor: 'col-resize',
+                  backgroundColor: '#f3f4f6',
+                  borderRight: '1px solid #d1d5db',
+                  flexShrink: 0,
+                }}
+              />
+            </>
+          )}
+
+          {/* Painel Direito MMC */}
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', backgroundColor: '#ffffff' }}>
+            {/* Cabeçalho MMC */}
+            <div
+              style={{
+                height: '26px',
+                padding: '0 10px',
+                background: 'linear-gradient(180deg, #e8f0fa 0%, #d4e2f4 100%)',
+                borderBottom: '1px solid #b5c8e0',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                flexShrink: 0,
+              }}
+            >
+              <EditorIcon kind={searchQuery.trim() ? 'policy' : currentNode.icon} size={15} />
+              <span style={{ fontWeight: 600, color: '#1e3a5f', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {searchQuery.trim()
+                  ? t(`Search Results for "${searchQuery.trim()}"`, `Resultados da busca por "${searchQuery.trim()}"`)
+                  : selectedNode === 'root'
+                    ? `${gpoDisplayTitle} ${t('Policy', 'Política')}`
+                    : currentNode.label}
+              </span>
+            </div>
+
             {errorMsg && (
               <div
                 style={{
-                  border: '1px solid #FCA5A5',
-                  backgroundColor: '#FEF2F2',
-                  color: '#991B1B',
-                  padding: '8px 10px',
+                  margin: '8px 10px 0',
+                  border: '1px solid #fca5a5',
+                  backgroundColor: '#fef2f2',
+                  color: '#991b1b',
+                  padding: '6px 10px',
                   fontSize: '12px',
                 }}
               >
@@ -316,231 +1493,489 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
               </div>
             )}
 
-            {section === 'restrictions' && (
-              <>
-                <div style={{ fontWeight: 600, fontSize: '13px' }}>
-                  {t('Common Workstation Restrictions (User Configuration)', 'Restrições Comuns de Estação (Configuração de Usuário)')}
-                </div>
-                <p style={{ margin: 0, color: '#4B5563' }}>
-                  {t(
-                    'Applied to Windows 10/11 users via User/Registry.pol.',
-                    'Aplicadas aos usuários Windows 10/11 via User/Registry.pol.'
-                  )}
-                </p>
-
-                {[
-                  {
-                    key: 'disableCmd' as const,
-                    title: t('Block Command Prompt (CMD)', 'Bloquear Prompt de Comando (CMD)'),
-                    desc: 'DisableCMD = 2',
-                  },
-                  {
-                    key: 'disableRegedit' as const,
-                    title: t('Block Registry Editor (regedit)', 'Bloquear Editor de Registro (regedit)'),
-                    desc: 'DisableRegistryTools = 1',
-                  },
-                  {
-                    key: 'disableControlPanel' as const,
-                    title: t('Block Control Panel and Windows Settings', 'Bloquear Painel de Controle e Configurações do Windows'),
-                    desc: 'NoControlPanel = 1',
-                  },
-                  {
-                    key: 'disableTaskManager' as const,
-                    title: t('Block Task Manager', 'Bloquear Gerenciador de Tarefas (TaskMgr)'),
-                    desc: 'DisableTaskMgr = 1',
-                  },
-                  {
-                    key: 'blockRemovableStorage' as const,
-                    title: t('Block Removable Storage / USB Drives', 'Bloquear Armazenamento Removível / Pen Drives USB'),
-                    desc: 'RemovableStorageDevices\\Deny_All = 1 (Usuário + Computador)',
-                  },
-                ].map((opt) => (
-                  <label
-                    key={opt.key}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      gap: '8px',
-                      padding: '8px 10px',
-                      border: '1px solid #E5E7EB',
-                      backgroundColor: '#FAFAFA',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={policies.restrictions[opt.key]}
-                      onChange={(e) =>
-                        setPolicies((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                restrictions: { ...prev.restrictions, [opt.key]: e.target.checked },
-                              }
-                            : prev
-                        )
-                      }
-                    />
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                      <span style={{ fontWeight: 600 }}>{opt.title}</span>
-                      <span style={{ fontSize: '11px', color: '#6B7280', fontFamily: 'monospace' }}>{opt.desc}</span>
+            {/* Conteúdo do Painel Direito (Extended + Tabela estilo Windows Server) */}
+            <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
+              {viewTab === 'extended' && (
+                <div
+                  style={{
+                    width: '215px',
+                    padding: '10px 12px',
+                    borderRight: '1px solid #e5e7eb',
+                    backgroundColor: '#fafbfc',
+                    color: '#374151',
+                    fontSize: '12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                    flexShrink: 0,
+                    overflowY: 'auto',
+                  }}
+                >
+                  {isPolicyListMode ? (
+                    inspectedPolicy ? (
+                      <>
+                        <div style={{ fontWeight: 600, color: '#111827', lineHeight: 1.35 }}>
+                          {inspectedPolicy.title}
+                        </div>
+                        <button
+                          type="button"
+                          className={styles.editLink}
+                          onClick={() => openPolicyDialog(inspectedPolicy.id)}
+                        >
+                          {t('Edit policy setting', 'Editar configuração de política')}
+                        </button>
+                        <div style={{ fontSize: '11.5px', color: '#4b5563', lineHeight: 1.45 }}>
+                          {inspectedPolicy.help}
+                        </div>
+                      </>
+                    ) : (
+                      <div style={{ color: '#4b5563', lineHeight: 1.45 }}>
+                        {t('Select an item to view its description.', 'Selecione um item para ver sua descrição.')}
+                      </div>
+                    )
+                  ) : inspectedChildNode ? (
+                    <>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600, color: '#111827' }}>
+                        <EditorIcon kind={inspectedChildNode.icon} size={15} />
+                        <span>{inspectedChildNode.label}</span>
+                      </div>
+                      <div style={{ fontSize: '11.5px', color: '#4b5563', lineHeight: 1.45 }}>
+                        {inspectedChildNode.description}
+                      </div>
+                    </>
+                  ) : (
+                    <div style={{ color: '#4b5563', lineHeight: 1.45 }}>
+                      {t('Select an item to view its description.', 'Selecione um item para ver sua descrição.')}
                     </div>
-                  </label>
-                ))}
-              </>
-            )}
-
-            {section === 'logon' && (
-              <>
-                <div style={{ fontWeight: 600, fontSize: '13px' }}>
-                  {t('Logon Security, Screen Lock & Wallpaper', 'Segurança de Logon, Bloqueio de Tela e Papel de Parede')}
+                  )}
                 </div>
+              )}
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label htmlFor="gpo-legal-caption">{t('Legal notice title (pre-logon):', 'Título do aviso legal pré-logon:')}</label>
-                  <input
-                    id="gpo-legal-caption"
-                    type="text"
-                    maxLength={128}
-                    placeholder={t('e.g. Authorized Access Only', 'Ex.: Acesso Restrito — Empresa')}
-                    value={policies.logonSecurity.legalNoticeCaption}
-                    onChange={(e) =>
-                      setPolicies((prev) =>
-                        prev ? { ...prev, logonSecurity: { ...prev.logonSecurity, legalNoticeCaption: e.target.value } } : prev
-                      )
-                    }
-                    style={winInputStyle}
-                  />
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label htmlFor="gpo-legal-text">{t('Legal notice message:', 'Mensagem do aviso legal pré-logon:')}</label>
-                  <textarea
-                    id="gpo-legal-text"
-                    rows={3}
-                    maxLength={1024}
-                    placeholder={t('Message displayed before Windows sign-in...', 'Mensagem exibida antes do login no Windows...')}
-                    value={policies.logonSecurity.legalNoticeText}
-                    onChange={(e) =>
-                      setPolicies((prev) =>
-                        prev ? { ...prev, logonSecurity: { ...prev.logonSecurity, legalNoticeText: e.target.value } } : prev
-                      )
-                    }
-                    style={{ ...winInputStyle, height: 'auto', padding: '6px 8px', resize: 'vertical' }}
-                  />
-                </div>
-
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label htmlFor="gpo-screen-timeout">{t('Auto screen lock timeout (seconds, 60–86400):', 'Bloqueio automático de tela (segundos, 60–86400):')}</label>
-                    <input
-                      id="gpo-screen-timeout"
-                      type="number"
-                      min={60}
-                      max={86400}
-                      placeholder={t('Blank = not configured (e.g. 600)', 'Vazio = não configurado (ex.: 600)')}
-                      value={policies.logonSecurity.screenLockTimeoutSec ?? ''}
-                      onChange={(e) => {
-                        const raw = e.target.value.trim();
-                        setPolicies((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                logonSecurity: {
-                                  ...prev.logonSecurity,
-                                  screenLockTimeoutSec: raw === '' ? null : Number(raw),
-                                },
-                              }
-                            : prev
-                        );
+              {/* Tabela Limpa estilo Windows Server */}
+              <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', backgroundColor: '#ffffff' }}>
+                {isPolicyListMode ? (
+                  <>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 125px 120px',
+                        padding: '4px 10px',
+                        borderBottom: '1px solid #e5e7eb',
+                        backgroundColor: '#ffffff',
+                        fontSize: '11.5px',
+                        color: '#4b5563',
+                        userSelect: 'none',
+                        position: 'sticky',
+                        top: 0,
                       }}
+                    >
+                      <span>{t('Setting', 'Configuração')}</span>
+                      <span>{t('State', 'Estado')}</span>
+                      <span>{t('Comment', 'Comentário')}</span>
+                    </div>
+                    {leafPolicies.length === 0 ? (
+                      <div style={{ padding: '14px 12px', color: '#6b7280', fontSize: '12px' }}>
+                        {searchQuery.trim()
+                          ? t('No policy settings matched your search.', 'Nenhuma diretiva encontrada para a busca.')
+                          : t('There are no items to show in this view.', 'Não há itens para exibir neste modo de exibição.')}
+                      </div>
+                    ) : (
+                      <div style={{ padding: '2px 0' }}>
+                        {leafPolicies.map((item) => {
+                          const isSel = selectedPolicyId === item.id;
+                          const st = getPolicyState(item.id);
+                          return (
+                            <div
+                              key={item.id}
+                              className={`${styles.listRow} ${isSel ? styles.listRowActive : ''}`}
+                              style={{ gridTemplateColumns: '1fr 125px 120px' }}
+                              onClick={() => setSelectedPolicyId(item.id)}
+                              onDoubleClick={() => openPolicyDialog(item.id)}
+                            >
+                              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', paddingRight: '8px' }}>
+                                <EditorIcon kind="policy" size={15} />
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.title}</span>
+                              </span>
+                              <span style={{ color: st === 'enabled' ? '#1d4ed8' : '#111827', fontWeight: st === 'enabled' ? 600 : 400 }}>
+                                {formatStateLabel(st)}
+                              </span>
+                              <span style={{ color: '#4b5563', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {getPolicyComment(item.id)}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 120px',
+                        padding: '4px 10px',
+                        borderBottom: '1px solid #e5e7eb',
+                        backgroundColor: '#ffffff',
+                        fontSize: '11.5px',
+                        color: '#4b5563',
+                        userSelect: 'none',
+                      }}
+                    >
+                      <span>{t('Name', 'Nome')}</span>
+                      <span>{t('Configured', 'Configuradas')}</span>
+                    </div>
+                    <div style={{ padding: '2px 0' }}>
+                      {visibleChildNodes.map((child) => {
+                        const isSel = selectedRightFolder === child.id;
+                        const cnt = activeCountByNode[child.id] ?? 0;
+                        return (
+                          <div
+                            key={child.id}
+                            className={`${styles.listRow} ${isSel ? styles.listRowActive : ''}`}
+                            style={{ gridTemplateColumns: '1fr 120px' }}
+                            onClick={() => setSelectedRightFolder(child.id)}
+                            onDoubleClick={() => {
+                              setExpandedNodes((prev) => ({ ...prev, [currentNode.id]: true, [child.id]: true }));
+                              navigateTo(child.id);
+                            }}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              <EditorIcon kind={child.icon} size={15} />
+                              <span>{child.label}</span>
+                            </span>
+                            <span style={{ color: cnt > 0 ? '#1d4ed8' : '#6b7280', fontWeight: cnt > 0 ? 600 : 400 }}>
+                              {cnt > 0 ? t(`${cnt} active`, `${cnt} ativa(s)`) : '—'}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Abas inferiores Extended / Standard */}
+            <div
+              style={{
+                height: '24px',
+                padding: '0 8px',
+                backgroundColor: '#f0f0f0',
+                borderTop: '1px solid #d1d5db',
+                display: 'flex',
+                alignItems: 'flex-start',
+                gap: '2px',
+                flexShrink: 0,
+              }}
+            >
+              <button
+                type="button"
+                className={`${styles.bottomTab} ${viewTab === 'extended' ? styles.bottomTabActive : ''}`}
+                onClick={() => setViewTab('extended')}
+              >
+                {t('Extended', 'Estendido')}
+              </button>
+              <button
+                type="button"
+                className={`${styles.bottomTab} ${viewTab === 'standard' ? styles.bottomTabActive : ''}`}
+                onClick={() => setViewTab('standard')}
+              >
+                {t('Standard', 'Padrão')}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Rodapé da Janela Principal */}
+        <div
+          style={{
+            padding: '8px 10px',
+            borderTop: '1px solid #d1d5db',
+            backgroundColor: '#f0f0f0',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            flexShrink: 0,
+          }}
+        >
+          <span style={{ fontSize: '11px', color: dirty ? '#1d4ed8' : '#4b5563', fontWeight: dirty ? 600 : 400 }}>
+            {dirty
+              ? t(
+                  'Pending changes — click OK or Apply to save to SYSVOL.',
+                  'Alterações pendentes — clique em OK ou Aplicar para salvar no SYSVOL.'
+                )
+              : t(
+                  `Double-click any setting to configure (${activeCountByNode.root} active).`,
+                  `Clique duas vezes em uma diretiva para configurar (${activeCountByNode.root} ativa(s)).`
+                )}
+          </span>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button type="button" className={styles.winBtn} disabled={saving} onClick={() => void handleSave(true)}>
+              {saving ? t('Saving...', 'Salvando...') : 'OK'}
+            </button>
+            <button type="button" className={styles.winBtn} disabled={saving} onClick={onClose}>
+              {t('Cancel', 'Cancelar')}
+            </button>
+            <button type="button" className={styles.winBtn} disabled={saving} onClick={() => void handleSave(false)}>
+              {t('Apply', 'Aplicar')}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Subjanela de Configuração de Diretiva (Não configurado / Habilitado / Desativado) */}
+      {editingPolicy && (
+        <div
+          role="dialog"
+          aria-label={editingPolicy.title}
+          style={{
+            position: 'fixed',
+            left: `${subPos.x}px`,
+            top: `${subPos.y}px`,
+            pointerEvents: 'auto',
+            width: editingPolicy.id === 'drive-maps' || editingPolicy.id === 'account-password'
+              ? 'min(620px, calc(100vw - 24px))'
+              : 'min(520px, calc(100vw - 24px))',
+            maxHeight: '86vh',
+            backgroundColor: '#f0f0f0',
+            border: '1px solid #8f8f8f',
+            borderRadius: 0,
+            boxShadow: '0 12px 32px rgba(0, 0, 0, 0.3)',
+            display: 'flex',
+            flexDirection: 'column',
+            fontFamily: "'Segoe UI', system-ui, -apple-system, sans-serif",
+            fontSize: '12px',
+            color: '#111827',
+            zIndex: 4300,
+          }}
+        >
+          {/* Barra de título arrastável */}
+          <div
+            data-mmc-titlebar="true"
+            onPointerDown={(e) => {
+              if ((e.target as HTMLElement).closest('button')) return;
+              e.preventDefault();
+              setSubDrag({ startX: e.clientX, startY: e.clientY, origX: subPos.x, origY: subPos.y });
+            }}
+            style={{
+              height: '30px',
+              padding: '0 4px 0 10px',
+              backgroundColor: '#f5f5f5',
+              borderBottom: '1px solid #e5e7eb',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+              cursor: 'move',
+              userSelect: 'none',
+            }}
+          >
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              <EditorIcon kind="policy" size={15} />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{editingPolicy.title}</span>
+            </span>
+            <Button
+              appearance="subtle"
+              size="small"
+              icon={<Dismiss16Regular />}
+              aria-label={t('Close', 'Fechar')}
+              onClick={() => setEditingPolicyId(null)}
+            />
+          </div>
+
+          {/* Corpo da subjanela */}
+          <div
+            style={{
+              margin: '10px 10px 0',
+              padding: '12px',
+              backgroundColor: '#ffffff',
+              border: '1px solid #d9d9d9',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+              overflowY: 'auto',
+            }}
+          >
+            {/* Radio Buttons padrão Windows Server */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              {(
+                [
+                  { value: 'not_configured', label: t('Not Configured', 'Não configurado') },
+                  { value: 'enabled', label: t('Enabled', 'Habilitado') },
+                  { value: 'disabled', label: t('Disabled', 'Desativado') },
+                ] as Array<{ value: PolicyTriState; label: string }>
+              ).map((opt) => (
+                <label
+                  key={opt.value}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer', width: 'fit-content' }}
+                >
+                  <input
+                    type="radio"
+                    name="gpo-policy-state"
+                    checked={draftState === opt.value}
+                    onChange={() => setDraftState(opt.value)}
+                  />
+                  <span>{opt.label}</span>
+                </label>
+              ))}
+            </div>
+
+            {/* Caixa de Opções (habilitada apenas quando 'Habilitado') */}
+            <fieldset
+              disabled={draftState !== 'enabled'}
+              style={{
+                border: '1px solid #d0d0d0',
+                padding: '10px 12px',
+                margin: 0,
+                opacity: draftState === 'enabled' ? 1 : 0.6,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px',
+              }}
+            >
+              <legend style={{ padding: '0 6px', fontSize: '11.5px', color: '#374151' }}>
+                {t('Options:', 'Opções:')}
+              </legend>
+
+              {editingPolicy.id === 'legal-notice' && (
+                <>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <label>{t('Legal notice title:', 'Título do aviso legal:')}</label>
+                    <input
+                      type="text"
+                      maxLength={128}
+                      placeholder={t('e.g. Authorized Access Only', 'Ex.: Acesso Restrito — Empresa')}
+                      value={draftLegalCaption}
+                      onChange={(e) => setDraftLegalCaption(e.target.value)}
                       style={winInputStyle}
                     />
                   </div>
-
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label htmlFor="gpo-cached-logons">{t('Cached offline logons (0–50):', 'Cache de logons offline (0–50):')}</label>
-                    <input
-                      id="gpo-cached-logons"
-                      type="number"
-                      min={0}
-                      max={50}
-                      placeholder={t('Blank = Windows default (10)', 'Vazio = padrão Windows (10)')}
-                      value={policies.logonSecurity.cachedLogonsCount ?? ''}
-                      onChange={(e) => {
-                        const raw = e.target.value.trim();
-                        setPolicies((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                logonSecurity: {
-                                  ...prev.logonSecurity,
-                                  cachedLogonsCount: raw === '' ? null : Number(raw),
-                                },
-                              }
-                            : prev
-                        );
-                      }}
-                      style={winInputStyle}
+                    <label>{t('Legal notice message:', 'Mensagem do aviso legal:')}</label>
+                    <textarea
+                      rows={3}
+                      maxLength={1024}
+                      placeholder={t('Message displayed before Windows sign-in...', 'Mensagem exibida antes do login no Windows...')}
+                      value={draftLegalText}
+                      onChange={(e) => setDraftLegalText(e.target.value)}
+                      style={{ ...winInputStyle, height: 'auto', padding: '6px 8px', resize: 'vertical' }}
                     />
                   </div>
-                </div>
+                </>
+              )}
 
+              {editingPolicy.id === 'cached-logons' && (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label htmlFor="gpo-wallpaper">{t('Corporate desktop wallpaper (UNC path):', 'Papel de parede corporativo padrão (caminho UNC):')}</label>
+                  <label>{t('Number of cached logons (0–50):', 'Número de logons em cache (0–50):')}</label>
                   <input
-                    id="gpo-wallpaper"
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={draftCachedLogons}
+                    onChange={(e) => setDraftCachedLogons(e.target.value)}
+                    style={{ ...winInputStyle, maxWidth: '140px' }}
+                  />
+                </div>
+              )}
+
+              {editingPolicy.id === 'desktop-wallpaper' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label>{t('Wallpaper Name (UNC path):', 'Nome do Papel de Parede (caminho UNC):')}</label>
+                  <input
                     type="text"
                     maxLength={260}
+                    spellCheck={false}
                     placeholder="\\dc.empresa.com.br\netlogon\wallpaper.jpg"
-                    value={policies.logonSecurity.wallpaperPath}
-                    onChange={(e) =>
-                      setPolicies((prev) =>
-                        prev ? { ...prev, logonSecurity: { ...prev.logonSecurity, wallpaperPath: e.target.value } } : prev
-                      )
-                    }
+                    value={draftWallpaper}
+                    onChange={(e) => setDraftWallpaper(e.target.value)}
                     style={winInputStyle}
                   />
                 </div>
-              </>
-            )}
+              )}
 
-            {section === 'drives' && (
-              <>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <span style={{ fontWeight: 600, fontSize: '13px' }}>
-                    {t('Network Drive Maps (Drives.xml — GPP)', 'Mapeamento de Unidades de Rede (Drives.xml — GPP)')}
-                  </span>
-                  <button type="button" className={styles.winBtn} onClick={addDrive}>
-                    + {t('Add drive', 'Adicionar unidade')}
-                  </button>
+              {editingPolicy.id === 'screen-lock' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                  <label>{t('Inactivity timeout in seconds (60–86400):', 'Tempo de inatividade em segundos (60–86400):')}</label>
+                  <input
+                    type="number"
+                    min={60}
+                    max={86400}
+                    value={draftScreenTimeout}
+                    onChange={(e) => setDraftScreenTimeout(e.target.value)}
+                    style={{ ...winInputStyle, maxWidth: '160px' }}
+                  />
                 </div>
+              )}
 
-                {policies.driveMaps.length === 0 ? (
-                  <div style={{ color: '#6B7280', padding: '10px', border: '1px dashed #D1D5DB' }}>
-                    {t(
-                      'No network drives configured. Click "+ Add drive" to map an SMB share automatically at Windows logon.',
-                      'Nenhuma unidade de rede configurada. Clique em "+ Adicionar unidade" para mapear uma pasta SMB automaticamente no logon.'
-                    )}
+              {editingPolicy.id === 'corporate-proxy' && (
+                <>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <label>{t('Proxy server (host:port):', 'Servidor proxy (host:porta):')}</label>
+                    <input
+                      type="text"
+                      spellCheck={false}
+                      placeholder="192.168.2.1:3128"
+                      value={draftProxyServer}
+                      onChange={(e) => setDraftProxyServer(e.target.value)}
+                      style={winInputStyle}
+                    />
                   </div>
-                ) : (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    {policies.driveMaps.map((dm, idx) => (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <label>{t('Bypass proxy for addresses:', 'Exceções de proxy:')}</label>
+                    <input
+                      type="text"
+                      spellCheck={false}
+                      placeholder="*.opnserver.com.br;192.168.2.*;<local>"
+                      value={draftProxyOverride}
+                      onChange={(e) => setDraftProxyOverride(e.target.value)}
+                      style={winInputStyle}
+                    />
+                  </div>
+                </>
+              )}
+
+              {editingPolicy.id === 'drive-maps' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className={styles.winBtn}
+                      onClick={() => {
+                        const used = new Set(draftDrives.map((d) => d.letter.toUpperCase()));
+                        const nextLetter = DRIVE_LETTERS.find((l) => !used.has(l)) ?? 'Z';
+                        setDraftDrives((prev) => [
+                          ...prev,
+                          { letter: nextLetter, path: '\\\\servidor\\compartilhamento', label: '', reconnect: true, action: 'U' },
+                        ]);
+                      }}
+                    >
+                      + {t('Add drive', 'Adicionar unidade')}
+                    </button>
+                  </div>
+                  {draftDrives.length === 0 ? (
+                    <span style={{ color: '#6b7280', fontSize: '11.5px' }}>
+                      {t('No mapped drives yet. Click "+ Add drive".', 'Nenhuma unidade mapeada. Clique em "+ Adicionar unidade".')}
+                    </span>
+                  ) : (
+                    draftDrives.map((dm, idx) => (
                       <div
-                        key={`drive-${idx}`}
+                        key={`dm-${idx}`}
                         style={{
-                          border: '1px solid #D1D5DB',
-                          backgroundColor: '#FAFAFA',
-                          padding: '8px 10px',
                           display: 'grid',
-                          gridTemplateColumns: '68px 1fr 140px auto',
-                          gap: '8px',
+                          gridTemplateColumns: '60px 1fr 120px auto',
+                          gap: '6px',
                           alignItems: 'center',
                         }}
                       >
                         <select
                           value={dm.letter}
-                          onChange={(e) => updateDrive(idx, { letter: e.target.value })}
+                          onChange={(e) =>
+                            setDraftDrives((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, letter: e.target.value } : x))
+                            )
+                          }
                           style={winInputStyle}
                         >
                           {DRIVE_LETTERS.map((l) => (
@@ -549,319 +1984,167 @@ export function GpoPolicyEditorModal({ open, details, onClose, onSaved }: GpoPol
                         </select>
                         <input
                           type="text"
+                          spellCheck={false}
                           placeholder="\\servidor\pasta"
                           value={dm.path}
-                          onChange={(e) => updateDrive(idx, { path: e.target.value })}
+                          onChange={(e) =>
+                            setDraftDrives((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, path: e.target.value } : x))
+                            )
+                          }
                           style={winInputStyle}
                         />
                         <input
                           type="text"
-                          placeholder={t('Label (optional)', 'Rótulo (opcional)')}
+                          placeholder={t('Label', 'Rótulo')}
                           value={dm.label}
-                          onChange={(e) => updateDrive(idx, { label: e.target.value })}
+                          onChange={(e) =>
+                            setDraftDrives((prev) =>
+                              prev.map((x, i) => (i === idx ? { ...x, label: e.target.value } : x))
+                            )
+                          }
                           style={winInputStyle}
                         />
                         <button
                           type="button"
                           className={styles.winBtn}
-                          onClick={() => removeDrive(idx)}
+                          onClick={() => setDraftDrives((prev) => prev.filter((_, i) => i !== idx))}
                         >
                           {t('Remove', 'Remover')}
                         </button>
-                        <label style={{ gridColumn: '1 / -1', display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11.5px' }}>
-                          <input
-                            type="checkbox"
-                            checked={dm.reconnect}
-                            onChange={(e) => updateDrive(idx, { reconnect: e.target.checked })}
-                          />
-                          <span>{t('Reconnect at sign-in', 'Reconectar automaticamente no logon')}</span>
-                        </label>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </>
-            )}
-
-            {section === 'network' && (
-              <>
-                <div style={{ fontWeight: 600, fontSize: '13px' }}>
-                  {t('Windows Update & Corporate Proxy', 'Windows Update e Proxy Corporativo')}
-                </div>
-
-                <label
-                  style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: '8px',
-                    padding: '8px 10px',
-                    border: '1px solid #E5E7EB',
-                    backgroundColor: '#FAFAFA',
-                    cursor: 'pointer',
-                  }}
-                >
-                  <input
-                    type="checkbox"
-                    checked={policies.networkAndUpdates.noAutoRebootWithLoggedOnUsers}
-                    onChange={(e) =>
-                      setPolicies((prev) =>
-                        prev
-                          ? {
-                              ...prev,
-                              networkAndUpdates: {
-                                ...prev.networkAndUpdates,
-                                noAutoRebootWithLoggedOnUsers: e.target.checked,
-                              },
-                            }
-                          : prev
-                      )
-                    }
-                  />
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                    <span style={{ fontWeight: 600 }}>
-                      {t('Prevent automatic Windows Update restart with logged-on users', 'Impedir reinicialização automática do Windows Update com usuário logado')}
-                    </span>
-                    <span style={{ fontSize: '11px', color: '#6B7280', fontFamily: 'monospace' }}>
-                      NoAutoRebootWithLoggedOnUsers = 1
-                    </span>
-                  </div>
-                </label>
-
-                <div style={{ border: '1px solid #E5E7EB', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontWeight: 600, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={policies.networkAndUpdates.proxyEnabled}
-                      onChange={(e) =>
-                        setPolicies((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                networkAndUpdates: { ...prev.networkAndUpdates, proxyEnabled: e.target.checked },
-                              }
-                            : prev
-                        )
-                      }
-                    />
-                    <span>{t('Enable corporate HTTP/HTTPS proxy', 'Habilitar Proxy corporativo HTTP/HTTPS')}</span>
-                  </label>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label htmlFor="gpo-proxy-srv">{t('Proxy server (host:port):', 'Servidor proxy (host:porta):')}</label>
-                    <input
-                      id="gpo-proxy-srv"
-                      type="text"
-                      disabled={!policies.networkAndUpdates.proxyEnabled}
-                      placeholder="192.168.2.1:3128"
-                      value={policies.networkAndUpdates.proxyServer}
-                      onChange={(e) =>
-                        setPolicies((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                networkAndUpdates: { ...prev.networkAndUpdates, proxyServer: e.target.value },
-                              }
-                            : prev
-                        )
-                      }
-                      style={winInputStyle}
-                    />
-                  </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label htmlFor="gpo-proxy-ovr">{t('Bypass proxy for addresses (semicolon-separated):', 'Exceções de proxy (separadas por ponto e vírgula):')}</label>
-                    <input
-                      id="gpo-proxy-ovr"
-                      type="text"
-                      disabled={!policies.networkAndUpdates.proxyEnabled}
-                      placeholder="*.opnserver.com.br;192.168.2.*;<local>"
-                      value={policies.networkAndUpdates.proxyOverride}
-                      onChange={(e) =>
-                        setPolicies((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                networkAndUpdates: { ...prev.networkAndUpdates, proxyOverride: e.target.value },
-                              }
-                            : prev
-                        )
-                      }
-                      style={winInputStyle}
-                    />
-                  </div>
-                </div>
-              </>
-            )}
-
-            {section === 'password' && pwPolicy && (
-              <>
-                <div style={{ fontWeight: 600, fontSize: '13px' }}>
-                  {t('Domain Password & Account Lockout Policy (Default Domain Policy)', 'Política de Senha e Bloqueio de Conta do Domínio')}
-                </div>
-                <p style={{ margin: 0, color: '#4B5563' }}>
-                  {t(
-                    'Applied domain-wide via samba-tool domain passwordsettings.',
-                    'Aplicada a todo o domínio Active Directory via samba-tool domain passwordsettings.'
+                    ))
                   )}
-                </p>
+                </div>
+              )}
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px 14px' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label>{t('Password complexity:', 'Complexidade de senha:')}</label>
+              {editingPolicy.id === 'account-password' && draftPwPolicy && (
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px 12px' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                    <label>{t('Password complexity:', 'Complexidade:')}</label>
                     <select
-                      value={pwPolicy.complexity}
-                      onChange={(e) => {
-                        setPwDirty(true);
-                        setPwPolicy({ ...pwPolicy, complexity: e.target.value as 'on' | 'off' });
-                      }}
+                      value={draftPwPolicy.complexity}
+                      onChange={(e) => setDraftPwPolicy({ ...draftPwPolicy, complexity: e.target.value as 'on' | 'off' })}
                       style={winInputStyle}
                     >
-                      <option value="on">{t('Enabled (Recommended)', 'Habilitada (Recomendado)')}</option>
+                      <option value="on">{t('Enabled', 'Habilitada')}</option>
                       <option value="off">{t('Disabled', 'Desabilitada')}</option>
                     </select>
                   </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label>{t('Minimum password length:', 'Tamanho mínimo da senha:')}</label>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                    <label>{t('Minimum length:', 'Tamanho mínimo:')}</label>
                     <input
                       type="number"
                       min={0}
                       max={128}
-                      value={pwPolicy.minPwdLength}
-                      onChange={(e) => {
-                        setPwDirty(true);
-                        setPwPolicy({ ...pwPolicy, minPwdLength: Number(e.target.value) });
-                      }}
+                      value={draftPwPolicy.minPwdLength}
+                      onChange={(e) => setDraftPwPolicy({ ...draftPwPolicy, minPwdLength: Number(e.target.value) })}
                       style={winInputStyle}
                     />
                   </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label>{t('Password history (remembered):', 'Histórico de senhas (0–24):')}</label>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                    <label>{t('Password history (0–24):', 'Histórico (0–24):')}</label>
                     <input
                       type="number"
                       min={0}
                       max={24}
-                      value={pwPolicy.historyLength}
-                      onChange={(e) => {
-                        setPwDirty(true);
-                        setPwPolicy({ ...pwPolicy, historyLength: Number(e.target.value) });
-                      }}
+                      value={draftPwPolicy.historyLength}
+                      onChange={(e) => setDraftPwPolicy({ ...draftPwPolicy, historyLength: Number(e.target.value) })}
                       style={winInputStyle}
                     />
                   </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label>{t('Maximum password age (days, 0=never):', 'Idade máxima da senha (dias, 0=nunca):')}</label>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                    <label>{t('Max password age (days):', 'Idade máxima (dias):')}</label>
                     <input
                       type="number"
                       min={0}
                       max={999}
-                      value={pwPolicy.maxPwdAge}
-                      onChange={(e) => {
-                        setPwDirty(true);
-                        setPwPolicy({ ...pwPolicy, maxPwdAge: Number(e.target.value) });
-                      }}
+                      value={draftPwPolicy.maxPwdAge}
+                      onChange={(e) => setDraftPwPolicy({ ...draftPwPolicy, maxPwdAge: Number(e.target.value) })}
                       style={winInputStyle}
                     />
                   </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label>{t('Minimum password age (days):', 'Idade mínima da senha (dias):')}</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={998}
-                      value={pwPolicy.minPwdAge}
-                      onChange={(e) => {
-                        setPwDirty(true);
-                        setPwPolicy({ ...pwPolicy, minPwdAge: Number(e.target.value) });
-                      }}
-                      style={winInputStyle}
-                    />
-                  </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label>{t('Account lockout threshold (0=disabled):', 'Tentativas até bloqueio (0=desativado):')}</label>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                    <label>{t('Lockout threshold:', 'Tentativas bloqueio:')}</label>
                     <input
                       type="number"
                       min={0}
                       max={999}
-                      value={pwPolicy.accountLockoutThreshold}
-                      onChange={(e) => {
-                        setPwDirty(true);
-                        setPwPolicy({ ...pwPolicy, accountLockoutThreshold: Number(e.target.value) });
-                      }}
+                      value={draftPwPolicy.accountLockoutThreshold}
+                      onChange={(e) =>
+                        setDraftPwPolicy({ ...draftPwPolicy, accountLockoutThreshold: Number(e.target.value) })
+                      }
                       style={winInputStyle}
                     />
                   </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label>{t('Lockout duration (minutes):', 'Duração do bloqueio (minutos):')}</label>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                    <label>{t('Lockout duration (min):', 'Duração bloqueio (min):')}</label>
                     <input
                       type="number"
                       min={0}
                       max={99999}
-                      value={pwPolicy.accountLockoutDuration}
-                      onChange={(e) => {
-                        setPwDirty(true);
-                        setPwPolicy({ ...pwPolicy, accountLockoutDuration: Number(e.target.value) });
-                      }}
-                      style={winInputStyle}
-                    />
-                  </div>
-
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <label>{t('Reset lockout counter after (minutes):', 'Zerar contador de falhas após (minutos):')}</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={99999}
-                      value={pwPolicy.resetAccountLockoutAfter}
-                      onChange={(e) => {
-                        setPwDirty(true);
-                        setPwPolicy({ ...pwPolicy, resetAccountLockoutAfter: Number(e.target.value) });
-                      }}
+                      value={draftPwPolicy.accountLockoutDuration}
+                      onChange={(e) =>
+                        setDraftPwPolicy({ ...draftPwPolicy, accountLockoutDuration: Number(e.target.value) })
+                      }
                       style={winInputStyle}
                     />
                   </div>
                 </div>
-              </>
-            )}
-          </main>
-        </div>
+              )}
 
-        {/* Rodapé padrão OPNServer */}
-        <div
-          style={{
-            padding: '10px',
-            backgroundColor: '#f0f0f0',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-          }}
-        >
-          <span style={{ fontSize: '11px', color: '#4B5563' }}>
-            {t(
-              'Saving updates Registry.pol / Drives.xml and increments versionNumber in sam.ldb + GPT.INI.',
-              'Salvar grava Registry.pol / Drives.xml e incrementa versionNumber no sam.ldb + GPT.INI.'
-            )}
-          </span>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button
-              type="button"
-              className={styles.winBtn}
-              disabled={saving}
-              onClick={() => void handleSave()}
+              {(editingPolicy.id === 'usb-block' ||
+                editingPolicy.id === 'wu-no-auto-reboot' ||
+                editingPolicy.id === 'disable-cmd' ||
+                editingPolicy.id === 'disable-regedit' ||
+                editingPolicy.id === 'disable-control-panel' ||
+                editingPolicy.id === 'disable-task-manager') && (
+                <span style={{ color: '#6b7280', fontSize: '11.5px' }}>
+                  {t('No additional parameters required for this policy.', 'Nenhum parâmetro adicional necessário para esta diretiva.')}
+                </span>
+              )}
+            </fieldset>
+
+            {/* Caixa de Ajuda */}
+            <div
+              style={{
+                border: '1px solid #d0d0d0',
+                backgroundColor: '#f8fafc',
+                padding: '8px 10px',
+                fontSize: '11.5px',
+                color: '#374151',
+                lineHeight: 1.45,
+              }}
             >
-              {saving ? t('Saving...', 'Salvando...') : 'OK'}
+              <strong style={{ display: 'block', marginBottom: '3px', color: '#111827' }}>
+                {t('Help:', 'Ajuda:')}
+              </strong>
+              {editingPolicy.help}
+            </div>
+          </div>
+
+          {/* Rodapé padrão OPNServer (OK, Cancelar, Aplicar) */}
+          <div
+            style={{
+              padding: '10px',
+              backgroundColor: '#f0f0f0',
+              display: 'flex',
+              justifyContent: 'flex-end',
+              gap: '8px',
+            }}
+          >
+            <button type="button" className={styles.winBtn} onClick={() => applyPolicyDialogDraft(true)}>
+              OK
             </button>
-            <button type="button" className={styles.winBtn} disabled={saving} onClick={onClose}>
+            <button type="button" className={styles.winBtn} onClick={() => setEditingPolicyId(null)}>
               {t('Cancel', 'Cancelar')}
+            </button>
+            <button type="button" className={styles.winBtn} onClick={() => applyPolicyDialogDraft(false)}>
+              {t('Apply', 'Aplicar')}
             </button>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }
