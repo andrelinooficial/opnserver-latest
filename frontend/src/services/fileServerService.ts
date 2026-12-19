@@ -35,7 +35,7 @@ export interface AuthorizedFoldersResponse {
 }
 
 export type SharePermissionAccess = 'full' | 'change' | 'read' | 'deny' | 'none';
-export type FilesystemAclPerms = 'rwx' | 'r-x' | 'r--' | '---' | '-wx';
+export type FilesystemAclPerms = 'rwx' | 'r-x' | 'r--' | '---' | '-wx' | '--x';
 
 export interface SharePermissionEntry {
   principal: string;

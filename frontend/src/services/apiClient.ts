@@ -6,7 +6,46 @@ export type ServiceHealthState =
   | 'Não configurado';
 
 export interface ApiErrorResponse {
-  detail: string;
+  detail?: unknown;
+}
+
+function formatApiErrorDetail(detail: unknown, fallback: string): string {
+  if (typeof detail === 'string') {
+    const trimmed = detail.trim();
+    return trimmed || fallback;
+  }
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          const rec = item as Record<string, unknown>;
+          const msg = typeof rec.msg === 'string' ? rec.msg.trim() : '';
+          const loc = Array.isArray(rec.loc)
+            ? rec.loc
+                .filter((seg) => seg !== 'body')
+                .map((seg) => String(seg))
+                .join('.')
+            : '';
+          if (loc && msg) return `${loc}: ${msg}`;
+          if (msg) return msg;
+        }
+        return '';
+      })
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join(' | ') : fallback;
+  }
+  if (detail && typeof detail === 'object') {
+    const rec = detail as Record<string, unknown>;
+    if (typeof rec.message === 'string' && rec.message.trim()) return rec.message.trim();
+    if (typeof rec.msg === 'string' && rec.msg.trim()) return rec.msg.trim();
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      return fallback;
+    }
+  }
+  return fallback;
 }
 
 export class ApiError extends Error {
@@ -100,7 +139,7 @@ export async function apiRequest<T>(
       const retryAfterSeconds = Number.isFinite(retryParsed) && retryParsed > 0 ? retryParsed : undefined;
 
       throw new ApiError(
-        errorBody?.detail ?? `Erro na requisição (${response.status})`,
+        formatApiErrorDetail(errorBody?.detail, `Erro na requisição (${response.status})`),
         response.status,
         retryAfterSeconds
       );

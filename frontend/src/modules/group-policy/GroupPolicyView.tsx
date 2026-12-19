@@ -1031,6 +1031,26 @@ export function GroupPolicyView() {
     if (p.restrictions.disableControlPanel) items.push({ category: t('Restrictions', 'Restrições'), setting: 'Painel de Controle / Configurações', value: t('Blocked', 'Bloqueado') });
     if (p.restrictions.disableTaskManager) items.push({ category: t('Restrictions', 'Restrições'), setting: 'Gerenciador de Tarefas', value: t('Blocked', 'Bloqueado') });
     if (p.restrictions.blockRemovableStorage) items.push({ category: t('Restrictions', 'Restrições'), setting: 'Armazenamento Removível (USB)', value: t('Blocked', 'Bloqueado') });
+    if (p.appControl?.restrictRunEnabled) {
+      const apps = p.appControl.restrictRunAllowedApps ?? [];
+      items.push({
+        category: t('Application Control', 'Controle de Aplicativos'),
+        setting: t('Run only specified applications (RestrictRun)', 'Executar apenas aplicativos especificados (RestrictRun)'),
+        value: apps.length > 0 ? apps.join(', ') : t('Enabled', 'Habilitado'),
+      });
+    }
+    if (p.appControl?.srpEnabled) {
+      const paths = p.appControl.srpAllowedPaths ?? [];
+      const flags = [
+        p.appControl.srpAllowWindowsSystemRoot ? '%SystemRoot%' : null,
+        p.appControl.srpExcludeLocalAdmins ? t('Exclude local admins', 'Exceto admins locais') : null,
+      ].filter(Boolean);
+      items.push({
+        category: t('Application Control', 'Controle de Aplicativos'),
+        setting: t('Software Restriction Policies (SRP — Disallowed by default)', 'Políticas de Restrição de Software (SRP — Bloqueio padrão)'),
+        value: `${paths.length} ${t('allowed path(s)', 'caminho(s) liberado(s)')}${flags.length ? ` • ${flags.join(', ')}` : ''}`,
+      });
+    }
     if (p.logonSecurity.legalNoticeCaption || p.logonSecurity.legalNoticeText) {
       items.push({ category: t('Logon Security', 'Segurança de Logon'), setting: 'Aviso legal pré-logon', value: p.logonSecurity.legalNoticeCaption || t('Configured', 'Configurado') });
     }

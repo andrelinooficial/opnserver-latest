@@ -18,8 +18,10 @@ import {
   updateGpoPolicies,
   type DomainPasswordPolicy,
   type DriveMapItem,
+  type GpoAppControl,
   type GpoDetailsResponse,
   type GpoManagedPolicies,
+  type SrpAllowedPathItem,
 } from '../../services/gpoService';
 
 export interface GpoPolicyEditorModalProps {
@@ -43,6 +45,8 @@ type TreeNodeId =
   | 'computer-preferences'
   | 'user'
   | 'user-policies'
+  | 'user-policy-win-settings'
+  | 'user-srp'
   | 'user-admin-templates'
   | 'user-desktop'
   | 'user-control-panel'
@@ -63,6 +67,8 @@ type PolicyItemId =
   | 'disable-regedit'
   | 'disable-control-panel'
   | 'disable-task-manager'
+  | 'restrict-run'
+  | 'srp-path-rules'
   | 'corporate-proxy'
   | 'drive-maps';
 
@@ -92,6 +98,28 @@ interface PolicyCatalogEntry {
 }
 
 const DRIVE_LETTERS = 'EFGHIJKLMNOPQRSTUVWXYZ'.split('');
+
+const DEFAULT_APP_CONTROL: GpoAppControl = {
+  restrictRunEnabled: false,
+  restrictRunAllowedApps: [],
+  srpEnabled: false,
+  srpAllowWindowsSystemRoot: true,
+  srpExcludeLocalAdmins: true,
+  srpAllowedPaths: [],
+};
+
+function normalizeAppControl(raw?: GpoAppControl): GpoAppControl {
+  return {
+    restrictRunEnabled: Boolean(raw?.restrictRunEnabled),
+    restrictRunAllowedApps: Array.isArray(raw?.restrictRunAllowedApps) ? [...raw.restrictRunAllowedApps] : [],
+    srpEnabled: Boolean(raw?.srpEnabled),
+    srpAllowWindowsSystemRoot: raw?.srpAllowWindowsSystemRoot ?? true,
+    srpExcludeLocalAdmins: raw?.srpExcludeLocalAdmins ?? true,
+    srpAllowedPaths: Array.isArray(raw?.srpAllowedPaths)
+      ? raw.srpAllowedPaths.map((item) => ({ path: item.path || '', description: item.description || '' }))
+      : [],
+  };
+}
 
 const useEditorStyles = makeStyles({
   winBtn: {
@@ -341,6 +369,11 @@ export function GpoPolicyEditorModal({
   const [draftProxyServer, setDraftProxyServer] = useState('');
   const [draftProxyOverride, setDraftProxyOverride] = useState('');
   const [draftDrives, setDraftDrives] = useState<DriveMapItem[]>([]);
+  const [draftRestrictRunApps, setDraftRestrictRunApps] = useState<string[]>([]);
+  const [newRestrictRunApp, setNewRestrictRunApp] = useState('');
+  const [draftSrpAllowSysRoot, setDraftSrpAllowSysRoot] = useState(true);
+  const [draftSrpExcludeAdmins, setDraftSrpExcludeAdmins] = useState(true);
+  const [draftSrpPaths, setDraftSrpPaths] = useState<SrpAllowedPathItem[]>([]);
   const [draftPwPolicy, setDraftPwPolicy] = useState<DomainPasswordPolicy | null>(null);
   const [subPos, setSubPos] = useState({ x: 200, y: 90 });
   const [subDrag, setSubDrag] = useState<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
@@ -359,7 +392,9 @@ export function GpoPolicyEditorModal({
       setEditingPolicyId(null);
       setSearchQuery('');
       setMaximized(false);
-      setPolicies(JSON.parse(JSON.stringify(details.policies)) as GpoManagedPolicies);
+      const clonedPolicies = JSON.parse(JSON.stringify(details.policies)) as GpoManagedPolicies;
+      clonedPolicies.appControl = normalizeAppControl(clonedPolicies.appControl);
+      setPolicies(clonedPolicies);
       setPwPolicy(details.domainPasswordPolicy ? { ...details.domainPasswordPolicy } : null);
       setPwDirty(false);
       setDirty(false);
@@ -576,7 +611,31 @@ export function GpoPolicyEditorModal({
         ),
         icon: 'folder',
         scope: 'user',
-        children: ['user-admin-templates'],
+        children: ['user-policy-win-settings', 'user-admin-templates'],
+      },
+      'user-policy-win-settings': {
+        id: 'user-policy-win-settings',
+        parentId: 'user-policies',
+        label: t('Windows Settings', 'Configurações do Windows'),
+        description: t(
+          'User-level security settings including Software Restriction Policies (SRP).',
+          'Configurações de segurança em nível de usuário, incluindo Políticas de Restrição de Software (SRP).'
+        ),
+        icon: 'folder',
+        scope: 'user',
+        children: ['user-srp'],
+      },
+      'user-srp': {
+        id: 'user-srp',
+        parentId: 'user-policy-win-settings',
+        label: t('Software Restriction Policies (SRP)', 'Políticas de Restrição de Software (SRP)'),
+        description: t(
+          'Block all applications by default (Disallowed) and allow execution only from explicitly approved full paths or folders.',
+          'Bloqueia todos os programas por padrão (Não Permitido) e libera execução apenas nos caminhos completos ou pastas autorizados.'
+        ),
+        icon: 'folder',
+        scope: 'user',
+        isLeaf: true,
       },
       'user-admin-templates': {
         id: 'user-admin-templates',
@@ -814,6 +873,34 @@ export function GpoPolicyEditorModal({
         keywords: 'task manager gerenciador tarefas taskmgr disabletaskmgr',
       },
       {
+        id: 'restrict-run',
+        nodeId: 'user-control-panel',
+        scope: 'user',
+        title: t(
+          'Run only specified Windows applications (RestrictRun)',
+          'Executar apenas aplicativos especificados do Windows (RestrictRun)'
+        ),
+        help: t(
+          'Blocks all programs launched through Windows Explorer and allows only the executable file names listed here (e.g. chrome.exe, WINWORD.EXE, notepad.exe). Works across all Windows 10/11 editions via User/Registry.pol.',
+          'Bloqueia todos os programas abertos pelo Windows Explorer e libera apenas os nomes de executáveis informados (ex.: chrome.exe, WINWORD.EXE, notepad.exe). Funciona em todas as edições do Windows 10/11 via User/Registry.pol.'
+        ),
+        keywords: 'restrictrun aplicativos programas liberar bloquear executaveis whitelist allowlist',
+      },
+      {
+        id: 'srp-path-rules',
+        nodeId: 'user-srp',
+        scope: 'user',
+        title: t(
+          'Software Restriction Policies: Disallow all and allow only specified paths (SRP)',
+          'Políticas de Restrição de Software (SRP): Bloquear tudo e liberar apenas caminhos especificados'
+        ),
+        help: t(
+          'Sets Software Restriction Policies DefaultLevel to Disallowed (0) and creates Unrestricted Path Rules only for the approved executable paths or folders (e.g. C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe or C:\\Sistema\\*). Keep %SystemRoot% and Exclude Local Administrators enabled to avoid locking out Windows shell or admin accounts.',
+          'Define o nível padrão do SRP como Não Permitido (0) e cria Regras de Caminho Irrestrito apenas para os caminhos ou pastas autorizados (ex.: C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe ou C:\\Sistema\\*). Mantenha %SystemRoot% e a exceção de Administradores Locais marcados para não travar o Explorer ou contas administrativas.'
+        ),
+        keywords: 'srp software restriction policies caminho path safer codeidentifiers bloquear programas whitelist allowlist',
+      },
+      {
         id: 'corporate-proxy',
         nodeId: 'user-network-proxy',
         scope: 'user',
@@ -879,6 +966,12 @@ export function GpoPolicyEditorModal({
         case 'disable-task-manager':
           isEnabled = policies.restrictions.disableTaskManager;
           break;
+        case 'restrict-run':
+          isEnabled = Boolean(policies.appControl?.restrictRunEnabled);
+          break;
+        case 'srp-path-rules':
+          isEnabled = Boolean(policies.appControl?.srpEnabled);
+          break;
         case 'corporate-proxy':
           isEnabled = policies.networkAndUpdates.proxyEnabled;
           break;
@@ -910,6 +1003,18 @@ export function GpoPolicyEditorModal({
           return policies.networkAndUpdates.proxyEnabled && policies.networkAndUpdates.proxyServer.trim()
             ? policies.networkAndUpdates.proxyServer.trim()
             : t('No', 'Não');
+        case 'restrict-run': {
+          const apps = policies.appControl?.restrictRunAllowedApps ?? [];
+          return policies.appControl?.restrictRunEnabled && apps.length > 0
+            ? `${apps.length} ${t('app(s)', 'app(s)')}: ${apps.slice(0, 3).join(', ')}${apps.length > 3 ? '...' : ''}`
+            : t('No', 'Não');
+        }
+        case 'srp-path-rules': {
+          const paths = policies.appControl?.srpAllowedPaths ?? [];
+          return policies.appControl?.srpEnabled
+            ? `${paths.length} ${t('path rule(s)', 'regra(s) de caminho')}`
+            : t('No', 'Não');
+        }
         case 'drive-maps':
           return policies.driveMaps.length > 0
             ? policies.driveMaps.map((d) => `${d.letter}:`).join(', ')
@@ -938,6 +1043,12 @@ export function GpoPolicyEditorModal({
       setDraftProxyServer(policies.networkAndUpdates.proxyServer);
       setDraftProxyOverride(policies.networkAndUpdates.proxyOverride);
       setDraftDrives(policies.driveMaps.map((d) => ({ ...d })));
+      const ac = normalizeAppControl(policies.appControl);
+      setDraftRestrictRunApps([...ac.restrictRunAllowedApps]);
+      setNewRestrictRunApp('');
+      setDraftSrpAllowSysRoot(ac.srpAllowWindowsSystemRoot);
+      setDraftSrpExcludeAdmins(ac.srpExcludeLocalAdmins);
+      setDraftSrpPaths(ac.srpAllowedPaths.map((item) => ({ ...item })));
       setDraftPwPolicy(pwPolicy ? { ...pwPolicy } : null);
       setSubPos({
         x: Math.max(24, Math.round((window.innerWidth - 540) / 2)),
@@ -968,6 +1079,7 @@ export function GpoPolicyEditorModal({
           const next: GpoManagedPolicies = {
             ...prev,
             restrictions: { ...prev.restrictions },
+            appControl: normalizeAppControl(prev.appControl),
             logonSecurity: { ...prev.logonSecurity },
             networkAndUpdates: { ...prev.networkAndUpdates },
             driveMaps: prev.driveMaps.map((d) => ({ ...d })),
@@ -1010,6 +1122,28 @@ export function GpoPolicyEditorModal({
             case 'disable-task-manager':
               next.restrictions.disableTaskManager = enabled;
               break;
+            case 'restrict-run': {
+              const cleanedApps = draftRestrictRunApps.map((a) => a.trim()).filter(Boolean);
+              next.appControl = {
+                ...(next.appControl ?? DEFAULT_APP_CONTROL),
+                restrictRunEnabled: enabled,
+                restrictRunAllowedApps: enabled ? cleanedApps : [],
+              };
+              break;
+            }
+            case 'srp-path-rules': {
+              const cleanedPaths = draftSrpPaths
+                .map((item) => ({ path: item.path.trim(), description: item.description.trim() }))
+                .filter((item) => item.path.length > 0);
+              next.appControl = {
+                ...(next.appControl ?? DEFAULT_APP_CONTROL),
+                srpEnabled: enabled,
+                srpAllowWindowsSystemRoot: enabled ? draftSrpAllowSysRoot : true,
+                srpExcludeLocalAdmins: enabled ? draftSrpExcludeAdmins : true,
+                srpAllowedPaths: enabled ? cleanedPaths : [],
+              };
+              break;
+            }
             case 'corporate-proxy':
               next.networkAndUpdates.proxyEnabled = enabled;
               next.networkAndUpdates.proxyServer = enabled ? draftProxyServer.trim() : '';
@@ -1041,6 +1175,10 @@ export function GpoPolicyEditorModal({
       draftProxyServer,
       draftProxyOverride,
       draftDrives,
+      draftRestrictRunApps,
+      draftSrpAllowSysRoot,
+      draftSrpExcludeAdmins,
+      draftSrpPaths,
     ]
   );
 
@@ -1058,6 +1196,8 @@ export function GpoPolicyEditorModal({
       'computer-preferences': 0,
       user: 0,
       'user-policies': 0,
+      'user-policy-win-settings': 0,
+      'user-srp': 0,
       'user-admin-templates': 0,
       'user-desktop': 0,
       'user-control-panel': 0,
@@ -1934,6 +2074,202 @@ export function GpoPolicyEditorModal({
                     />
                   </div>
                 </>
+              )}
+
+              {editingPolicy.id === 'restrict-run' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                    <input
+                      type="text"
+                      maxLength={128}
+                      spellCheck={false}
+                      placeholder={t('Executable name (e.g. chrome.exe, WINWORD.EXE)', 'Nome do executável (ex.: chrome.exe, WINWORD.EXE)')}
+                      value={newRestrictRunApp}
+                      onChange={(e) => setNewRestrictRunApp(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          const val = newRestrictRunApp.trim();
+                          if (val && !draftRestrictRunApps.some((a) => a.toLowerCase() === val.toLowerCase())) {
+                            setDraftRestrictRunApps((prev) => [...prev, val]);
+                            setNewRestrictRunApp('');
+                          }
+                        }
+                      }}
+                      style={winInputStyle}
+                    />
+                    <button
+                      type="button"
+                      className={styles.winBtn}
+                      onClick={() => {
+                        const val = newRestrictRunApp.trim();
+                        if (!val) return;
+                        if (!draftRestrictRunApps.some((a) => a.toLowerCase() === val.toLowerCase())) {
+                          setDraftRestrictRunApps((prev) => [...prev, val]);
+                        }
+                        setNewRestrictRunApp('');
+                      }}
+                    >
+                      + {t('Add', 'Adicionar')}
+                    </button>
+                  </div>
+                  <span style={{ color: '#4b5563', fontSize: '11px' }}>
+                    {t(
+                      'Inform only the executable file name (without full path), e.g. chrome.exe, notepad.exe, EXCEL.EXE.',
+                      'Informe apenas o nome do arquivo executável (sem o caminho completo), ex.: chrome.exe, notepad.exe, EXCEL.EXE.'
+                    )}
+                  </span>
+                  {draftRestrictRunApps.length === 0 ? (
+                    <span style={{ color: '#6b7280', fontSize: '11.5px' }}>
+                      {t(
+                        'No allowed applications yet. Add at least one executable.',
+                        'Nenhum aplicativo liberado ainda. Adicione ao menos um executável.'
+                      )}
+                    </span>
+                  ) : (
+                    <div
+                      style={{
+                        maxHeight: '140px',
+                        overflowY: 'auto',
+                        border: '1px solid #d0d0d0',
+                        backgroundColor: '#ffffff',
+                        padding: '4px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '4px',
+                      }}
+                    >
+                      {draftRestrictRunApps.map((appName, idx) => (
+                        <div
+                          key={`rr-${idx}-${appName}`}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '8px',
+                            padding: '2px 4px',
+                            backgroundColor: idx % 2 === 0 ? '#ffffff' : '#f9fafb',
+                          }}
+                        >
+                          <span style={{ fontFamily: 'Consolas, monospace', fontSize: '12px' }}>{appName}</span>
+                          <button
+                            type="button"
+                            className={styles.winBtn}
+                            onClick={() => setDraftRestrictRunApps((prev) => prev.filter((_, i) => i !== idx))}
+                          >
+                            {t('Remove', 'Remover')}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {editingPolicy.id === 'srp-path-rules' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={draftSrpAllowSysRoot}
+                      onChange={(e) => setDraftSrpAllowSysRoot(e.target.checked)}
+                    />
+                    <span>
+                      {t(
+                        'Allow Windows system folder (%SystemRoot%) — recommended so Explorer and logon keep working',
+                        'Permitir pasta do sistema Windows (%SystemRoot%) — recomendado para não travar o Explorer/logon'
+                      )}
+                    </span>
+                  </label>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={draftSrpExcludeAdmins}
+                      onChange={(e) => setDraftSrpExcludeAdmins(e.target.checked)}
+                    />
+                    <span>
+                      {t(
+                        'Do not apply to local administrators (PolicyScope = 1)',
+                        'Não aplicar a administradores locais (PolicyScope = 1)'
+                      )}
+                    </span>
+                  </label>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ color: '#4b5563', fontSize: '11px' }}>
+                      {t(
+                        'Unrestricted Path Rules (e.g. C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe or C:\\Sistema\\*):',
+                        'Regras de Caminho Irrestrito (ex.: C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe ou C:\\Sistema\\*):'
+                      )}
+                    </span>
+                    <button
+                      type="button"
+                      className={styles.winBtn}
+                      onClick={() =>
+                        setDraftSrpPaths((prev) => [
+                          ...prev,
+                          { path: 'C:\\Program Files\\', description: '' },
+                        ])
+                      }
+                    >
+                      + {t('Add path', 'Adicionar caminho')}
+                    </button>
+                  </div>
+                  {draftSrpPaths.length === 0 ? (
+                    <span style={{ color: '#6b7280', fontSize: '11.5px' }}>
+                      {t(
+                        'No custom allowed paths yet. Click "+ Add path" to allow specific programs or folders.',
+                        'Nenhum caminho personalizado liberado. Clique em "+ Adicionar caminho" para liberar programas ou pastas específicas.'
+                      )}
+                    </span>
+                  ) : (
+                    <div style={{ maxHeight: '160px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      {draftSrpPaths.map((item, idx) => (
+                        <div
+                          key={`srp-${idx}`}
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: '1fr 130px auto',
+                            gap: '6px',
+                            alignItems: 'center',
+                          }}
+                        >
+                          <input
+                            type="text"
+                            maxLength={260}
+                            spellCheck={false}
+                            placeholder="C:\Sistema\app.exe"
+                            value={item.path}
+                            onChange={(e) =>
+                              setDraftSrpPaths((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, path: e.target.value } : x))
+                              )
+                            }
+                            style={winInputStyle}
+                          />
+                          <input
+                            type="text"
+                            maxLength={120}
+                            placeholder={t('Description', 'Descrição')}
+                            value={item.description}
+                            onChange={(e) =>
+                              setDraftSrpPaths((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, description: e.target.value } : x))
+                              )
+                            }
+                            style={winInputStyle}
+                          />
+                          <button
+                            type="button"
+                            className={styles.winBtn}
+                            onClick={() => setDraftSrpPaths((prev) => prev.filter((_, i) => i !== idx))}
+                          >
+                            {t('Remove', 'Remover')}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
 
               {editingPolicy.id === 'drive-maps' && (

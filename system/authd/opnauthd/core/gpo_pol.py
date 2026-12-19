@@ -25,6 +25,7 @@ REG_EXPAND_SZ = 2
 REG_BINARY = 3
 REG_DWORD = 4
 REG_MULTI_SZ = 7
+REG_QWORD = 11
 
 # Extensões CSE oficiais da Microsoft exigidas pelo Windows 10/11 no gpupdate
 CSE_MACHINE_REGISTRY = "[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]"
@@ -74,6 +75,26 @@ def make_sz_entry(key: str, value: str, text: str, *, expand: bool = False) -> R
         key=key,
         value=value,
         reg_type=REG_EXPAND_SZ if expand else REG_SZ,
+        data=encoded,
+    )
+
+
+def make_qword_entry(key: str, value: str, num: int) -> RegistryPolEntry:
+    return RegistryPolEntry(
+        key=key,
+        value=value,
+        reg_type=REG_QWORD,
+        data=struct.pack("<Q", int(num) & 0xFFFFFFFFFFFFFFFF),
+    )
+
+
+def make_multi_sz_entry(key: str, value: str, items: list[str]) -> RegistryPolEntry:
+    cleaned = [str(item) for item in items if str(item)]
+    encoded = ("\x00".join(cleaned) + "\x00\x00").encode("utf-16-le") if cleaned else "\x00\x00".encode("utf-16-le")
+    return RegistryPolEntry(
+        key=key,
+        value=value,
+        reg_type=REG_MULTI_SZ,
         data=encoded,
     )
 

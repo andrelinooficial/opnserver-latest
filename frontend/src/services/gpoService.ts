@@ -64,6 +64,20 @@ export interface DriveMapItem {
   action: 'U' | 'C' | 'R' | 'D';
 }
 
+export interface SrpAllowedPathItem {
+  path: string;
+  description: string;
+}
+
+export interface GpoAppControl {
+  restrictRunEnabled: boolean;
+  restrictRunAllowedApps: string[];
+  srpEnabled: boolean;
+  srpAllowWindowsSystemRoot: boolean;
+  srpExcludeLocalAdmins: boolean;
+  srpAllowedPaths: SrpAllowedPathItem[];
+}
+
 export interface GpoManagedPolicies {
   restrictions: {
     disableCmd: boolean;
@@ -72,6 +86,7 @@ export interface GpoManagedPolicies {
     disableTaskManager: boolean;
     blockRemovableStorage: boolean;
   };
+  appControl?: GpoAppControl;
   logonSecurity: {
     legalNoticeCaption: string;
     legalNoticeText: string;

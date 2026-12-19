@@ -2511,18 +2511,29 @@ export function EntryPropertiesWindow({
           style={{
             margin: '0 10px',
             padding: '12px',
-            height: '385px',
+            minHeight: '385px',
+            maxHeight: 'min(520px, calc(100vh - 150px))',
             backgroundColor: '#ffffff',
             border: '1px solid #d9d9d9',
             display: 'flex',
             flexDirection: 'column',
             gap: '8px',
             boxSizing: 'border-box',
-            overflow: 'hidden',
+            overflowY: 'auto',
           }}
         >
           {aclMsg && (
-            <div style={{ color: '#b91c1c', backgroundColor: '#fee2e2', padding: '6px 8px', flexShrink: 0 }}>
+            <div
+              style={{
+                color: '#b91c1c',
+                backgroundColor: '#fee2e2',
+                padding: '6px 8px',
+                fontSize: '11.5px',
+                lineHeight: '1.35',
+                wordBreak: 'break-word',
+                flexShrink: 0,
+              }}
+            >
               {aclMsg}
             </div>
           )}
@@ -2658,7 +2669,8 @@ export function EntryPropertiesWindow({
                 <div
                   style={{
                     flex: 1,
-                    minHeight: '88px',
+                    minHeight: '112px',
+                    maxHeight: '150px',
                     overflowY: 'auto',
                     border: '1px solid #828790',
                     backgroundColor: '#ffffff',
@@ -2739,11 +2751,13 @@ export function EntryPropertiesWindow({
           })()}
 
           {propsData?.isDirectory && (
-            <Checkbox
-              checked={aclRecursive}
-              onChange={(_, d) => setAclRecursive(Boolean(d.checked))}
-              label={t('Apply to subfolders and files', 'Aplicar em subpastas e arquivos')}
-            />
+            <div style={{ flexShrink: 0, paddingTop: '2px' }}>
+              <Checkbox
+                checked={aclRecursive}
+                onChange={(_, d) => setAclRecursive(Boolean(d.checked))}
+                label={t('Apply to subfolders and files', 'Aplicar em subpastas e arquivos')}
+              />
+            </div>
           )}
         </div>
 
@@ -2903,6 +2917,8 @@ export function EntryPropertiesWindow({
                         ? t('Read', 'Leitura')
                         : entry.perms === '-wx'
                         ? t('Write', 'Gravar')
+                        : entry.perms === '--x'
+                        ? t('Traverse folder (--x)', 'Travessia (--x)')
                         : t('Deny', 'Negar');
                     return (
                       <tr

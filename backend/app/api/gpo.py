@@ -82,6 +82,20 @@ class GpoRestrictionsPayload(BaseModel):
     blockRemovableStorage: bool = False
 
 
+class SrpAllowedPathPayload(BaseModel):
+    path: str = Field(..., min_length=1, max_length=260)
+    description: str = Field(default="", max_length=120)
+
+
+class GpoAppControlPayload(BaseModel):
+    restrictRunEnabled: bool = False
+    restrictRunAllowedApps: list[str] = Field(default_factory=list, max_length=100)
+    srpEnabled: bool = False
+    srpAllowWindowsSystemRoot: bool = True
+    srpExcludeLocalAdmins: bool = True
+    srpAllowedPaths: list[SrpAllowedPathPayload] = Field(default_factory=list, max_length=100)
+
+
 class GpoLogonSecurityPayload(BaseModel):
     legalNoticeCaption: str = Field(default="", max_length=128)
     legalNoticeText: str = Field(default="", max_length=1024)
@@ -99,6 +113,7 @@ class GpoNetworkAndUpdatesPayload(BaseModel):
 
 class UpdateGpoPoliciesPayload(BaseModel):
     restrictions: GpoRestrictionsPayload = Field(default_factory=GpoRestrictionsPayload)
+    appControl: GpoAppControlPayload = Field(default_factory=GpoAppControlPayload)
     logonSecurity: GpoLogonSecurityPayload = Field(default_factory=GpoLogonSecurityPayload)
     networkAndUpdates: GpoNetworkAndUpdatesPayload = Field(default_factory=GpoNetworkAndUpdatesPayload)
     driveMaps: list[DriveMapPayload] = Field(default_factory=list, max_length=22)

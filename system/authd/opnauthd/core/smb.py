@@ -582,7 +582,7 @@ def _apply_acl_sync(target: Path, entries: list | None, recursive: bool) -> int:
             if principal.lower() in {"todos", "everyone"}:
                 principal = "Domain Users"
                 is_group = True
-            if perms not in {"rwx", "r-x", "r--", "---", "-wx"}:
+            if perms not in {"rwx", "r-x", "r--", "---", "-wx", "--x"}:
                 raise ValueError(f"Permissão ACL inválida: {perms}")
             resolved_entity = _resolve_acl_entity(principal, is_group)
             prefix = "g" if is_group else "u"

@@ -85,7 +85,7 @@ class SharePermissionEntry(BaseModel):
 class FilesystemAclEntry(BaseModel):
     principal: str = Field(..., min_length=1, max_length=128)
     isGroup: bool = False
-    perms: Literal["rwx", "r-x", "r--", "---", "-wx"] = "r-x"
+    perms: Literal["rwx", "r-x", "r--", "---", "-wx", "--x"] = "r-x"
 
 
 class SetSharePermissionsPayload(BaseModel):

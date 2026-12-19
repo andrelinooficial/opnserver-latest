@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import shutil
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,8 @@ from opnauthd.core.gpo_pol import (
     bump_gpo_version,
     decode_gpo_version,
     make_dword_entry,
+    make_multi_sz_entry,
+    make_qword_entry,
     make_sz_entry,
     merge_cse_guids,
     parse_drives_xml,
@@ -62,6 +65,19 @@ _GPLINK_ENTRY_RE = re.compile(r"\[LDAP://([^;\]]+);(\d+)\]", re.IGNORECASE)
 _CN_GUID_RE = re.compile(r"CN=(\{[0-9A-Fa-f-]{36}\})", re.IGNORECASE)
 _UNC_PATH_RE = re.compile(r"^\\\\[A-Za-z0-9._-]+\\[^\\/:*?\"<>|]+(?:\\[^\\/:*?\"<>|]+)*$")
 _DRIVE_LETTER_RE = re.compile(r"^[E-Z]$")
+_RESTRICT_RUN_APP_RE = re.compile(r"^[A-Za-z0-9._\- ]{1,128}$")
+_SRP_PATH_PREFIX_RE = re.compile(r"^(?:[A-Za-z]:\\|%[A-Za-z0-9_()\- ]+%(\\|$)|\\\\[A-Za-z0-9._-]+\\)")
+
+_RESTRICT_RUN_PARENT_KEY = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+_RESTRICT_RUN_LIST_KEY = r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer\RestrictRun"
+_SRP_BASE_KEY = r"Software\Policies\Microsoft\Windows\Safer\CodeIdentifiers"
+_SRP_UNRESTRICTED_PATHS_PREFIX = r"Software\Policies\Microsoft\Windows\Safer\CodeIdentifiers\262144\Paths"
+_SRP_SYSTEM_ROOT_GUID = "{191CD7FA-F240-4A17-8986-94D480A6C8CA}"
+_SRP_DEFAULT_EXECUTABLE_TYPES = [
+    "ADE", "ADP", "BAS", "BAT", "CHM", "CMD", "COM", "CPL", "CRT", "EXE",
+    "HLP", "HTA", "INF", "INS", "ISP", "LNK", "MDB", "MDE", "MSC", "MSI",
+    "MSP", "MST", "OCX", "PCD", "PIF", "REG", "SCR", "SHS", "URL", "VB", "WSC",
+]
 
 _GPO_STATUS_LABELS: dict[int, str] = {
     0: "enabled",
@@ -77,6 +93,7 @@ _MANAGED_USER_KEYS: frozenset[tuple[str, str]] = frozenset(
         (r"Software\Policies\Microsoft\Windows\System", "DisableCMD"),
         (r"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableRegistryTools"),
         (r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoControlPanel"),
+        (r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "RestrictRun"),
         (r"Software\Microsoft\Windows\CurrentVersion\Policies\System", "DisableTaskMgr"),
         (r"Software\Policies\Microsoft\Windows\RemovableStorageDevices", "Deny_All"),
         (r"Software\Policies\Microsoft\Windows\Control Panel\Desktop", "ScreenSaveActive"),
@@ -319,6 +336,53 @@ def _decode_managed_policies(domain_name: str, guid: str) -> dict[str, Any]:
     timeout_raw = _u_str(r"Software\Policies\Microsoft\Windows\Control Panel\Desktop", "ScreenSaveTimeOut")
     cached_raw = _m_str(r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon", "CachedLogonsCount")
 
+    # RestrictRun (Executar apenas aplicativos especificados — User)
+    restrict_run_enabled = (_u_dw(_RESTRICT_RUN_PARENT_KEY, "RestrictRun") or 0) > 0
+    restrict_run_raw: list[tuple[int, str]] = []
+    for e in user_entries:
+        if e.key.lower() == _RESTRICT_RUN_LIST_KEY.lower() and not e.value.startswith("**"):
+            app_val = e.as_str().strip()
+            if app_val:
+                order_idx = int(e.value) if e.value.isdigit() else 999999
+                restrict_run_raw.append((order_idx, app_val))
+    restrict_run_raw.sort(key=lambda item: (item[0], item[1].lower()))
+    restrict_run_apps = [item[1] for item in restrict_run_raw]
+
+    # Software Restriction Policies (SRP — User)
+    srp_default_level = _u_dw(_SRP_BASE_KEY, "DefaultLevel")
+    srp_enabled = srp_default_level is not None and srp_default_level == 0
+    srp_policy_scope = _u_dw(_SRP_BASE_KEY, "PolicyScope")
+    srp_exclude_local_admins = True if not srp_enabled else (srp_policy_scope == 1)
+
+    srp_paths_by_guid: dict[str, dict[str, str]] = {}
+    srp_prefix_lower = _SRP_UNRESTRICTED_PATHS_PREFIX.lower() + "\\"
+    for e in user_entries:
+        kl = e.key.lower()
+        if kl.startswith(srp_prefix_lower):
+            rule_guid = e.key[len(_SRP_UNRESTRICTED_PATHS_PREFIX) + 1 :].split("\\", 1)[0].strip().upper()
+            if not rule_guid:
+                continue
+            bucket = srp_paths_by_guid.setdefault(rule_guid, {"path": "", "description": ""})
+            vl = e.value.lower()
+            if vl == "itemdata":
+                bucket["path"] = e.as_str().strip()
+            elif vl == "description":
+                bucket["description"] = e.as_str().strip()
+
+    srp_allow_sysroot = False
+    srp_allowed_paths: list[dict[str, str]] = []
+    for r_guid, info in srp_paths_by_guid.items():
+        p_val = info.get("path", "").strip()
+        if not p_val:
+            continue
+        if r_guid == _SRP_SYSTEM_ROOT_GUID or p_val.lower() == "%systemroot%":
+            srp_allow_sysroot = True
+            continue
+        srp_allowed_paths.append({"path": p_val, "description": info.get("description", "").strip()})
+    srp_allowed_paths.sort(key=lambda item: item["path"].lower())
+    if not srp_enabled:
+        srp_allow_sysroot = True
+
     return {
         "restrictions": {
             "disableCmd": (_u_dw(r"Software\Policies\Microsoft\Windows\System", "DisableCMD") or 0) > 0,
@@ -329,6 +393,14 @@ def _decode_managed_policies(domain_name: str, guid: str) -> dict[str, Any]:
                 (_u_dw(r"Software\Policies\Microsoft\Windows\RemovableStorageDevices", "Deny_All") or 0) > 0
                 or (_m_dw(r"Software\Policies\Microsoft\Windows\RemovableStorageDevices", "Deny_All") or 0) > 0
             ),
+        },
+        "appControl": {
+            "restrictRunEnabled": restrict_run_enabled,
+            "restrictRunAllowedApps": restrict_run_apps,
+            "srpEnabled": srp_enabled,
+            "srpAllowWindowsSystemRoot": srp_allow_sysroot,
+            "srpExcludeLocalAdmins": srp_exclude_local_admins,
+            "srpAllowedPaths": srp_allowed_paths,
         },
         "logonSecurity": {
             "legalNoticeCaption": _m_str(r"Software\Microsoft\Windows\CurrentVersion\Policies\System", "legalnoticecaption"),
@@ -882,6 +954,7 @@ def _update_gpo_policies(req: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Payload 'policies' inválido.")
 
         restrictions = policies.get("restrictions") or {}
+        app_ctrl = policies.get("appControl") or {}
         logon_sec = policies.get("logonSecurity") or {}
         net_upd = policies.get("networkAndUpdates") or {}
         raw_drives = policies.get("driveMaps") or []
@@ -889,11 +962,21 @@ def _update_gpo_policies(req: dict[str, Any]) -> dict[str, Any]:
         # 1) Preserva entradas externas (ex.: RSAT) e reconstrói entradas gerenciadas pelo OPNServer
         user_pol_path = gpo_dir / "User" / "Registry.pol"
         mach_pol_path = gpo_dir / "Machine" / "Registry.pol"
-        existing_user = [
-            e for e in read_registry_pol(user_pol_path)
-            if (e.key, e.value) not in _MANAGED_USER_KEYS
-            and (e.key.lower(), e.value.lower()) not in {(k.lower(), v.lower()) for k, v in _MANAGED_USER_KEYS}
-        ]
+        managed_user_lower = {(k.lower(), v.lower()) for k, v in _MANAGED_USER_KEYS}
+        restrict_run_list_lower = _RESTRICT_RUN_LIST_KEY.lower()
+        srp_base_lower = _SRP_BASE_KEY.lower()
+
+        def _is_managed_user_entry(ent: RegistryPolEntry) -> bool:
+            kl = ent.key.lower()
+            if (kl, ent.value.lower()) in managed_user_lower:
+                return True
+            if kl == restrict_run_list_lower:
+                return True
+            if kl == srp_base_lower or kl.startswith(srp_base_lower + "\\"):
+                return True
+            return False
+
+        existing_user = [e for e in read_registry_pol(user_pol_path) if not _is_managed_user_entry(e)]
         existing_mach = [
             e for e in read_registry_pol(mach_pol_path)
             if (e.key.lower(), e.value.lower()) not in {(k.lower(), v.lower()) for k, v in _MANAGED_MACHINE_KEYS}
@@ -914,6 +997,90 @@ def _update_gpo_policies(req: dict[str, Any]) -> dict[str, Any]:
         if restrictions.get("blockRemovableStorage"):
             new_user.append(make_dword_entry(r"Software\Policies\Microsoft\Windows\RemovableStorageDevices", "Deny_All", 1))
             new_mach.append(make_dword_entry(r"Software\Policies\Microsoft\Windows\RemovableStorageDevices", "Deny_All", 1))
+
+        # Controle de Aplicativos — RestrictRun (por nome de executável — User)
+        if app_ctrl.get("restrictRunEnabled"):
+            raw_apps = app_ctrl.get("restrictRunAllowedApps") or []
+            if not isinstance(raw_apps, list):
+                raise ValueError("Lista de aplicativos permitidos (RestrictRun) inválida.")
+            clean_apps: list[str] = []
+            seen_apps: set[str] = set()
+            for raw_app in raw_apps:
+                app_name = str(raw_app or "").strip()
+                if not app_name:
+                    continue
+                if app_name in (".", "..") or not _RESTRICT_RUN_APP_RE.match(app_name):
+                    raise ValueError(
+                        f"Nome de executável inválido em RestrictRun: '{app_name}'. Informe apenas o nome do arquivo (ex.: chrome.exe)."
+                    )
+                if app_name.lower() not in seen_apps:
+                    seen_apps.add(app_name.lower())
+                    clean_apps.append(app_name)
+            if not clean_apps:
+                raise ValueError("Informe ao menos um executável permitido ao habilitar RestrictRun (ex.: chrome.exe).")
+            if len(clean_apps) > 100:
+                raise ValueError("Máximo de 100 executáveis permitidos em RestrictRun.")
+            new_user.append(make_dword_entry(_RESTRICT_RUN_PARENT_KEY, "RestrictRun", 1))
+            new_user.append(make_sz_entry(_RESTRICT_RUN_LIST_KEY, "**delvals.", " "))
+            for idx, app_name in enumerate(clean_apps, start=1):
+                new_user.append(make_sz_entry(_RESTRICT_RUN_LIST_KEY, str(idx), app_name))
+
+        # Controle de Aplicativos — Software Restriction Policies / SRP (por caminho completo/pasta — User)
+        if app_ctrl.get("srpEnabled"):
+            raw_srp_paths = app_ctrl.get("srpAllowedPaths") or []
+            if not isinstance(raw_srp_paths, list):
+                raise ValueError("Lista de caminhos permitidos (SRP) inválida.")
+            allow_sysroot = bool(app_ctrl.get("srpAllowWindowsSystemRoot", True))
+            exclude_admins = bool(app_ctrl.get("srpExcludeLocalAdmins", True))
+            clean_srp_paths: list[tuple[str, str]] = []
+            seen_srp: set[str] = set()
+            for raw_item in raw_srp_paths:
+                if isinstance(raw_item, dict):
+                    p_str = str(raw_item.get("path") or "").strip()
+                    p_desc = str(raw_item.get("description") or "").strip()[:120]
+                else:
+                    p_str = str(raw_item or "").strip()
+                    p_desc = ""
+                if not p_str:
+                    continue
+                if len(p_str) > 260 or any(ch in p_str for ch in ("\r", "\n", "\0", '"', "<", ">", "|")):
+                    raise ValueError(f"Caminho SRP inválido: '{p_str}'.")
+                if not _SRP_PATH_PREFIX_RE.match(p_str):
+                    raise ValueError(
+                        f"Caminho SRP inválido: '{p_str}'. Use caminho absoluto (ex.: C:\\Sistema\\app.exe, %ProgramFiles%\\... ou \\\\servidor\\pasta\\app.exe)."
+                    )
+                if p_str.lower() == "%systemroot%":
+                    allow_sysroot = True
+                    continue
+                if p_str.lower() not in seen_srp:
+                    seen_srp.add(p_str.lower())
+                    clean_srp_paths.append((p_str, p_desc))
+            if not allow_sysroot and not clean_srp_paths:
+                raise ValueError("Informe ao menos um caminho permitido ou mantenha %SystemRoot% habilitado no SRP.")
+            if len(clean_srp_paths) > 100:
+                raise ValueError("Máximo de 100 regras de caminho permitidas no SRP.")
+
+            filetime_now = int((datetime.now(timezone.utc).timestamp() + 11644473600) * 10_000_000)
+            new_user.append(make_dword_entry(_SRP_BASE_KEY, "DefaultLevel", 0))
+            new_user.append(make_dword_entry(_SRP_BASE_KEY, "AuthenticodeEnabled", 0))
+            new_user.append(make_dword_entry(_SRP_BASE_KEY, "PolicyScope", 1 if exclude_admins else 0))
+            new_user.append(make_dword_entry(_SRP_BASE_KEY, "TransparentEnabled", 1))
+            new_user.append(make_multi_sz_entry(_SRP_BASE_KEY, "ExecutableTypes", _SRP_DEFAULT_EXECUTABLE_TYPES))
+
+            if allow_sysroot:
+                sysroot_key = f"{_SRP_UNRESTRICTED_PATHS_PREFIX}\\{_SRP_SYSTEM_ROOT_GUID}"
+                new_user.append(make_sz_entry(sysroot_key, "ItemData", "%SystemRoot%", expand=True))
+                new_user.append(make_dword_entry(sysroot_key, "SaferFlags", 0))
+                new_user.append(make_sz_entry(sysroot_key, "Description", "Pasta do sistema Windows (OPNServer)"))
+                new_user.append(make_qword_entry(sysroot_key, "LastModified", filetime_now))
+
+            for p_str, p_desc in clean_srp_paths:
+                rule_guid = "{" + str(uuid.uuid5(uuid.NAMESPACE_URL, f"opnserver-srp-path:{p_str.lower()}")).upper() + "}"
+                rule_key = f"{_SRP_UNRESTRICTED_PATHS_PREFIX}\\{rule_guid}"
+                new_user.append(make_sz_entry(rule_key, "ItemData", p_str, expand="%" in p_str))
+                new_user.append(make_dword_entry(rule_key, "SaferFlags", 0))
+                new_user.append(make_sz_entry(rule_key, "Description", p_desc))
+                new_user.append(make_qword_entry(rule_key, "LastModified", filetime_now))
 
         # Segurança de Logon e Tela
         caption = str(logon_sec.get("legalNoticeCaption") or "").strip()
