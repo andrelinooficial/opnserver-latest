@@ -1042,7 +1042,7 @@ export function EntryPropertiesWindow({
     setAclMsg(null);
     setDraftAcls(pathAcls.length > 0 ? [...pathAcls] : []);
     setSelectedDraftAclIdx(pathAcls.length > 0 ? 0 : null);
-    setAclRecursive(true);
+    setAclRecursive(false);
     setAclEditModalOpen(true);
     try {
       const list = await fetchAdPrincipals();
@@ -2751,12 +2751,23 @@ export function EntryPropertiesWindow({
           })()}
 
           {propsData?.isDirectory && (
-            <div style={{ flexShrink: 0, paddingTop: '2px' }}>
+            <div style={{ flexShrink: 0, paddingTop: '2px', display: 'flex', flexDirection: 'column', gap: '2px' }}>
               <Checkbox
                 checked={aclRecursive}
                 onChange={(_, d) => setAclRecursive(Boolean(d.checked))}
                 label={t('Apply to subfolders and files', 'Aplicar em subpastas e arquivos')}
               />
+              <span style={{ fontSize: '11px', color: '#6b7280', paddingLeft: '28px', lineHeight: '1.3' }}>
+                {aclRecursive
+                  ? t(
+                      'Replaces permissions on all existing subfolders and files as well.',
+                      'Substitui também as permissões de todas as subpastas e arquivos existentes.'
+                    )
+                  : t(
+                      'Applies to this folder (new items inherit; existing subfolders are preserved).',
+                      'Aplica nesta pasta (novos itens herdam; subpastas existentes são preservadas).'
+                    )}
+              </span>
             </div>
           )}
         </div>
